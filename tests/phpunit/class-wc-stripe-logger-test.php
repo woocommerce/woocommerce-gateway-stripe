@@ -6,6 +6,35 @@
  * Class WC_Stripe_Logger_Test.
  */
 class WC_Stripe_Logger_Test extends WP_UnitTestCase {
+	private $original_server;
+
+	private $original_logger;
+
+	private $original_request_id;
+
+	private $original_sequence;
+
+	public function set_up(): void {
+		parent::set_up();
+
+		$this->original_server     = $_SERVER;
+		$this->original_logger     = WC_Stripe_Logger::$logger;
+		$this->original_request_id = $this->get_private_static_property( 'request_id' );
+		$this->original_sequence   = $this->get_private_static_property( 'sequence' );
+		$_SERVER                   = [];
+		WC_Stripe_Logger::$logger  = null;
+		$this->reset_request_state();
+	}
+
+	public function tear_down(): void {
+		$_SERVER                  = $this->original_server;
+		WC_Stripe_Logger::$logger = $this->original_logger;
+		$this->set_private_static_property( 'request_id', $this->original_request_id );
+		$this->set_private_static_property( 'sequence', $this->original_sequence );
+
+		parent::tear_down();
+	}
+
 	/**
 	 * Test for `can_log`.
 	 *
@@ -157,7 +186,14 @@ class WC_Stripe_Logger_Test extends WP_UnitTestCase {
 		$mock_logger = $this->getMockBuilder( WC_Logger::class )->getMock();
 		$mock_logger->expects( $this->once() )
 			->method( $logger_method )
-			->with( $mock_message, $this->isType( 'array' ) );
+			->with(
+				$this->callback(
+					static function ( $message ) use ( $mock_message ) {
+						return is_string( $message ) && preg_match( '/^[0-9a-f-]{36}-\d{4} ' . preg_quote( $mock_message, '/' ) . '$/', $message );
+					}
+				),
+				$this->isType( 'array' )
+			);
 
 		WC_Stripe_Logger::$logger = $mock_logger;
 
@@ -185,5 +221,290 @@ class WC_Stripe_Logger_Test extends WP_UnitTestCase {
 			'info'    => [ 'info' ],
 			'debug'   => [ 'debug' ],
 		];
+	}
+
+	/**
+	 * @dataProvider provide_all_logger_methods
+	 * @param string $logger_method Logger method to test.
+	 */
+	public function test_each_severity_formats_and_adds_request_context( string $logger_method ): void {
+		$stripe_settings            = WC_Stripe_Helper::get_stripe_settings();
+		$stripe_settings['logging'] = 'yes';
+		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+		$_SERVER['REQUEST_URI']  = '/checkout?secret=query';
+		$_SERVER['HTTP_REFERER'] = 'https://shop.example/previous?secret=referrer';
+
+		$mock_logger = $this->getMockBuilder( WC_Logger::class )->getMock();
+		$mock_logger->expects( $this->once() )
+			->method( $logger_method )
+			->with(
+				$this->callback(
+					static function ( $message ) {
+						return is_string( $message ) && (bool) preg_match( '/^[0-9a-f-]{36}-0001 sample$/', $message );
+					}
+				),
+				$this->callback(
+					function ( $context ) use ( $logger_method ) {
+						$this->assertSame( home_url( '/' ) . 'checkout', $context['request_url'] );
+						$this->assertSame( 'https://shop.example/previous', $context['referrer_url'] );
+						$this->assertSame( WC_Stripe_Logger::LOG_CONTEXT['source'], $context['source'] );
+						$this->assertSame( WC_Stripe_Logger::LOG_CONTEXT['stripe_version'], $context['stripe_version'] );
+						$this->assertSame( WC_Stripe_Logger::LOG_CONTEXT['stripe_api_version'], $context['stripe_api_version'] );
+						$this->assertSame( in_array( $logger_method, [ 'emergency', 'alert', 'critical', 'error', 'warning' ], true ), $context['backtrace'] ?? false );
+						return true;
+					}
+				)
+			);
+		WC_Stripe_Logger::$logger = $mock_logger;
+
+		call_user_func( [ WC_Stripe_Logger::class, $logger_method ], 'sample' );
+	}
+
+	public function provide_all_logger_methods(): array {
+		return [
+			'emergency' => [ 'emergency' ],
+			'alert'     => [ 'alert' ],
+			'critical'  => [ 'critical' ],
+			'error'     => [ 'error' ],
+			'warning'   => [ 'warning' ],
+			'notice'    => [ 'notice' ],
+			'info'      => [ 'info' ],
+			'debug'     => [ 'debug' ],
+		];
+	}
+
+	/**
+	 * @dataProvider provide_message_scenarios
+	 * @param string|null $message          Message passed to the public logger method.
+	 * @param string      $expected_message Expected message after formatting.
+	 */
+	public function test_error_formats_nullable_messages( ?string $message, string $expected_message ): void {
+		$mock_logger = $this->getMockBuilder( WC_Logger::class )->getMock();
+		$mock_logger->expects( $this->once() )->method( 'error' )->with(
+			$this->callback(
+				static function ( $formatted_message ) use ( $expected_message ) {
+					return is_string( $formatted_message ) && (bool) preg_match( '/^[0-9a-f-]{36}-0001 ' . preg_quote( $expected_message, '/' ) . '$/', $formatted_message );
+				}
+			),
+			$this->isType( 'array' )
+		);
+		WC_Stripe_Logger::$logger = $mock_logger;
+
+		WC_Stripe_Logger::error( $message );
+	}
+
+	public function provide_message_scenarios(): array {
+		return [
+			'null'   => [ null, '' ],
+			'empty'  => [ '', '' ],
+			'normal' => [ 'sample', 'sample' ],
+		];
+	}
+
+	public function test_all_severities_share_request_id_and_increment_sequence(): void {
+		$stripe_settings            = WC_Stripe_Helper::get_stripe_settings();
+		$stripe_settings['logging'] = 'yes';
+		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+
+		$messages    = [];
+		$mock_logger = $this->getMockBuilder( WC_Logger::class )->getMock();
+		foreach ( $this->provide_all_logger_methods() as $method_data ) {
+			$method = $method_data[0];
+			$mock_logger->expects( $this->once() )
+				->method( $method )
+				->with(
+					$this->callback(
+						function ( $message ) use ( &$messages ) {
+							$messages[] = $message;
+							return true;
+						}
+					),
+					$this->isType( 'array' )
+				);
+		}
+		WC_Stripe_Logger::$logger = $mock_logger;
+
+		foreach ( array_keys( $this->provide_all_logger_methods() ) as $method ) {
+			call_user_func( [ WC_Stripe_Logger::class, $method ], 'sample' );
+		}
+
+		$this->assertCount( 8, $messages );
+		$prefix = substr( $messages[0], 0, - strlen( '0001 sample' ) );
+		foreach ( $messages as $index => $message ) {
+			$this->assertSame( $prefix . sprintf( '%04d sample', $index + 1 ), $message );
+		}
+	}
+
+	public function test_gated_log_call_does_not_advance_sequence(): void {
+		$stripe_settings = WC_Stripe_Helper::get_stripe_settings();
+		unset( $stripe_settings['logging'] );
+		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+		add_filter( 'wc_stripe_logger_can_log', '__return_false' );
+
+		$mock_logger = $this->getMockBuilder( WC_Logger::class )->getMock();
+		$mock_logger->expects( $this->never() )->method( 'warning' );
+		$mock_logger->expects( $this->once() )->method( 'emergency' )->with( $this->stringContains( '-0001 allowed' ), $this->isType( 'array' ) );
+		WC_Stripe_Logger::$logger = $mock_logger;
+
+		WC_Stripe_Logger::warning( 'gated' );
+		remove_filter( 'wc_stripe_logger_can_log', '__return_false' );
+		WC_Stripe_Logger::emergency( 'allowed' );
+	}
+
+	public function test_caller_context_overrides_request_defaults_and_backtrace_merge_is_preserved(): void {
+		$stripe_settings            = WC_Stripe_Helper::get_stripe_settings();
+		$stripe_settings['logging'] = 'yes';
+		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+
+		$mock_logger = $this->getMockBuilder( WC_Logger::class )->getMock();
+		$mock_logger->expects( $this->once() )->method( 'error' )->with(
+			$this->stringContains( ' caller' ),
+			$this->callback(
+				function ( $context ) {
+					$this->assertSame( 'caller-url', $context['request_url'] );
+					$this->assertSame( 'caller-referrer', $context['referrer_url'] );
+					$this->assertTrue( $context['backtrace'] );
+					$this->assertSame( 'caller-value', $context['custom'] );
+					return true;
+				}
+			)
+		);
+		WC_Stripe_Logger::$logger = $mock_logger;
+
+		WC_Stripe_Logger::error(
+			'caller',
+			[
+				'request_url'  => 'caller-url',
+				'referrer_url' => 'caller-referrer',
+				'backtrace'    => false,
+				'custom'       => 'caller-value',
+			]
+		);
+	}
+
+	public function test_request_urls_use_configured_origin_and_remove_secrets(): void {
+		$stripe_settings            = WC_Stripe_Helper::get_stripe_settings();
+		$stripe_settings['logging'] = 'yes';
+		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+		$home_filter = static function () {
+			return 'https://user:password@store.example:8443/wordpress/';
+		};
+		add_filter( 'home_url', $home_filter );
+		$_SERVER['HTTP_HOST']    = 'attacker.example';
+		$_SERVER['REQUEST_URI']  = '/wordpress/order%2Fdetail?token=query-secret#fragment-secret';
+		$_SERVER['HTTP_REFERER'] = 'http://user:password@ref.example:8080/path?token=ref-secret#frag';
+
+		$context = $this->log_and_capture_context();
+		remove_filter( 'home_url', $home_filter );
+
+		$this->assertSame( 'https://store.example:8443/wordpress/order%2Fdetail', $context['request_url'] );
+		$this->assertSame( 'http://ref.example:8080/path', $context['referrer_url'] );
+		$this->assertStringNotContainsString( 'attacker.example', $context['request_url'] );
+		$this->assertStringNotContainsString( 'secret', $context['request_url'] . $context['referrer_url'] );
+	}
+
+	/**
+	 * @dataProvider provide_malformed_server_url_scenarios
+	 * @param array  $server       Server values for the request.
+	 * @param string $request_url  Expected current URL.
+	 * @param string $referrer_url Expected referrer URL.
+	 */
+	public function test_missing_and_malformed_server_urls_are_empty( array $server, string $request_url, string $referrer_url ): void {
+		$stripe_settings            = WC_Stripe_Helper::get_stripe_settings();
+		$stripe_settings['logging'] = 'yes';
+		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+		$_SERVER = $server;
+		$context = $this->log_and_capture_context();
+		$this->assertSame( $request_url, $context['request_url'] );
+		$this->assertSame( $referrer_url, $context['referrer_url'] );
+	}
+
+	public function provide_malformed_server_url_scenarios(): array {
+		return [
+			'missing headers'      => [ [], '', '' ],
+			'non-string headers'   => [
+				[
+					'REQUEST_URI'  => [ '/checkout' ],
+					'HTTP_REFERER' => new stdClass(),
+				],
+				'',
+				'',
+			],
+			'unsupported referrer' => [
+				[
+					'REQUEST_URI'  => '/checkout',
+					'HTTP_REFERER' => 'ftp://ref.example/path?secret=yes',
+				],
+				home_url( '/' ) . 'checkout',
+				'',
+			],
+			'network path'         => [ [ 'REQUEST_URI' => '//attacker.example/path' ], '', '' ],
+			'malformed port'       => [ [ 'HTTP_REFERER' => 'https://ref.example:99999/path' ], '', '' ],
+			'malformed referrer'   => [ [ 'HTTP_REFERER' => "\x00 malformed" ], '', '' ],
+		];
+	}
+
+	public function test_simulated_request_gets_new_id_and_resets_sequence(): void {
+		$stripe_settings            = WC_Stripe_Helper::get_stripe_settings();
+		$stripe_settings['logging'] = 'yes';
+		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+
+		$messages    = [];
+		$mock_logger = $this->getMockBuilder( WC_Logger::class )->getMock();
+		$mock_logger->expects( $this->exactly( 2 ) )->method( 'info' )->with(
+			$this->callback(
+				function ( $message ) use ( &$messages ) {
+					$messages[] = $message;
+					return true;
+				}
+			),
+			$this->isType( 'array' )
+		);
+		WC_Stripe_Logger::$logger = $mock_logger;
+
+		WC_Stripe_Logger::info( 'first' );
+		$this->reset_request_state();
+		WC_Stripe_Logger::info( 'second' );
+
+		$this->assertMatchesRegularExpression( '/^[0-9a-f-]{36}-0001 first$/', $messages[0] );
+		$this->assertMatchesRegularExpression( '/^[0-9a-f-]{36}-0001 second$/', $messages[1] );
+		$this->assertNotSame( substr( $messages[0], 0, 36 ), substr( $messages[1], 0, 36 ) );
+	}
+
+	private function log_and_capture_context(): array {
+		$stripe_settings            = WC_Stripe_Helper::get_stripe_settings();
+		$stripe_settings['logging'] = 'yes';
+		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+		$captured_context = [];
+		$mock_logger      = $this->getMockBuilder( WC_Logger::class )->getMock();
+		$mock_logger->expects( $this->once() )->method( 'info' )->with(
+			$this->anything(),
+			$this->callback(
+				function ( $context ) use ( &$captured_context ) {
+					$captured_context = $context;
+					return true;
+				}
+			)
+		);
+		WC_Stripe_Logger::$logger = $mock_logger;
+		WC_Stripe_Logger::info( 'capture' );
+		return $captured_context;
+	}
+
+	private function reset_request_state(): void {
+		$this->set_private_static_property( 'request_id', '' );
+		$this->set_private_static_property( 'sequence', 0 );
+	}
+
+	private function get_private_static_property( string $property ) {
+		$reflection = new ReflectionProperty( WC_Stripe_Logger::class, $property );
+		$reflection->setAccessible( true );
+		return $reflection->getValue();
+	}
+
+	private function set_private_static_property( string $property, $value ): void {
+		$reflection = new ReflectionProperty( WC_Stripe_Logger::class, $property );
+		$reflection->setAccessible( true );
+		$reflection->setValue( null, $value );
 	}
 }

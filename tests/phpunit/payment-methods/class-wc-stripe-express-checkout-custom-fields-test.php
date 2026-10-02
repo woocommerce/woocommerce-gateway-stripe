@@ -452,7 +452,7 @@ class WC_Stripe_Express_Checkout_Custom_Fields_Test extends WP_UnitTestCase {
 		$logger->expects( $expects_logging ? $this->once() : $this->never() )
 			->method( 'error' )
 			->with(
-				'Missing required custom fields in express checkout.',
+				$this->matchesRegularExpression( '/\A[a-f0-9-]+-\d{4,} Missing required custom fields in express checkout\.\z/' ),
 				$this->callback(
 					static function ( $context ) use ( &$logged_context ) {
 						$logged_context = $context;
@@ -601,7 +601,7 @@ class WC_Stripe_Express_Checkout_Custom_Fields_Test extends WP_UnitTestCase {
 		$logger->expects( $this->once() )
 			->method( 'debug' )
 			->with(
-				'Skipped enforcing required classic custom fields for an express checkout order; the block checkout cannot render them.',
+				$this->matchesRegularExpression( '/\A[a-f0-9-]+-\d{4,} Skipped enforcing required classic custom fields for an express checkout order; the block checkout cannot render them\.\z/' ),
 				$this->callback(
 					static function ( $context ) {
 						return [ 'billing_custom_field1' ] === $context['missing_field_keys'];

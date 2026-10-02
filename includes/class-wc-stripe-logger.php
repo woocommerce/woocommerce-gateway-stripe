@@ -10,6 +10,9 @@ if ( ! defined( 'ABSPATH' ) ) {
  * @version 4.0.0
  */
 class WC_Stripe_Logger {
+	private static string $request_id = '';
+
+	private static int $sequence = 0;
 
 	public const WC_LOG_FILENAME = 'woocommerce-gateway-stripe';
 
@@ -54,7 +57,7 @@ class WC_Stripe_Logger {
 			self::$logger = wc_get_logger();
 		}
 
-		self::$logger->emergency( $message, array_merge( self::LOG_CONTEXT, $context, [ 'backtrace' => true ] ) );
+		self::$logger->emergency( self::format_message( $message ), array_merge( self::get_request_context(), $context, [ 'backtrace' => true ] ) );
 	}
 
 	/**
@@ -72,7 +75,7 @@ class WC_Stripe_Logger {
 			self::$logger = wc_get_logger();
 		}
 
-		self::$logger->alert( $message, array_merge( self::LOG_CONTEXT, $context, [ 'backtrace' => true ] ) );
+		self::$logger->alert( self::format_message( $message ), array_merge( self::get_request_context(), $context, [ 'backtrace' => true ] ) );
 	}
 
 	/**
@@ -90,7 +93,7 @@ class WC_Stripe_Logger {
 			self::$logger = wc_get_logger();
 		}
 
-		self::$logger->critical( $message, array_merge( self::LOG_CONTEXT, $context, [ 'backtrace' => true ] ) );
+		self::$logger->critical( self::format_message( $message ), array_merge( self::get_request_context(), $context, [ 'backtrace' => true ] ) );
 	}
 
 	/**
@@ -108,7 +111,7 @@ class WC_Stripe_Logger {
 			self::$logger = wc_get_logger();
 		}
 
-		self::$logger->error( $message, array_merge( self::LOG_CONTEXT, $context, [ 'backtrace' => true ] ) );
+		self::$logger->error( self::format_message( $message ), array_merge( self::get_request_context(), $context, [ 'backtrace' => true ] ) );
 	}
 
 	/**
@@ -130,7 +133,7 @@ class WC_Stripe_Logger {
 			self::$logger = wc_get_logger();
 		}
 
-		self::$logger->warning( $message, array_merge( self::LOG_CONTEXT, $context, [ 'backtrace' => true ] ) );
+		self::$logger->warning( self::format_message( $message ), array_merge( self::get_request_context(), $context, [ 'backtrace' => true ] ) );
 	}
 
 	/**
@@ -152,7 +155,7 @@ class WC_Stripe_Logger {
 			self::$logger = wc_get_logger();
 		}
 
-		self::$logger->notice( $message, array_merge( self::LOG_CONTEXT, $context ) );
+		self::$logger->notice( self::format_message( $message ), array_merge( self::get_request_context(), $context ) );
 	}
 
 	/**
@@ -174,7 +177,7 @@ class WC_Stripe_Logger {
 			self::$logger = wc_get_logger();
 		}
 
-		self::$logger->info( $message, array_merge( self::LOG_CONTEXT, $context ) );
+		self::$logger->info( self::format_message( $message ), array_merge( self::get_request_context(), $context ) );
 	}
 
 	/**
@@ -196,7 +199,7 @@ class WC_Stripe_Logger {
 			self::$logger = wc_get_logger();
 		}
 
-		self::$logger->debug( $message, array_merge( self::LOG_CONTEXT, $context ) );
+		self::$logger->debug( self::format_message( $message ), array_merge( self::get_request_context(), $context ) );
 	}
 
 	/**
@@ -252,6 +255,70 @@ class WC_Stripe_Logger {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Error payloads may omit the message.
+	 *
+	 * @param string|null $message Message to format for the log.
+	 */
+	private static function format_message( $message ): string {
+		if ( '' === self::$request_id ) {
+			self::$request_id = wp_generate_uuid4();
+		}
+
+		return sprintf( '%s-%04d %s', self::$request_id, ++self::$sequence, $message );
+	}
+
+	private static function get_request_context(): array {
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitize_log_url() validates and escapes URL components.
+		$request_uri = isset( $_SERVER['REQUEST_URI'] ) && is_string( $_SERVER['REQUEST_URI'] ) ? wp_unslash( $_SERVER['REQUEST_URI'] ) : '';
+		$uri_path    = '';
+
+		if ( '' !== $request_uri && '/' === substr( $request_uri, 0, 1 ) && '//' !== substr( $request_uri, 0, 2 ) ) {
+			$parsed_path = wp_parse_url( $request_uri, PHP_URL_PATH );
+			if ( is_string( $parsed_path ) && '/' === substr( $parsed_path, 0, 1 ) && '//' !== substr( $parsed_path, 0, 2 ) ) {
+				$uri_path = $parsed_path;
+			}
+		}
+
+		$home_url    = home_url( '/' );
+		$origin      = is_string( $home_url ) ? self::sanitize_log_url( $home_url, false ) : '';
+		$current_url = '' !== $origin && '' !== $uri_path ? self::sanitize_log_url( $origin . $uri_path ) : '';
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitize_log_url() validates and escapes URL components.
+		$referrer     = isset( $_SERVER['HTTP_REFERER'] ) && is_string( $_SERVER['HTTP_REFERER'] ) ? wp_unslash( $_SERVER['HTTP_REFERER'] ) : '';
+		$referrer_url = '' !== $referrer ? self::sanitize_log_url( $referrer ) : '';
+
+		return array_merge(
+			self::LOG_CONTEXT,
+			[
+				'request_url'  => $current_url,
+				'referrer_url' => $referrer_url,
+			]
+		);
+	}
+
+	private static function sanitize_log_url( string $url, bool $include_path = true ): string {
+		$parts = wp_parse_url( $url );
+		if ( ! is_array( $parts ) || empty( $parts['host'] ) || empty( $parts['scheme'] ) ) {
+			return '';
+		}
+
+		$scheme = strtolower( $parts['scheme'] );
+		if ( ! in_array( $scheme, [ 'http', 'https' ], true ) ) {
+			return '';
+		}
+
+		$safe_url = $scheme . '://' . $parts['host'];
+		if ( isset( $parts['port'] ) ) {
+			$safe_url .= ':' . $parts['port'];
+		}
+		if ( $include_path && isset( $parts['path'] ) ) {
+			$safe_url .= $parts['path'];
+		}
+
+		// Rebuilding from parsed components prevents credentials, query data, and fragments from reaching logs.
+		return esc_url_raw( $safe_url, [ 'http', 'https' ] );
 	}
 
 	/**
