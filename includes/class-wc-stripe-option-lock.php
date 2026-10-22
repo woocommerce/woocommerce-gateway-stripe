@@ -38,23 +38,20 @@ final class WC_Stripe_Option_Lock {
 	];
 
 	/**
-	 * Name prefixes of locks that use this class.
+	 * Lock prefixes to clean up mapped to their oldest possible lock format.
 	 *
-	 * A lock row stays behind when its request dies before `release()` (a fatal error, a timeout, a
-	 * killed process). Locks named per cart, session, or user are never acquired again under the
-	 * same name, so nothing else would ever remove those rows. Add the prefix of any new per-entity
-	 * lock here; the trailing separator keeps the match scoped to that lock family.
+	 * New locks should specify their lock format with {@see self::LOCK_FORMAT_V2} or newer.
 	 *
-	 * @var array<string, string|null>
+	 * @var array<string, string>
 	 */
 	private const CLEANUP_LOCK_PREFIXES = [
-		'wc_stripe_checkout_charge_lock_'  => null,
-    'wc_stripe_checkout_session_lock_' => null,
-		'wc_stripe_event_lock_'            => null,
-		'wc_stripe_intent_lock_'           => null,
-    'wc_stripe_order_payment_lock_'    => null,
-		'wc_stripe_payment_method_lock_'   => null,
-    'wc_stripe_user_customer_lock_'    => null,
+		'wc_stripe_checkout_charge_lock_'  => self::LEGACY_LOCK_FORMAT,
+		'wc_stripe_checkout_session_lock_' => self::LEGACY_LOCK_FORMAT,
+		'wc_stripe_event_lock_'            => self::LEGACY_LOCK_FORMAT,
+		'wc_stripe_intent_lock_'           => self::LEGACY_LOCK_FORMAT,
+		'wc_stripe_order_payment_lock_'    => self::LEGACY_LOCK_FORMAT,
+		'wc_stripe_payment_method_lock_'   => self::LEGACY_LOCK_FORMAT,
+		'wc_stripe_user_customer_lock_'    => self::LEGACY_LOCK_FORMAT,
 	];
 
 	/**
@@ -67,6 +64,13 @@ final class WC_Stripe_Option_Lock {
 	private const CLEANUP_STALE_AFTER = DAY_IN_SECONDS;
 
 	private const CLEANUP_STALE_WINDOW_V2 = 5 * MINUTE_IN_SECONDS;
+
+	/**
+	 * The format of legacy locks from before the v2 tokens were available.
+	 *
+	 * @var string
+	 */
+	private const LEGACY_LOCK_FORMAT = '';
 
 	/**
 	 * The format of the lock owner token for version 2.
@@ -296,92 +300,50 @@ final class WC_Stripe_Option_Lock {
 		$v2_cutoff = $now - self::CLEANUP_STALE_WINDOW_V2;
 		$deleted   = 0;
 
-		// Fixed names are matched by equality so a look-alike option is never touched.
+		$locks_to_check = [];
+
 		foreach ( self::CLEANUP_LOCK_NAMES as $name => $initial_lock_format ) {
-			if ( $deleted >= $limit ) {
-				break;
-			}
-
-			$lock_formats = [];
-
-			switch ( $initial_lock_format ) {
-				case self::LOCK_FORMAT_V2:
-					$lock_formats = [ self::LOCK_FORMAT_V2 ];
-					break;
-				case null:
-				default:
-						$lock_formats = [ '', self::LOCK_FORMAT_V2 ];
-					break;
-
-			}
-
-			if ( in_array( '', $lock_formats, true ) ) {
-				// The lock format is `<timestamp>:<token>` or `<timestamp>`.
-				// We use SUBSTRING_INDEX( option_value, ':', 2 ) = option_value to capture both of these cases.
-				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-				$rows = $wpdb->get_results(
-					$wpdb->prepare(
-						"SELECT option_name, option_value FROM {$wpdb->options} WHERE option_name = %s AND SUBSTRING_INDEX( option_value, ':', 2 ) = option_value AND CAST( SUBSTRING_INDEX( option_value, ':', 1 ) AS UNSIGNED ) < %d LIMIT %d",
-						$name,
-						$v1_cutoff,
-						$limit - $deleted
-					)
-				);
-
-				$deleted += self::delete_lock_rows( is_array( $rows ) ? $rows : [] );
-
-				if ( $deleted >= $limit ) {
-					break;
-				}
-			}
-
-			if ( in_array( self::LOCK_FORMAT_V2, $lock_formats, true ) ) {
-				// The lock format is `<timestamp>:<token>:v2`.
-				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-				$rows = $wpdb->get_results(
-					$wpdb->prepare(
-						"SELECT option_name, option_value FROM {$wpdb->options} WHERE option_name = %s AND SUBSTRING_INDEX( option_value, ':', -1 ) = %s AND CAST( SUBSTRING_INDEX( option_value, ':', 1 ) AS UNSIGNED ) < %d LIMIT %d",
-						$name,
-						self::LOCK_FORMAT_V2,
-						$v2_cutoff,
-						$limit - $deleted
-					)
-				);
-
-				$deleted += self::delete_lock_rows( is_array( $rows ) ? $rows : [] );
-
-				if ( $deleted >= $limit ) {
-					break;
-				}
-			}
+			$locks_to_check[] = [
+				'name'                => $name,
+				'initial_lock_format' => $initial_lock_format,
+				'type'                => 'exact',
+			];
 		}
 
-		// Per-entity locks are matched by prefix with a LIKE wildcard.
 		foreach ( self::CLEANUP_LOCK_PREFIXES as $prefix => $initial_lock_format ) {
+			$locks_to_check[] = [
+				'name'                => $prefix,
+				'initial_lock_format' => $initial_lock_format,
+				'type'                => 'prefix',
+			];
+		}
+
+		foreach ( $locks_to_check as $lock ) {
 			if ( $deleted >= $limit ) {
 				break;
 			}
 
+			$lock_name    = $lock['name'];
 			$lock_formats = [];
 
-			switch ( $initial_lock_format ) {
+			switch ( $lock['initial_lock_format'] ) {
 				case self::LOCK_FORMAT_V2:
 					$lock_formats = [ self::LOCK_FORMAT_V2 ];
 					break;
-				case null:
+				case self::LEGACY_LOCK_FORMAT:
 				default:
-					$lock_formats = [ '', self::LOCK_FORMAT_V2 ];
+					$lock_formats = [ self::LEGACY_LOCK_FORMAT, self::LOCK_FORMAT_V2 ];
 					break;
 			}
 
-			if ( in_array( '', $lock_formats, true ) ) {
+			if ( in_array( self::LEGACY_LOCK_FORMAT, $lock_formats, true ) ) {
 				// The lock format is `<timestamp>:<token>` or `<timestamp>`.
 				// We use SUBSTRING_INDEX( option_value, ':', 2 ) = option_value to capture both of these cases.
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 				$rows = $wpdb->get_results(
 					$wpdb->prepare(
 						"SELECT option_name, option_value FROM {$wpdb->options} WHERE option_name LIKE %s AND SUBSTRING_INDEX( option_value, ':', 2 ) = option_value AND CAST( SUBSTRING_INDEX( option_value, ':', 1 ) AS UNSIGNED ) < %d LIMIT %d",
-						$wpdb->esc_like( $prefix ) . '%',
+						$wpdb->esc_like( $lock_name ) . ( 'prefix' === $lock['type'] ? '%' : '' ),
 						$v1_cutoff,
 						$limit - $deleted
 					)
@@ -400,7 +362,7 @@ final class WC_Stripe_Option_Lock {
 				$rows = $wpdb->get_results(
 					$wpdb->prepare(
 						"SELECT option_name, option_value FROM {$wpdb->options} WHERE option_name LIKE %s AND SUBSTRING_INDEX( option_value, ':', -1 ) = %s AND CAST( SUBSTRING_INDEX( option_value, ':', 1 ) AS UNSIGNED ) < %d LIMIT %d",
-						$wpdb->esc_like( $prefix ) . '%',
+						$wpdb->esc_like( $lock_name ) . ( 'prefix' === $lock['type'] ? '%' : '' ),
 						self::LOCK_FORMAT_V2,
 						$v2_cutoff,
 						$limit - $deleted
