@@ -117,6 +117,9 @@ final class WC_Stripe_Option_Lock {
 		}
 
 		$is_expired = self::is_lock_owner_expired( $current_lock );
+		if ( null === $is_expired ) {
+			$is_expired = self::is_legacy_lock_owner_expired( $current_lock, $ttl );
+		}
 		if ( true !== $is_expired ) {
 			return null;
 		}
@@ -203,6 +206,30 @@ final class WC_Stripe_Option_Lock {
 		}
 
 		return time() > $lock_expiration;
+	}
+
+	/**
+	 * Checks if a lock owner value written before the v2 format has expired.
+	 *
+	 * Older versions stored `<locked_at>:<token>` or just `<locked_at>`, so
+	 * the caller's TTL is the only way to infer the expected TTL for the lock.
+	 *
+	 * @param string $owner The stored lock value.
+	 * @param int    $ttl   The TTL of the caller trying to acquire the lock.
+	 * @return bool|null True if the lock is older than the TTL, false if not, or null if the value is not valid.
+	 */
+	private static function is_legacy_lock_owner_expired( string $owner, int $ttl ): ?bool {
+		$owner_parts = explode( ':', $owner );
+		if ( count( $owner_parts ) > 2 || ! ctype_digit( $owner_parts[0] ) ) {
+			return null;
+		}
+
+		$locked_at = (int) $owner_parts[0];
+		if ( $locked_at <= 0 ) {
+			return null;
+		}
+
+		return time() >= ( $locked_at + $ttl );
 	}
 
 	/**

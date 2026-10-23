@@ -240,6 +240,12 @@ class WC_Stripe_Order_Helper {
 	 */
 	private static ?WC_Stripe_Order_Helper $instance = null;
 
+	/**
+	 * Private array to help track order payment locks for callers of
+	 * {@see lock_order_payment()}, which doesn't return the lock owner.
+	 *
+	 * @var array
+	 */
 	private static array $order_payment_locks = [];
 
 	/**
