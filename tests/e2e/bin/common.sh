@@ -52,14 +52,17 @@ check_dep() {
 # stack — the exact cross-checkout interference this isolation exists to
 # prevent. Fail fast unless the caller explicitly asked for that project.
 # In the main checkout (git-dir == git-common-dir) and outside git the
-# defaults are the correct stack, so those pass.
-if [[ -z "$E2E_COMPOSE_PROJECT_WAS_EXPLICIT" && "$E2E_COMPOSE_PROJECT" == "$E2E_DEFAULT_COMPOSE_PROJECT" ]] \
-	&& [[ "$(git rev-parse --git-dir 2>/dev/null)" != "$(git rev-parse --git-common-dir 2>/dev/null)" ]]; then
-	error "This worktree has no isolated e2e stack configured, so this command would target the shared default '$E2E_DEFAULT_COMPOSE_PROJECT' stack (the main checkout's)."
-	echo "  Run 'npm run worktree:setup' to assign this worktree its own stack,"
-	echo "  or export E2E_COMPOSE_PROJECT explicitly to target a specific stack."
-	exit 1
-fi
+# defaults are the correct stack, so those pass. Only Docker paths call this:
+# a remote --base_url run never touches a local stack, so it must not need one.
+require_isolated_e2e_stack() {
+	if [[ -z "$E2E_COMPOSE_PROJECT_WAS_EXPLICIT" && "$E2E_COMPOSE_PROJECT" == "$E2E_DEFAULT_COMPOSE_PROJECT" ]] \
+		&& [[ "$(git rev-parse --git-dir 2>/dev/null)" != "$(git rev-parse --git-common-dir 2>/dev/null)" ]]; then
+		error "This worktree has no isolated e2e stack configured, so this command would target the shared default '$E2E_DEFAULT_COMPOSE_PROJECT' stack (the main checkout's)."
+		echo "  Run 'npm run worktree:setup' to assign this worktree its own stack,"
+		echo "  or export E2E_COMPOSE_PROJECT explicitly to target a specific stack."
+		exit 1
+	fi
+}
 
 load_e2e_local_env() {
 	if [[ -f "$E2E_ROOT/config/local.env" ]]; then

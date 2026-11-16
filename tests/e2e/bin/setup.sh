@@ -12,6 +12,8 @@ if [[ "$*" == *"--base_url"* ]]; then
 	exit
 fi
 
+require_isolated_e2e_stack
+
 # If no --base_url received, setup the docker test environment.
 
 DEBUG=false

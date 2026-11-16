@@ -2,6 +2,7 @@
 set -e
 
 . ./tests/e2e/bin/common.sh
+require_isolated_e2e_stack
 
 load_e2e_local_env
 
