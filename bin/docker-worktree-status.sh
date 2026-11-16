@@ -44,7 +44,7 @@ running_containers=$(docker ps --format '{{.Names}}' 2>/dev/null || true)
 all_containers=$(docker ps -a --format '{{.Names}}' 2>/dev/null || true)
 # E2E stacks with their exact compose project and the directory compose ran
 # from, read from labels rather than parsed out of container names.
-e2e_stack_labels=$(docker ps -a --filter "name=$E2E_DEFAULT_PROJECT" --format '{{.Label "com.docker.compose.project"}}	{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null | sort -u || true)
+e2e_stack_labels=$(docker ps -a --filter "name=$E2E_DEFAULT_COMPOSE_PROJECT" --format '{{.Label "com.docker.compose.project"}}	{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null | sort -u || true)
 
 # Last occurrence wins, matching how `source .env` and the e2e scripts'
 # env_file_value resolve duplicate keys; grepping all occurrences would turn
@@ -74,7 +74,7 @@ for worktree_path in "${worktrees[@]}"; do
     if [[ -f "$worktree_path/.env" ]]; then
         port=$(env_last_value "$worktree_path" WORDPRESS_PORT)
         worktree_id=$(env_last_value "$worktree_path" WORKTREE_ID)
-        e2e_project=$(env_last_value "$worktree_path" E2E_PROJECT)
+        e2e_project=$(env_last_value "$worktree_path" E2E_COMPOSE_PROJECT)
         e2e_port=$(env_last_value "$worktree_path" E2E_WP_PORT)
     fi
 
@@ -90,7 +90,7 @@ for worktree_path in "${worktrees[@]}"; do
     # The main checkout uses the historical e2e defaults even before
     # worktree:setup has written them to its .env.
     if [[ -z "$e2e_project" && "$worktree_path" == "$MAIN_CHECKOUT" ]]; then
-        e2e_project="$E2E_DEFAULT_PROJECT"
+        e2e_project="$E2E_DEFAULT_COMPOSE_PROJECT"
         [[ -z "$e2e_port" ]] && e2e_port="$E2E_DEFAULT_WP_PORT"
     fi
     [[ -n "$e2e_project" ]] && known_e2e_projects+=("$e2e_project")

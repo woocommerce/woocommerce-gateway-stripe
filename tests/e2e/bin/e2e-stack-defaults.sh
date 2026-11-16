@@ -5,6 +5,6 @@
 # keep the exact historical behavior) and by the bin/docker-worktree-* scripts
 # (the main checkout's assigned stack, and the guard that refuses to treat a
 # worktree as owning it).
-E2E_DEFAULT_PROJECT="wcstripe-e2e"
+E2E_DEFAULT_COMPOSE_PROJECT="wcstripe-e2e"
 E2E_DEFAULT_WP_PORT=8088
 E2E_DEFAULT_DB_PORT=6789

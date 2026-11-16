@@ -1,7 +1,7 @@
 #!/bin/bash
 # bin/docker-port-setup.sh
 # Ensures .env exists with WORDPRESS_PORT, WORKTREE_ID, and an isolated
-# E2E_PROJECT/E2E_WP_PORT/E2E_DB_PORT trio for the Docker e2e stack.
+# E2E_COMPOSE_PROJECT/E2E_WP_PORT/E2E_DB_PORT trio for the Docker e2e stack.
 
 set -e
 
@@ -76,7 +76,7 @@ DEFAULT_WORKTREE_ID=$(sanitize_id "$(basename "$(pwd)")")
 # invoking shell must not masquerade as persisted config, or the keys are
 # never written and every later clean shell falls back to the shared
 # defaults. Drop them so only .env (sourced next) and this script decide.
-unset WORKTREE_ID WORDPRESS_PORT E2E_PROJECT E2E_WP_PORT E2E_DB_PORT
+unset WORKTREE_ID WORDPRESS_PORT E2E_COMPOSE_PROJECT E2E_WP_PORT E2E_DB_PORT
 
 # Port allocation reads every worktree's .env and then writes its own, so two
 # `worktree:setup` runs racing each other could pick the same port. Serialize
@@ -131,11 +131,11 @@ fi
 # (see tests/e2e/bin/common.sh), so give each worktree its own trio. The main
 # checkout keeps the historical defaults so existing usage is unchanged.
 e2e_project_is_new=
-if [[ -z "$E2E_PROJECT" ]]; then
+if [[ -z "$E2E_COMPOSE_PROJECT" ]]; then
     if is_main_checkout; then
-        E2E_PROJECT="$E2E_DEFAULT_PROJECT"
+        E2E_COMPOSE_PROJECT="$E2E_DEFAULT_COMPOSE_PROJECT"
     else
-        E2E_PROJECT="$E2E_DEFAULT_PROJECT-$(sanitize_id "$WORKTREE_ID")"
+        E2E_COMPOSE_PROJECT="$E2E_DEFAULT_COMPOSE_PROJECT-$(sanitize_id "$WORKTREE_ID")"
     fi
     e2e_project_is_new=yes
 fi
@@ -145,16 +145,16 @@ fi
 # stack. Refuse before persisting a new value, and also flag an existing .env
 # that already collides. The main-checkout default is left to the
 # copied-.env warning below.
-if ! is_main_checkout && [[ "$E2E_PROJECT" != "$E2E_DEFAULT_PROJECT" ]] \
-    && get_reserved_ports E2E_PROJECT | grep -qxF "$E2E_PROJECT"; then
-    echo "Error: E2E_PROJECT=$E2E_PROJECT is already used by another worktree's .env."
-    echo "       Set a unique WORKTREE_ID (or E2E_PROJECT) in $(pwd)/$ENV_FILE and re-run."
+if ! is_main_checkout && [[ "$E2E_COMPOSE_PROJECT" != "$E2E_DEFAULT_COMPOSE_PROJECT" ]] \
+    && get_reserved_ports E2E_COMPOSE_PROJECT | grep -qxF "$E2E_COMPOSE_PROJECT"; then
+    echo "Error: E2E_COMPOSE_PROJECT=$E2E_COMPOSE_PROJECT is already used by another worktree's .env."
+    echo "       Set a unique WORKTREE_ID (or E2E_COMPOSE_PROJECT) in $(pwd)/$ENV_FILE and re-run."
     exit 1
 fi
 
 if [[ -n "$e2e_project_is_new" ]]; then
-    echo "E2E_PROJECT=$E2E_PROJECT" >> "$ENV_FILE"
-    echo "Set E2E_PROJECT=$E2E_PROJECT"
+    echo "E2E_COMPOSE_PROJECT=$E2E_COMPOSE_PROJECT" >> "$ENV_FILE"
+    echo "Set E2E_COMPOSE_PROJECT=$E2E_COMPOSE_PROJECT"
 fi
 
 if [[ -z "$E2E_WP_PORT" ]]; then
@@ -194,7 +194,7 @@ fi
 if ! is_main_checkout; then
     copied_defaults=()
     [[ "$WORDPRESS_PORT" == "$MAIN_CHECKOUT_DEFAULT_PORT" ]] && copied_defaults+=("WORDPRESS_PORT=$WORDPRESS_PORT")
-    [[ "$E2E_PROJECT" == "$E2E_DEFAULT_PROJECT" ]] && copied_defaults+=("E2E_PROJECT=$E2E_PROJECT")
+    [[ "$E2E_COMPOSE_PROJECT" == "$E2E_DEFAULT_COMPOSE_PROJECT" ]] && copied_defaults+=("E2E_COMPOSE_PROJECT=$E2E_COMPOSE_PROJECT")
     [[ "$E2E_WP_PORT" == "$E2E_DEFAULT_WP_PORT" ]] && copied_defaults+=("E2E_WP_PORT=$E2E_WP_PORT")
     [[ "$E2E_DB_PORT" == "$E2E_DEFAULT_DB_PORT" ]] && copied_defaults+=("E2E_DB_PORT=$E2E_DB_PORT")
     if [[ ${#copied_defaults[@]} -gt 0 ]]; then
@@ -205,4 +205,4 @@ if ! is_main_checkout; then
     fi
 fi
 
-echo "Using WORKTREE_ID=$WORKTREE_ID, WORDPRESS_PORT=$WORDPRESS_PORT, E2E_PROJECT=$E2E_PROJECT (ports $E2E_WP_PORT/$E2E_DB_PORT)"
+echo "Using WORKTREE_ID=$WORKTREE_ID, WORDPRESS_PORT=$WORDPRESS_PORT, E2E_COMPOSE_PROJECT=$E2E_COMPOSE_PROJECT (ports $E2E_WP_PORT/$E2E_DB_PORT)"

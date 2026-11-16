@@ -115,9 +115,9 @@ fetch_plugin_zip "woocommerce/woocommerce-pre-orders" "woocommerce-pre-orders.zi
 
 step "Starting E2E docker containers"
 if [ "$CI" = "true" ]; then
-    CWD="$CWD" E2E_ROOT="$E2E_ROOT" redirect_output docker compose -p "$E2E_PROJECT" -f "$E2E_ROOT"/env/docker-compose.yml up --build --force-recreate -d
+    CWD="$CWD" E2E_ROOT="$E2E_ROOT" redirect_output docker compose -p "$E2E_COMPOSE_PROJECT" -f "$E2E_ROOT"/env/docker-compose.yml up --build --force-recreate -d
 else
-    CWD="$CWD" E2E_ROOT="$E2E_ROOT" redirect_output docker compose -p "$E2E_PROJECT" --env-file "$E2E_ROOT"/config/local.env -f "$E2E_ROOT"/env/docker-compose.yml up --build --force-recreate -d
+    CWD="$CWD" E2E_ROOT="$E2E_ROOT" redirect_output docker compose -p "$E2E_COMPOSE_PROJECT" --env-file "$E2E_ROOT"/config/local.env -f "$E2E_ROOT"/env/docker-compose.yml up --build --force-recreate -d
 fi
 
 step "Configuring WordPress"

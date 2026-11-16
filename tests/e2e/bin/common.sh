@@ -14,10 +14,10 @@ env_file_value() {
 # Remember whether the caller targeted a project explicitly, before the
 # fallbacks below erase that distinction; the guard after error() is defined
 # lets an explicit choice through but stops an accidental default.
-E2E_PROJECT_WAS_EXPLICIT=${E2E_PROJECT:+yes}
+E2E_COMPOSE_PROJECT_WAS_EXPLICIT=${E2E_COMPOSE_PROJECT:+yes}
 # Exported so docker compose can interpolate them in env/docker-compose.yml.
-export E2E_PROJECT=${E2E_PROJECT:-$(env_file_value E2E_PROJECT)}
-export E2E_PROJECT=${E2E_PROJECT:-$E2E_DEFAULT_PROJECT}
+export E2E_COMPOSE_PROJECT=${E2E_COMPOSE_PROJECT:-$(env_file_value E2E_COMPOSE_PROJECT)}
+export E2E_COMPOSE_PROJECT=${E2E_COMPOSE_PROJECT:-$E2E_DEFAULT_COMPOSE_PROJECT}
 export E2E_WP_PORT=${E2E_WP_PORT:-$(env_file_value E2E_WP_PORT)}
 export E2E_WP_PORT=${E2E_WP_PORT:-$E2E_DEFAULT_WP_PORT}
 export E2E_DB_PORT=${E2E_DB_PORT:-$(env_file_value E2E_DB_PORT)}
@@ -53,11 +53,11 @@ check_dep() {
 # prevent. Fail fast unless the caller explicitly asked for that project.
 # In the main checkout (git-dir == git-common-dir) and outside git the
 # defaults are the correct stack, so those pass.
-if [[ -z "$E2E_PROJECT_WAS_EXPLICIT" && "$E2E_PROJECT" == "$E2E_DEFAULT_PROJECT" ]] \
+if [[ -z "$E2E_COMPOSE_PROJECT_WAS_EXPLICIT" && "$E2E_COMPOSE_PROJECT" == "$E2E_DEFAULT_COMPOSE_PROJECT" ]] \
 	&& [[ "$(git rev-parse --git-dir 2>/dev/null)" != "$(git rev-parse --git-common-dir 2>/dev/null)" ]]; then
-	error "This worktree has no isolated e2e stack configured, so this command would target the shared default '$E2E_DEFAULT_PROJECT' stack (the main checkout's)."
+	error "This worktree has no isolated e2e stack configured, so this command would target the shared default '$E2E_DEFAULT_COMPOSE_PROJECT' stack (the main checkout's)."
 	echo "  Run 'npm run worktree:setup' to assign this worktree its own stack,"
-	echo "  or export E2E_PROJECT explicitly to target a specific stack."
+	echo "  or export E2E_COMPOSE_PROJECT explicitly to target a specific stack."
 	exit 1
 fi
 
@@ -97,5 +97,5 @@ validate_stripe_listener_credentials() {
 # --user xfs forces the wordpress:cli container to use a user with the same ID as the main wordpress container.
 # See: https://hub.docker.com/_/wordpress#running-as-an-arbitrary-user
 cli() {
-	docker run -i --rm --user 33:33 --env-file "${E2E_ROOT}/env/default.env" --volumes-from "${E2E_PROJECT}-wordpress" --network container:"${E2E_PROJECT}-wordpress" wordpress:cli "$@"
+	docker run -i --rm --user 33:33 --env-file "${E2E_ROOT}/env/default.env" --volumes-from "${E2E_COMPOSE_PROJECT}-wordpress" --network container:"${E2E_COMPOSE_PROJECT}-wordpress" wordpress:cli "$@"
 }
