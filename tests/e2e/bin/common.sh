@@ -7,8 +7,9 @@ E2E_ROOT="$CWD/tests/e2e"
 # records an isolated stack per worktree in .env. Resolution: env var > .env
 # key > historical default (two lines per var: one ${:-} holds one fallback).
 # Grep rather than source .env so unrelated keys can't leak into the scripts.
+. "$(dirname "${BASH_SOURCE[0]}")/worktree-env.sh"
 env_file_value() {
-	grep "^$1=" "$CWD/.env" 2>/dev/null | tail -1 | cut -d= -f2-
+	env_file_last_value "$CWD/.env" "$1"
 }
 . "$(dirname "${BASH_SOURCE[0]}")/e2e-stack-defaults.sh"
 # Remember whether the caller targeted a project explicitly, before the

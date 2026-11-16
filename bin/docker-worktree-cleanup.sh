@@ -65,9 +65,9 @@ fi
 # checkout — tearing that project down would kill the main checkout's stack, so
 # skip it (worktree:setup warns about such .env files).
 . "$(dirname "${BASH_SOURCE[0]}")/../tests/e2e/bin/e2e-stack-defaults.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/../tests/e2e/bin/worktree-env.sh"
 if [[ -z "$E2E_COMPOSE_PROJECT" ]]; then
-    # Same sanitization worktree:setup applies when deriving the project name.
-    E2E_COMPOSE_PROJECT="$E2E_DEFAULT_COMPOSE_PROJECT-$(echo "$WORKTREE_ID" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/_/g')"
+    E2E_COMPOSE_PROJECT="$E2E_DEFAULT_COMPOSE_PROJECT-$(sanitize_worktree_id "$WORKTREE_ID")"
 fi
 if [[ "$E2E_COMPOSE_PROJECT" == "$E2E_DEFAULT_COMPOSE_PROJECT" ]]; then
     echo "Skipping e2e stack teardown: E2E_COMPOSE_PROJECT is the main-checkout default ($E2E_DEFAULT_COMPOSE_PROJECT)."

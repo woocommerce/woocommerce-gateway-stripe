@@ -19,10 +19,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 CURRENT_DIR="$(pwd)"
 
-generate_worktree_id() {
-    echo "$1" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/_/g'
-}
-
 worktrees=()
 while IFS= read -r line; do
     if [[ $line =~ ^worktree\ (.+)$ ]]; then
@@ -36,6 +32,7 @@ done < <(git -C "$REPO_ROOT" worktree list --porcelain)
 MAIN_CHECKOUT="${worktrees[0]}"
 
 . "$SCRIPT_DIR/../tests/e2e/bin/e2e-stack-defaults.sh"
+. "$SCRIPT_DIR/../tests/e2e/bin/worktree-env.sh"
 
 # Query docker once up front; the per-worktree loop greps these snapshots
 # instead of paying two `docker ps` round-trips per worktree.
@@ -45,13 +42,6 @@ all_containers=$(docker ps -a --format '{{.Names}}' 2>/dev/null || true)
 # E2E stacks with their exact compose project and the directory compose ran
 # from, read from labels rather than parsed out of container names.
 e2e_stack_labels=$(docker ps -a --filter "name=$E2E_DEFAULT_COMPOSE_PROJECT" --format '{{.Label "com.docker.compose.project"}}	{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null | sort -u || true)
-
-# Last occurrence wins, matching how `source .env` and the e2e scripts'
-# env_file_value resolve duplicate keys; grepping all occurrences would turn
-# a duplicated key into a multiline value that corrupts every comparison.
-env_last_value() {
-    grep "^$2=" "$1/.env" 2>/dev/null | tail -1 | cut -d= -f2-
-}
 
 echo ""
 echo -e "${BOLD}Worktree Status${NC}"
@@ -72,10 +62,10 @@ for worktree_path in "${worktrees[@]}"; do
     e2e_status="no stack"
 
     if [[ -f "$worktree_path/.env" ]]; then
-        port=$(env_last_value "$worktree_path" WORDPRESS_PORT)
-        worktree_id=$(env_last_value "$worktree_path" WORKTREE_ID)
-        e2e_project=$(env_last_value "$worktree_path" E2E_COMPOSE_PROJECT)
-        e2e_port=$(env_last_value "$worktree_path" E2E_WP_PORT)
+        port=$(env_file_last_value "$worktree_path/.env" WORDPRESS_PORT)
+        worktree_id=$(env_file_last_value "$worktree_path/.env" WORKTREE_ID)
+        e2e_project=$(env_file_last_value "$worktree_path/.env" E2E_COMPOSE_PROJECT)
+        e2e_port=$(env_file_last_value "$worktree_path/.env" E2E_WP_PORT)
     fi
 
     if [[ -z "$worktree_id" ]]; then
@@ -83,7 +73,7 @@ for worktree_path in "${worktrees[@]}"; do
             worktree_id="default"
             [[ -z "$port" ]] && port="8072"
         else
-            worktree_id=$(generate_worktree_id "$worktree_name")
+            worktree_id=$(sanitize_worktree_id "$worktree_name")
         fi
     fi
 
@@ -128,12 +118,12 @@ for container_name in $containers; do
     for worktree_path in "${worktrees[@]}"; do
         worktree_name=$(basename "$worktree_path")
         if [[ -f "$worktree_path/.env" ]]; then
-            worktree_id=$(env_last_value "$worktree_path" WORKTREE_ID)
-            [[ -z "$worktree_id" ]] && worktree_id=$(generate_worktree_id "$worktree_name")
+            worktree_id=$(env_file_last_value "$worktree_path/.env" WORKTREE_ID)
+            [[ -z "$worktree_id" ]] && worktree_id=$(sanitize_worktree_id "$worktree_name")
         elif [[ "$worktree_path" == "$MAIN_CHECKOUT" ]]; then
             worktree_id="default"
         else
-            worktree_id=$(generate_worktree_id "$worktree_name")
+            worktree_id=$(sanitize_worktree_id "$worktree_name")
         fi
         [[ "$container_worktree_id" == "$worktree_id" ]] && found=true && break
     done

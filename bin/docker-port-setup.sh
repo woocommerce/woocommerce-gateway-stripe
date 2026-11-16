@@ -12,6 +12,7 @@ MAIN_CHECKOUT_DEFAULT_PORT=8072
 # The historical machine-global e2e stack (E2E_DEFAULT_*), kept as the main
 # checkout's stack so CI and existing single-checkout usage are unchanged.
 . "$(dirname "${BASH_SOURCE[0]}")/../tests/e2e/bin/e2e-stack-defaults.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/../tests/e2e/bin/worktree-env.sh"
 # Dedicated ranges for per-worktree e2e stacks, disjoint from the dev-site
 # range above and from the main checkout's e2e defaults.
 E2E_WP_PORT_RANGE_START=8290
@@ -39,7 +40,7 @@ get_reserved_ports() {
             local dir="${BASH_REMATCH[1]}"
             [[ "$dir" == "$CURRENT_DIR" ]] && continue
             if [[ -f "$dir/.env" ]]; then
-                grep "^${key}=" "$dir/.env" 2>/dev/null | cut -d= -f2
+                env_file_last_value "$dir/.env" "$key"
             fi
         fi
     done < <(git worktree list --porcelain 2>/dev/null)
@@ -64,13 +65,7 @@ find_free_port() {
     return 1
 }
 
-# Compose project names only allow [a-z0-9_-], so anything that feeds one
-# (including a hand-edited WORKTREE_ID from .env) must pass through this.
-sanitize_id() {
-    echo "$1" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/_/g'
-}
-
-DEFAULT_WORKTREE_ID=$(sanitize_id "$(basename "$(pwd)")")
+DEFAULT_WORKTREE_ID=$(sanitize_worktree_id "$(basename "$(pwd)")")
 
 # This script manages what is persisted in .env; values exported in the
 # invoking shell must not masquerade as persisted config, or the keys are
@@ -135,7 +130,7 @@ if [[ -z "$E2E_COMPOSE_PROJECT" ]]; then
     if is_main_checkout; then
         E2E_COMPOSE_PROJECT="$E2E_DEFAULT_COMPOSE_PROJECT"
     else
-        E2E_COMPOSE_PROJECT="$E2E_DEFAULT_COMPOSE_PROJECT-$(sanitize_id "$WORKTREE_ID")"
+        E2E_COMPOSE_PROJECT="$E2E_DEFAULT_COMPOSE_PROJECT-$(sanitize_worktree_id "$WORKTREE_ID")"
     fi
     e2e_project_is_new=yes
 fi
