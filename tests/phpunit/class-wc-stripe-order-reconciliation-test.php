@@ -233,25 +233,39 @@ class WC_Stripe_Order_Reconciliation_Test extends WP_UnitTestCase {
 		// resource_missing is what Stripe returns for a session created with the other mode's keys or another account.
 		$objects['/checkout/sessions/cs_recovery'] = (object) [
 			'error' => (object) [
-				'code' => $session_error,
-				'type' => 'invalid_request_error',
+				'code'    => $session_error,
+				'type'    => 'invalid_request_error',
+				'message' => "No such checkout.session: 'cs_recovery'",
 			],
 		];
 		$this->mock_stripe_objects( $objects );
 
-		$logs = $this->capture_logs(
-			function () use ( $order ) {
-				$this->reconciliation->reconcile_order_payment( $order->get_id() );
+		$warnings = [];
+		$logger   = $this->getMockBuilder( WC_Logger::class )->getMock();
+		$logger->method( 'warning' )->willReturnCallback(
+			static function ( $message ) use ( &$warnings ) {
+				$warnings[] = $message;
 			}
 		);
+		WC_Stripe_Logger::$logger = $logger;
+		add_filter( 'wc_stripe_logger_can_log', '__return_true' );
+
+		try {
+			$this->reconciliation->reconcile_order_payment( $order->get_id() );
+		} finally {
+			remove_filter( 'wc_stripe_logger_can_log', '__return_true' );
+			WC_Stripe_Logger::$logger = null;
+		}
 
 		$checked = wc_get_order( $order->get_id() );
 		$this->assertSame( $expect_paid, $checked->is_paid() );
 		$this->assertSame( $expect_paid ? 'ch_recovery' : '', $checked->get_transaction_id() );
 		$this->assertCount( $expect_retry ? 1 : 0, $this->scheduled_checks( $order->get_id() ) );
 		// Only a settled fallback warns, so a pending intent doesn't repeat the warning on every check.
-		$double_payment_warnings = preg_grep( '/^warning: .*Checkout Session no longer exists.*does not pay twice/', $logs );
+		$double_payment_warnings = preg_grep( '/Checkout Session no longer exists.*does not pay twice/', $warnings );
 		$this->assertCount( $expect_paid ? 1 : 0, $double_payment_warnings );
+		// Without a stored intent, a missing session still stops the checks for good rather than ending quietly.
+		$this->assertCount( $expect_paid || $expect_retry ? 0 : 1, preg_grep( '/^Stopped reconciling/', $warnings ) );
 	}
 
 	public static function provide_missing_sessions(): array {
