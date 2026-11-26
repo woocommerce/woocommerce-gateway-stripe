@@ -24,7 +24,7 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 	public function set_up() {
 		parent::set_up();
 
-		$this->order_handler = $this->createPartialMock( WC_Stripe_Order_Handler::class, [ 'get_intent_from_order' ] );
+		$this->order_handler = $this->createPartialMock( WC_Stripe_Order_Handler::class, [ 'get_intent_from_order', 'get_stored_intent_before_cancelling' ] );
 	}
 
 	public function test_prevent_cancelling_orders_awaiting_action() {
@@ -48,7 +48,7 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 		// Test a stripe order with meta + intent is not cancelled.
 		$this->order_handler
 			->expects( $this->any() )
-			->method( 'get_intent_from_order' )
+			->method( 'get_stored_intent_before_cancelling' )
 			->with( $order )
 			->willReturn( (object) [ 'intent_id' => 'pm_mockintentID' ] );
 		$this->assertFalse( $this->order_handler->prevent_cancelling_orders_awaiting_action( true, $order ) );
@@ -82,7 +82,7 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 
 		$this->order_handler
 			->expects( $this->any() )
-			->method( 'get_intent_from_order' )
+			->method( 'get_stored_intent_before_cancelling' )
 			->willReturn(
 				(object) [
 					'id'     => 'seti_mock',
@@ -128,7 +128,7 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 
 		$this->order_handler
 			->expects( $this->any() )
-			->method( 'get_intent_from_order' )
+			->method( 'get_stored_intent_before_cancelling' )
 			->willReturn(
 				(object) [
 					'id'     => 'pi_mock',
@@ -165,7 +165,7 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 
 		$this->order_handler
 			->expects( $this->any() )
-			->method( 'get_intent_from_order' )
+			->method( 'get_stored_intent_before_cancelling' )
 			->willReturn( $intent );
 
 		$this->assertSame(
@@ -285,7 +285,7 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 		$order = wc_get_order( $order->get_id() );
 
 		// A paid order must never be cancelled as unpaid, and we shouldn't need to fetch the intent.
-		$this->order_handler->expects( $this->never() )->method( 'get_intent_from_order' );
+		$this->order_handler->expects( $this->never() )->method( 'get_stored_intent_before_cancelling' );
 
 		$this->assertFalse( $this->order_handler->prevent_cancelling_orders_awaiting_action( true, $order ) );
 	}
@@ -490,9 +490,9 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 
 		$order_handler = $this->createPartialMock(
 			WC_Stripe_Order_Handler::class,
-			[ 'get_intent_from_order', 'get_latest_charge_from_intent', 'process_response' ]
+			[ 'get_stored_intent_before_cancelling', 'get_latest_charge_from_intent', 'process_response' ]
 		);
-		$order_handler->method( 'get_intent_from_order' )->willReturn( $intent );
+		$order_handler->method( 'get_stored_intent_before_cancelling' )->willReturn( $intent );
 		$order_handler->method( 'get_latest_charge_from_intent' )->with( $intent )->willReturn( $charge );
 		$order_handler->expects( $this->once() )
 			->method( 'process_response' )
@@ -553,9 +553,9 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 
 		$order_handler = $this->createPartialMock(
 			WC_Stripe_Order_Handler::class,
-			[ 'get_intent_from_order', 'get_latest_charge_from_intent', 'process_response' ]
+			[ 'get_stored_intent_before_cancelling', 'get_latest_charge_from_intent', 'process_response' ]
 		);
-		$order_handler->method( 'get_intent_from_order' )->willReturn( $intent );
+		$order_handler->method( 'get_stored_intent_before_cancelling' )->willReturn( $intent );
 		$order_handler->expects( $this->never() )->method( 'process_response' );
 
 		try {
@@ -583,9 +583,9 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 
 		$order_handler = $this->createPartialMock(
 			WC_Stripe_Order_Handler::class,
-			[ 'get_intent_from_order', 'get_latest_charge_from_intent', 'process_response' ]
+			[ 'get_stored_intent_before_cancelling', 'get_latest_charge_from_intent', 'process_response' ]
 		);
-		$order_handler->method( 'get_intent_from_order' )->willReturn( $intent );
+		$order_handler->method( 'get_stored_intent_before_cancelling' )->willReturn( $intent );
 		$order_handler->expects( $this->never() )->method( 'process_response' );
 
 		$this->assertTrue( $order_handler->prevent_cancelling_orders_awaiting_action( true, $order ) );
@@ -682,24 +682,69 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * When a stored intent can't be fetched, the session must not decide: an order that has an intent was
-	 * settled from it, so keep the previous behavior instead of expiring or reading the session.
+	 * A failed lookup of a stored intent must not cancel an order Stripe may have charged: only a permanent
+	 * error lets it go, so the stock isn't held forever. The session never decides for an order with an intent.
+	 *
+	 * @dataProvider provide_intent_lookup_failures_for_cancellation
+	 *
+	 * @param string     $intent_id The stored PaymentIntent or SetupIntent ID.
+	 * @param array|null $response  Stripe's answer to the intent lookup, null for a network failure.
+	 * @param bool       $in_outage Whether a Stripe outage is on record.
+	 * @param bool       $expected  Whether the order may be cancelled.
 	 */
-	public function test_order_with_unfetchable_intent_ignores_checkout_session() {
-		$order = $this->create_checkout_session_order();
-		WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $order, 'pi_test_unfetchable' );
+	public function test_order_with_unfetchable_intent_cancellation( string $intent_id, ?array $response, bool $in_outage, bool $expected ) {
+		$order        = $this->create_checkout_session_order();
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		if ( 0 === strpos( $intent_id, 'seti_' ) ) {
+			$order_helper->update_stripe_setup_intent_id( $order, $intent_id );
+			$lookup = 'GET ' . WC_Stripe_API::ENDPOINT . "setup_intents/{$intent_id}?expand[]=payment_method";
+		} else {
+			$order_helper->update_stripe_intent_id( $order, $intent_id );
+			$lookup = 'GET ' . WC_Stripe_API::ENDPOINT . "payment_intents/{$intent_id}?expand[]=payment_method";
+		}
 		$order->save();
 		$order = wc_get_order( $order->get_id() );
 
-		$requests = $this->mock_stripe_requests( [] );
+		$requests = $this->mock_stripe_requests( [ $lookup => $response ] );
+		if ( $in_outage ) {
+			WC_Stripe_API_Outage_Status::record_outage();
+		}
 
 		try {
-			$this->assertTrue( $this->order_handler->prevent_cancelling_orders_awaiting_action( true, $order ) );
+			$cancel_order = ( new WC_Stripe_Order_Handler() )->prevent_cancelling_orders_awaiting_action( true, $order );
 		} finally {
 			$this->restore_stripe_requests();
 		}
 
-		$this->assertSame( [], $requests->getArrayCopy() );
+		$this->assertSame( $expected, $cancel_order );
+		$this->assertSame( $in_outage ? [] : [ $lookup ], $requests->getArrayCopy() );
+	}
+
+	/**
+	 * @return array<string, array{0: string, 1: array|null, 2: bool, 3: bool}>
+	 */
+	public function provide_intent_lookup_failures_for_cancellation(): array {
+		$error = function ( int $code, string $type, string $error_code = '' ): array {
+			return $this->make_stripe_response(
+				$code,
+				[
+					'error' => [
+						'type'    => $type,
+						'code'    => $error_code,
+						'message' => 'Mocked Stripe error.',
+					],
+				]
+			);
+		};
+
+		return [
+			'rate limited'             => [ 'pi_test_unfetchable', $error( 429, 'invalid_request_error', 'rate_limit' ), false, false ],
+			'Stripe server error'      => [ 'pi_test_unfetchable', $error( 500, 'api_error' ), false, false ],
+			'network failure'          => [ 'pi_test_unfetchable', null, false, false ],
+			'recorded outage'          => [ 'pi_test_unfetchable', null, true, false ],
+			'SetupIntent lock timeout' => [ 'seti_test_unfetchable', $error( 429, 'invalid_request_error', 'lock_timeout' ), false, false ],
+			'unknown to Stripe'        => [ 'pi_test_unfetchable', $error( 404, 'invalid_request_error', 'resource_missing' ), false, true ],
+		];
 	}
 
 	/**
