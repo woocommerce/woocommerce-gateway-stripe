@@ -734,6 +734,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 			throw new WC_Stripe_Exception( "Stripe is in a recorded outage, so {$intent_id} was not checked." ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 		}
 
+		// Not get_intent_from_order(): it turns every Stripe error into false, which can't tell a rate limit from a missing intent.
 		// The payment method is expanded because settling the order validates it.
 		$intent = WC_Stripe_API::request( [], "{$intent_type}/{$intent_id}?expand[]=payment_method", 'GET' );
 		if ( ! is_object( $intent ) ) {

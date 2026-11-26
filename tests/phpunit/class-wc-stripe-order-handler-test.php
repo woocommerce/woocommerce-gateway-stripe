@@ -737,14 +737,26 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 			);
 		};
 
+		// A proxy or firewall page instead of Stripe's JSON; a 200 so it isn't recorded as an outage.
+		$non_json = [
+			'response' => [
+				'code'    => 200,
+				'message' => '',
+			],
+			'body'     => '<html>Blocked</html>',
+		];
+
 		return [
 			'rate limited'             => [ 'pi_test_unfetchable', $error( 429, 'invalid_request_error', 'rate_limit' ), false, false ],
+			'Stripe API error'         => [ 'pi_test_unfetchable', $error( 400, 'api_error' ), false, false ],
 			'Stripe 5xx'               => [ 'pi_test_unfetchable', $error( 500, 'api_error' ), false, false ],
 			'malformed error'          => [ 'pi_test_unfetchable', $this->make_stripe_response( 400, [ 'error' => 'temporarily unavailable' ] ), false, false ],
+			'non-JSON answer'          => [ 'pi_test_unfetchable', $non_json, false, false ],
 			'network failure'          => [ 'pi_test_unfetchable', null, false, false ],
 			'recorded outage'          => [ 'pi_test_unfetchable', null, true, false ],
 			'SetupIntent lock timeout' => [ 'seti_test_unfetchable', $error( 429, 'invalid_request_error', 'lock_timeout' ), false, false ],
 			'unknown to Stripe'        => [ 'pi_test_unfetchable', $error( 404, 'invalid_request_error', 'resource_missing' ), false, true ],
+			'API key expired'          => [ 'pi_test_unfetchable', $error( 401, 'invalid_request_error', 'api_key_expired' ), false, true ],
 		];
 	}
 
