@@ -383,6 +383,7 @@ class WC_Stripe_Order_Reconciliation {
 			$intent_id        = $stored_intent_id;
 			$session          = null;
 			$intent           = null;
+			$session_missing  = false;
 
 			if ( $session_id ) {
 				// One request for everything settling needs: the session, its PaymentIntent and the charge.
@@ -398,16 +399,16 @@ class WC_Stripe_Order_Reconciliation {
 					)
 				);
 				if ( '' !== $stored_intent_id && 'resource_missing' === ( $session->error->code ?? '' ) ) {
-					// The session may still have been paid on the other account or mode, which this check can't see.
-					WC_Stripe_Logger::warning(
-						'Reconciliation checks the PaymentIntent of a later payment attempt, because the Checkout Session no longer exists for the current account and mode. Check that the customer does not pay twice.',
+					WC_Stripe_Logger::debug(
+						'Reconciliation found no Checkout Session for the current account and mode, and checks the PaymentIntent of a later payment attempt instead.',
 						[
 							'order_id'   => $order_id,
 							'session_id' => $session_id,
 							'intent_id'  => $stored_intent_id,
 						]
 					);
-					$session = null;
+					$session         = null;
+					$session_missing = true;
 				} elseif ( ! is_object( $session ) || isset( $session->error ) ) {
 					return $this->get_request_error_result( $session, $order_id, $session_id );
 				}
@@ -540,6 +541,19 @@ class WC_Stripe_Order_Reconciliation {
 			// A new payment attempt replaced the IDs while Stripe was being queried; check the new ones next time.
 			if ( ! $this->stripe_ids_match( $fresh_order, $session_id, $stored_intent_id ) ) {
 				return $this->retry( 'The order got a new payment attempt during the check.', $order_id, $intent_id );
+			}
+
+			if ( $session_missing ) {
+				// Warned only when settling, so a pending intent doesn't repeat it on every check. The session may
+				// still have been paid on the other account or mode, which this check can't see.
+				WC_Stripe_Logger::warning(
+					'Reconciliation settles an order through the PaymentIntent of a later payment attempt, but its Checkout Session no longer exists for the current account and mode. Check that the customer does not pay twice.',
+					[
+						'order_id'   => $order_id,
+						'session_id' => $session_id,
+						'intent_id'  => $intent_id,
+					]
+				);
 			}
 
 			// Both settle through the webhook code, which also holds the order when the payment doesn't match it.

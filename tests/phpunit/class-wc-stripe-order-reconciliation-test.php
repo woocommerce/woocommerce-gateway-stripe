@@ -221,22 +221,22 @@ class WC_Stripe_Order_Reconciliation_Test extends WP_UnitTestCase {
 	}
 
 	/** @dataProvider provide_missing_sessions */
-	public function test_missing_session_falls_back_to_the_stored_intent( ?string $stored_intent_status, bool $expect_paid ): void {
+	public function test_missing_session_falls_back_to_the_stored_intent( string $session_error, ?string $stored_intent_status, bool $expect_paid, bool $expect_retry ): void {
 		$order = $this->create_pending_stripe_order( true );
+		$this->use_real_settlement();
+		$objects = $this->successful_stripe_objects( $order );
 		if ( null !== $stored_intent_status ) {
 			$order->update_meta_data( '_stripe_intent_id', 'pi_recovery' );
 			$order->save();
+			$objects['/payment_intents/pi_recovery']->status = $stored_intent_status;
 		}
-		$this->use_real_settlement();
-		$objects = $this->successful_stripe_objects( $order );
-		// What Stripe returns for a session created with the other mode's keys or another account.
-		$objects['/checkout/sessions/cs_recovery']       = (object) [
+		// resource_missing is what Stripe returns for a session created with the other mode's keys or another account.
+		$objects['/checkout/sessions/cs_recovery'] = (object) [
 			'error' => (object) [
-				'code' => 'resource_missing',
+				'code' => $session_error,
 				'type' => 'invalid_request_error',
 			],
 		];
-		$objects['/payment_intents/pi_recovery']->status = $stored_intent_status ?? WC_Stripe_Intent_Status::SUCCEEDED;
 		$this->mock_stripe_objects( $objects );
 
 		$logs = $this->capture_logs(
@@ -248,17 +248,18 @@ class WC_Stripe_Order_Reconciliation_Test extends WP_UnitTestCase {
 		$checked = wc_get_order( $order->get_id() );
 		$this->assertSame( $expect_paid, $checked->is_paid() );
 		$this->assertSame( $expect_paid ? 'ch_recovery' : '', $checked->get_transaction_id() );
-		// Only a stored intent that can still be paid keeps the checks going; a missing session alone stops them.
-		$this->assertCount( WC_Stripe_Intent_Status::PROCESSING === $stored_intent_status ? 1 : 0, $this->scheduled_checks( $order->get_id() ) );
+		$this->assertCount( $expect_retry ? 1 : 0, $this->scheduled_checks( $order->get_id() ) );
+		// Only a settled fallback warns, so a pending intent doesn't repeat the warning on every check.
 		$double_payment_warnings = preg_grep( '/^warning: .*Checkout Session no longer exists.*does not pay twice/', $logs );
-		$this->assertCount( null !== $stored_intent_status ? 1 : 0, $double_payment_warnings );
+		$this->assertCount( $expect_paid ? 1 : 0, $double_payment_warnings );
 	}
 
 	public static function provide_missing_sessions(): array {
 		return [
-			'stored intent succeeded'  => [ WC_Stripe_Intent_Status::SUCCEEDED, true ],
-			'stored intent processing' => [ WC_Stripe_Intent_Status::PROCESSING, false ],
-			'no stored intent'         => [ null, false ],
+			'stored intent succeeded'                => [ 'resource_missing', WC_Stripe_Intent_Status::SUCCEEDED, true, false ],
+			'stored intent processing'               => [ 'resource_missing', WC_Stripe_Intent_Status::PROCESSING, false, true ],
+			'no stored intent'                       => [ 'resource_missing', null, false, false ],
+			'other session error with a paid intent' => [ 'api_error', WC_Stripe_Intent_Status::SUCCEEDED, false, true ],
 		];
 	}
 
