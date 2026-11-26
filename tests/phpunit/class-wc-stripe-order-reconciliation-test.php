@@ -698,6 +698,9 @@ class WC_Stripe_Order_Reconciliation_Test extends WP_UnitTestCase {
 			add_action( 'woocommerce_after_order_object_save', $save_listener );
 			add_filter( 'woocommerce_orders_table_datastore_should_save_after_meta_change', $force_save );
 			$this->reconciliation->reconcile_order_payment( $order->get_id() );
+
+			// Read while HPOS is still on: after the option is restored, this would read the posts copy instead.
+			$this->assertSame( '', wc_get_order( $order->get_id() )->get_meta( '_stripe_lock_payment', true ) );
 		} finally {
 			remove_action( 'woocommerce_after_order_object_save', $save_listener );
 			remove_action( 'woocommerce_before_order_object_save', $before_save );
@@ -708,7 +711,6 @@ class WC_Stripe_Order_Reconciliation_Test extends WP_UnitTestCase {
 
 		$this->assertNotEmpty( $saved_statuses );
 		$this->assertSame( 'processing', end( $saved_statuses ) );
-		$this->assertSame( '', wc_get_order( $order->get_id() )->get_meta( '_stripe_lock_payment', true ) );
 	}
 
 	public static function provide_settlement_paths(): array {
