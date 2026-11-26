@@ -397,10 +397,23 @@ class WC_Stripe_Order_Reconciliation {
 						'checkout/sessions/' . rawurlencode( $session_id )
 					)
 				);
-				if ( ! is_object( $session ) || isset( $session->error ) ) {
+				if ( '' !== $stored_intent_id && 'resource_missing' === ( $session->error->code ?? '' ) ) {
+					// The session may still have been paid on the other account or mode, which this check can't see.
+					WC_Stripe_Logger::warning(
+						'Reconciliation checks the PaymentIntent of a later payment attempt, because the Checkout Session no longer exists for the current account and mode. Check that the customer does not pay twice.',
+						[
+							'order_id'   => $order_id,
+							'session_id' => $session_id,
+							'intent_id'  => $stored_intent_id,
+						]
+					);
+					$session = null;
+				} elseif ( ! is_object( $session ) || isset( $session->error ) ) {
 					return $this->get_request_error_result( $session, $order_id, $session_id );
 				}
+			}
 
+			if ( $session ) {
 				$session_intent = null;
 				if ( is_object( $session->payment_intent ?? null ) ) {
 					$session_intent = $session->payment_intent;

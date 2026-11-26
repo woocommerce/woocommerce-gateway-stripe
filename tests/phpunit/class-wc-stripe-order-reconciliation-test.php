@@ -220,6 +220,45 @@ class WC_Stripe_Order_Reconciliation_Test extends WP_UnitTestCase {
 		$this->assertSame( 'pending', wc_get_order( $order->get_id() )->get_status() );
 	}
 
+	/** @dataProvider provide_missing_sessions */
+	public function test_missing_session_falls_back_to_the_stored_intent( bool $has_stored_intent ): void {
+		$order = $this->create_pending_stripe_order( true );
+		if ( $has_stored_intent ) {
+			$order->update_meta_data( '_stripe_intent_id', 'pi_recovery' );
+			$order->save();
+		}
+		$this->use_real_settlement();
+		$objects = $this->successful_stripe_objects( $order );
+		// What Stripe returns for a session created with the other mode's keys or another account.
+		$objects['/checkout/sessions/cs_recovery'] = (object) [
+			'error' => (object) [
+				'code' => 'resource_missing',
+				'type' => 'invalid_request_error',
+			],
+		];
+		$this->mock_stripe_objects( $objects );
+
+		$logs = $this->capture_logs(
+			function () use ( $order ) {
+				$this->reconciliation->reconcile_order_payment( $order->get_id() );
+			}
+		);
+
+		$checked = wc_get_order( $order->get_id() );
+		$this->assertSame( $has_stored_intent, $checked->is_paid() );
+		$this->assertSame( $has_stored_intent ? 'ch_recovery' : '', $checked->get_transaction_id() );
+		$this->assertSame( [], $this->scheduled_checks( $order->get_id() ) );
+		$double_payment_warnings = preg_grep( '/^warning: .*Checkout Session no longer exists.*does not pay twice/', $logs );
+		$this->assertCount( $has_stored_intent ? 1 : 0, $double_payment_warnings );
+	}
+
+	public static function provide_missing_sessions(): array {
+		return [
+			'stored intent succeeded' => [ true ],
+			'no stored intent'        => [ false ],
+		];
+	}
+
 	public function test_paid_session_with_another_intent_settles_and_warns(): void {
 		$order = $this->create_pending_stripe_order( true );
 		$order->update_meta_data( '_stripe_intent_id', 'pi_other_attempt' );
