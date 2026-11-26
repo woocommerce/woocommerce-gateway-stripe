@@ -739,7 +739,8 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 
 		return [
 			'rate limited'             => [ 'pi_test_unfetchable', $error( 429, 'invalid_request_error', 'rate_limit' ), false, false ],
-			'Stripe server error'      => [ 'pi_test_unfetchable', $error( 500, 'api_error' ), false, false ],
+			'Stripe 5xx'               => [ 'pi_test_unfetchable', $error( 500, 'api_error' ), false, false ],
+			'malformed error'          => [ 'pi_test_unfetchable', $this->make_stripe_response( 400, [ 'error' => 'temporarily unavailable' ] ), false, false ],
 			'network failure'          => [ 'pi_test_unfetchable', null, false, false ],
 			'recorded outage'          => [ 'pi_test_unfetchable', null, true, false ],
 			'SetupIntent lock timeout' => [ 'seti_test_unfetchable', $error( 429, 'invalid_request_error', 'lock_timeout' ), false, false ],
