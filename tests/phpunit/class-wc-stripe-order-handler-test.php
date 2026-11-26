@@ -615,9 +615,12 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 			]
 		);
 
+		// A real handler, so an order without an intent is proven to skip the intent lookup.
+		$order_handler = new WC_Stripe_Order_Handler();
+
 		try {
-			$cancel_order = $this->order_handler->prevent_cancelling_orders_awaiting_action( true, $order );
-			$cancel_order = $this->order_handler->expire_open_checkout_session_before_cancelling( $cancel_order, $order );
+			$cancel_order = $order_handler->prevent_cancelling_orders_awaiting_action( true, $order );
+			$cancel_order = $order_handler->expire_open_checkout_session_before_cancelling( $cancel_order, $order );
 			$this->assertSame( $expected, $cancel_order );
 		} finally {
 			$this->restore_stripe_requests();
