@@ -125,8 +125,9 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 			remove_filter( 'woocommerce_hydration_request_after_callbacks', [ $blocks_support, 'clear_hydrated_payment_method_for_default_token' ] );
 			remove_filter( 'render_block_woocommerce/checkout', [ $blocks_support, 'maybe_enqueue_blocks_style' ] );
 			remove_filter( 'render_block_woocommerce/cart', [ $blocks_support, 'maybe_enqueue_blocks_style' ] );
+			remove_filter( 'register_block_type_args', [ $blocks_support, 'maybe_add_blocks_style_to_woocommerce_blocks_editor_styles' ] );
+			remove_action( 'enqueue_block_assets', [ $blocks_support, 'maybe_register_blocks_style_for_editor' ], 20 );
 			remove_action( 'enqueue_block_editor_assets', [ $blocks_support, 'maybe_enqueue_blocks_style_for_editor' ], 20 );
-			remove_action( 'enqueue_block_assets', [ $blocks_support, 'maybe_enqueue_blocks_style_for_editor' ], 20 );
 		}
 		$this->initialized_blocks_support = [];
 
@@ -453,93 +454,66 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * The editor callback runs on every admin screen (and on enqueue_block_assets, which also fires
-	 * on the front end), so it must only enqueue for an active gateway in the site editor, or in the
-	 * block editor with a Cart/Checkout block in the page.
+	 * Ensure that we correctly add our blocks stylesheet to the Cart and Checkout blocks in the editor.
 	 *
-	 * @dataProvider provider_editor_contexts
+	 * @dataProvider provider_block_type_editor_style_args
 	 *
-	 * @param string $screen            The screen to simulate; see set_up_editor_context().
-	 * @param bool   $is_enabled        Whether Stripe is enabled.
-	 * @param bool   $has_checkout      Whether the edited post contains the Checkout block.
-	 * @param bool   $expected_enqueued Whether the block stylesheet should end up enqueued.
+	 * @param string   $block_name      Block type name.
+	 * @param array    $args            Registration arguments.
+	 * @param string[] $expected_handles Expected editor style handles on the resulting block type.
+	 * @param string   $screen           Screen context, as accepted by set_up_editor_context().
+	 * @param bool     $is_enabled       Whether Stripe is enabled.
 	 *
 	 * @return void
 	 */
-	public function test_maybe_enqueue_blocks_style_for_editor_requires_editor_screen_and_active_gateway( string $screen, bool $is_enabled, bool $has_checkout, bool $expected_enqueued ): void {
-		$element        = $this->create_express_checkout_element(
-			$this->create_express_checkout_helper( false, false )
-		);
-		$blocks_support = new WC_Stripe_Blocks_Support( null, $element );
-		$this->set_up_editor_context( $blocks_support, $screen, $is_enabled, $has_checkout );
+	public function test_block_type_editor_styles_include_blocks_style( string $block_name, array $args, array $expected_handles, string $screen = 'block-editor', bool $is_enabled = true ): void {
+		$blocks_support = $this->get_initialized_blocks_support();
+		$this->set_up_editor_context( $blocks_support, $screen, $is_enabled, false );
 
-		$blocks_support->maybe_enqueue_blocks_style_for_editor();
+		// Constructing a block type runs the `register_block_type_args` filter without touching the global registry.
+		$block_type = new WP_Block_Type( $block_name, $args );
 
-		$this->assertSame( $expected_enqueued, wp_style_is( $this->get_block_style_handle(), 'enqueued' ) );
+		$this->assertSame( $expected_handles, $block_type->editor_style_handles );
 	}
 
 	/**
-	 * Data provider for {@see test_maybe_enqueue_blocks_style_for_editor_requires_editor_screen_and_active_gateway()}.
+	 * Data provider for {@see test_block_type_editor_styles_include_blocks_style()}.
 	 *
 	 * @return array[]
 	 */
-	public function provider_editor_contexts(): array {
+	public function provider_block_type_editor_style_args(): array {
+		$handle = $this->get_block_style_handle();
+
 		return [
-			'block editor, checkout page'                 => [ 'block-editor', true, true, true ],
-			'block editor, page without cart or checkout' => [ 'block-editor', true, false, false ],
-			'block editor, gateway disabled'              => [ 'block-editor', false, true, false ],
-			'classic editor, checkout page'               => [ 'classic-editor', true, true, false ],
-			'site editor'                                 => [ 'site-editor', true, false, true ],
-			'site editor, gateway disabled'               => [ 'site-editor', false, false, false ],
-			'front end, checkout page'                    => [ 'front-end', true, true, false ],
+			'checkout, editor_style string'     => [ 'woocommerce/checkout', [ 'editor_style' => 'wc-blocks-editor-style' ], [ 'wc-blocks-editor-style', $handle ] ],
+			'cart, editor_style string'         => [ 'woocommerce/cart', [ 'editor_style' => 'wc-blocks-editor-style' ], [ 'wc-blocks-editor-style', $handle ] ],
+			'checkout, editor_style array'      => [ 'woocommerce/checkout', [ 'editor_style' => [ 'a', 'b' ] ], [ 'a', 'b', $handle ] ],
+			'checkout, editor_style_handles'    => [ 'woocommerce/checkout', [ 'editor_style_handles' => [ 'a' ] ], [ 'a', $handle ] ],
+			'checkout, both keys'               => [
+				'woocommerce/checkout',
+				[
+					'editor_style_handles' => [ 'from-metadata' ],
+					'editor_style'         => 'from-settings',
+				],
+				[ 'from-settings', $handle ],
+			],
+			'checkout, no editor styles'        => [ 'woocommerce/checkout', [], [ $handle ] ],
+			'checkout, handle already present'  => [ 'woocommerce/checkout', [ 'editor_style' => [ $handle ] ], [ $handle ] ],
+			'unrelated block is left untouched' => [ 'woocommerce/mini-cart', [ 'editor_style' => 'wc-blocks-editor-style' ], [ 'wc-blocks-editor-style' ] ],
+			'front end is left untouched'       => [ 'woocommerce/checkout', [ 'editor_style' => 'wc-blocks-editor-style' ], [ 'wc-blocks-editor-style' ], 'front-end' ],
+			'stripe disabled is left untouched' => [ 'woocommerce/checkout', [ 'editor_style' => 'wc-blocks-editor-style' ], [ 'wc-blocks-editor-style' ], 'block-editor', false ],
 		];
 	}
 
 	/**
-	 * The editor no longer depends on the blocks script being enqueued first: in the iframed editor
-	 * the style must be enqueued from enqueue_block_assets, before WooCommerce wires up its scripts.
+	 * Unexpected values from other filter callbacks must be passed through untouched.
 	 *
 	 * @return void
 	 */
-	public function test_maybe_enqueue_blocks_style_for_editor_does_not_require_enqueued_script(): void {
-		$element        = $this->create_express_checkout_element(
-			$this->create_express_checkout_helper( false, false )
-		);
-		$blocks_support = new WC_Stripe_Blocks_Support( null, $element );
-		$this->set_up_editor_context( $blocks_support, 'block-editor', true, true );
+	public function test_maybe_add_blocks_style_to_woocommerce_blocks_editor_styles_passes_through_non_array_args(): void {
+		$blocks_support = new WC_Stripe_Blocks_Support();
 
-		$this->assertFalse( wp_script_is( $this->get_block_script_handle(), 'enqueued' ) );
-
-		$blocks_support->maybe_enqueue_blocks_style_for_editor();
-
-		$this->assertTrue( wp_style_is( $this->get_block_style_handle(), 'enqueued' ) );
-	}
-
-	/**
-	 * The editor callback is hooked to both enqueue_block_editor_assets and enqueue_block_assets,
-	 * so the Express Checkout scripts must be loaded once - and only when ECE will render.
-	 *
-	 * @dataProvider provider_express_checkout_guards
-	 *
-	 * @param bool $page_supported Return value for is_page_supported().
-	 * @param bool $should_show    Return value for should_show_express_checkout_button().
-	 * @param bool $expected       Whether Express Checkout is expected to be active.
-	 *
-	 * @return void
-	 */
-	public function test_maybe_enqueue_blocks_style_for_editor_loads_express_checkout_scripts_once_when_active( bool $page_supported, bool $should_show, bool $expected ): void {
-		$element = $this->create_express_checkout_element(
-			$this->create_express_checkout_helper( $page_supported, $should_show )
-		);
-		$element->expects( $expected ? $this->once() : $this->never() )->method( 'scripts' );
-
-		$blocks_support = new WC_Stripe_Blocks_Support( null, $element );
-		$this->set_up_editor_context( $blocks_support, 'block-editor', true, true );
-
-		$blocks_support->maybe_enqueue_blocks_style_for_editor();
-		$blocks_support->maybe_enqueue_blocks_style_for_editor();
-
-		$this->assertTrue( wp_style_is( $this->get_block_style_handle(), 'enqueued' ) );
+		$this->assertSame( 'not-an-array', $blocks_support->maybe_add_blocks_style_to_woocommerce_blocks_editor_styles( 'not-an-array', 'woocommerce/checkout' ) );
 	}
 
 	/**
@@ -651,8 +625,7 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 			'checkout data hydration' => [ 'woocommerce_hydration_request_after_callbacks', 'clear_hydrated_payment_method_for_default_token', 10 ],
 			'checkout block render'   => [ 'render_block_woocommerce/checkout', 'maybe_enqueue_blocks_style', 10 ],
 			'cart block render'       => [ 'render_block_woocommerce/cart', 'maybe_enqueue_blocks_style', 10 ],
-			'block editor assets'     => [ 'enqueue_block_editor_assets', 'maybe_enqueue_blocks_style_for_editor', 20 ],
-			'block assets'            => [ 'enqueue_block_assets', 'maybe_enqueue_blocks_style_for_editor', 20 ],
+			'block type registration' => [ 'register_block_type_args', 'maybe_add_blocks_style_to_woocommerce_blocks_editor_styles', 10 ],
 		];
 	}
 

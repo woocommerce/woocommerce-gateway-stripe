@@ -94,10 +94,8 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 		// Hooks to manually enqueue the block CSS, as WooCommerce doesn't have an API for styles.
 		add_filter( 'render_block_woocommerce/checkout', [ $this, 'maybe_enqueue_blocks_style' ] );
 		add_filter( 'render_block_woocommerce/cart', [ $this, 'maybe_enqueue_blocks_style' ] );
-		// Note that these actions are hooked at priority 20 so we run after WooCommerce has registered and enqueued the Cart and Checkout editor scripts.
-		// We need both to ensure that we enqueue the blocks style when the editor content is in an iframe.
-		add_action( 'enqueue_block_editor_assets', [ $this, 'maybe_enqueue_blocks_style_for_editor' ], 20 );
-		add_action( 'enqueue_block_assets', [ $this, 'maybe_enqueue_blocks_style_for_editor' ], 20 );
+		// Add our blocks stylesheet to the editor styles for the WooCommerce Cart and Checkout blocks.
+		add_filter( 'register_block_type_args', [ $this, 'maybe_add_blocks_style_to_woocommerce_blocks_editor_styles' ], 10, 2 );
 	}
 
 	/**
@@ -311,34 +309,72 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 	}
 
 	/**
-	 * Block editor counterpart to {@see maybe_enqueue_blocks_style()},
-	 * which enqueues our block stylesheet when the following are true:
-	 *  - We are in the admin
-	 *  - The payment method is active
-	 *  - We have a valid WP_Screen
-	 *  - We are in the site editor OR we're in the block editor and the current page/post contains a cart or checkout block
+	 * Adds our block stylesheet to the editor styles of the Cart and Checkout blocks when we're
+	 * in wp-admin and the Stripe gateway is active.
+	 *
+	 * Core enqueues block types' editor styles in the editor only, so this does not affect the
+	 * front end, where {@see maybe_enqueue_blocks_style()} handles enqueuing.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param mixed $args       Block type registration arguments.
+	 * @param mixed $block_name Block type name, including namespace.
+	 *
+	 * @return mixed The (possibly) updated registration arguments.
+	 */
+	public function maybe_add_blocks_style_to_woocommerce_blocks_editor_styles( $args, $block_name ) {
+		// Try to return early and cheaply in all situations where we should not add the stylesheet.
+		// Skip if not the WooCommerce block cart or block checkout.
+		if ( ! is_array( $args ) || ! in_array( $block_name, [ 'woocommerce/cart', 'woocommerce/checkout' ], true ) ) {
+			return $args;
+		}
+
+		// Skip if not in the admin or the gateway is not active.
+		if ( ! is_admin() || ! $this->is_active() ) {
+			return $args;
+		}
+
+		// `editor_style` is a deprecated alias that WP_Block_Type maps onto `editor_style_handles`; whichever
+		// key is applied last wins, so append to both keys to avoid being overwritten.
+		$has_editor_style_key = false;
+		foreach ( [ 'editor_style_handles', 'editor_style' ] as $key ) {
+			if ( ! isset( $args[ $key ] ) ) {
+				continue;
+			}
+
+			$has_editor_style_key = true;
+			$styles               = $args[ $key ];
+
+			if ( is_string( $styles ) ) {
+				$styles = [ $styles ];
+			}
+
+			if ( is_array( $styles ) && ! in_array( self::BLOCKS_STYLE_HANDLE, $styles, true ) ) {
+				$styles[] = self::BLOCKS_STYLE_HANDLE;
+			}
+
+			$args[ $key ] = $styles;
+		}
+
+		if ( ! $has_editor_style_key ) {
+			$args['editor_style_handles'] = [ self::BLOCKS_STYLE_HANDLE ];
+		}
+
+		return $args;
+	}
+
+	/**
+	 * Block editor counterpart to {@see maybe_enqueue_blocks_style()}.
+	 *
+	 * Deprecated in favor of {@see maybe_add_blocks_style_to_woocommerce_blocks_editor_styles()}.
 	 *
 	 * @since 10.9.0
+	 * @deprecated 11.3.0
 	 *
 	 * @return void
 	 */
 	public function maybe_enqueue_blocks_style_for_editor(): void {
-		if (
-			! is_admin()
-			|| ! $this->is_active()
-		) {
-			return;
-		}
-
-		$current_screen = get_current_screen();
-		if ( ! $current_screen instanceof WP_Screen ) {
-			return;
-		}
-
-		// Enqueue our styles for the site editor or when we're in the block editor and have a cart or checkout on the page.
-		if ( 'site-editor' === $current_screen->id || ( $current_screen->is_block_editor() && WC_Stripe_Helper::has_cart_or_checkout_on_current_page() ) ) {
-			$this->enqueue_blocks_style();
-		}
+		wc_deprecated_function( __METHOD__, '11.3.0', 'WC_Stripe_Blocks_Support::maybe_add_blocks_style_to_woocommerce_blocks_editor_styles' );
 	}
 
 	/**
@@ -351,21 +387,6 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 		// also checks dependencies and catches cases where the script will be
 		// enqueued as a dependency of another script.
 		if ( ! wp_script_is( self::BLOCKS_SCRIPT_HANDLE, 'enqueued' ) ) {
-			return;
-		}
-
-		$this->enqueue_blocks_style();
-	}
-
-	/**
-	 * Enqueues the blocks stylesheet, plus the Express Checkout scripts in wp-admin when Express Checkout is active.
-	 *
-	 * @since x.x.x
-	 *
-	 * @return void
-	 */
-	private function enqueue_blocks_style(): void {
-		if ( wp_style_is( self::BLOCKS_STYLE_HANDLE, 'enqueued' ) ) {
 			return;
 		}
 
