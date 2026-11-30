@@ -224,16 +224,10 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 
 		$asset = $this->get_upe_blocks_asset();
 
-		$express_checkout_dependencies = [];
-		if ( $this->is_express_checkout_active() ) {
-			$this->express_checkout_configuration->register_express_checkout_script();
-			$express_checkout_dependencies[] = WC_Stripe_Express_Checkout_Element::get_express_checkout_script_handle();
-		}
-
 		wp_register_script(
 			self::BLOCKS_SCRIPT_HANDLE,
 			WC_STRIPE_PLUGIN_URL . '/build/upe-blocks.js',
-			array_merge( [ 'stripe', 'jquery-blockui', 'wc-stripe-checkout-settings' ], $asset['dependencies'], $express_checkout_dependencies ),
+			array_merge( [ 'stripe', 'jquery-blockui', 'wc-stripe-checkout-settings' ], $asset['dependencies'] ),
 			$asset['version'],
 			true
 		);
@@ -241,22 +235,6 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 			self::BLOCKS_SCRIPT_HANDLE,
 			'woocommerce-gateway-stripe'
 		);
-	}
-
-	/**
-	 * Helper method to work out whether Express Checkout is active in the current context.
-	 *
-	 * @since x.x.x
-	 *
-	 * @return bool True if Express Checkout is active in the current context, false otherwise.
-	 */
-	private function is_express_checkout_active(): bool {
-		if ( null === $this->is_express_checkout_active ) {
-			$this->is_express_checkout_active = $this->express_checkout_configuration->express_checkout_helper->is_page_supported()
-				&& $this->express_checkout_configuration->express_checkout_helper->should_show_express_checkout_button();
-		}
-
-		return $this->is_express_checkout_active;
 	}
 
 	/**
@@ -394,12 +372,6 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 		$this->register_upe_payment_method_style_handle();
 
 		wp_enqueue_style( self::BLOCKS_STYLE_HANDLE );
-
-		// Ensure that when we're in wp-admin we enqueue the Express Checkout scripts, as the main logic in
-		// WC_Stripe_Express_Checkout_Element only runs in front-end contexts.
-		if ( is_admin() && $this->is_express_checkout_active() ) {
-			$this->express_checkout_configuration->scripts();
-		}
 	}
 
 	/**
@@ -421,7 +393,8 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 				'showSavedCards'                  => $this->get_show_saved_cards(),
 				'showSaveOption'                  => $this->get_show_save_option(),
 				'isAdmin'                         => is_admin(),
-				'shouldShowExpressCheckoutButton' => $this->is_express_checkout_active(),
+				'shouldShowExpressCheckoutButton' => $this->express_checkout_configuration->express_checkout_helper->is_page_supported()
+					&& $this->express_checkout_configuration->express_checkout_helper->should_show_express_checkout_button(),
 				'button'                          => [
 					'customLabel' => '',
 				],

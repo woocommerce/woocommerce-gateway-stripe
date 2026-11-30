@@ -571,36 +571,6 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * The blocks script must depend on the Express Checkout script whenever ECE will render, so
-	 * the shared settings it localizes are available before the blocks integration runs.
-	 *
-	 * @dataProvider provider_express_checkout_guards
-	 *
-	 * @param bool $page_supported Return value for is_page_supported().
-	 * @param bool $should_show    Return value for should_show_express_checkout_button().
-	 * @param bool $expected       Whether the Express Checkout dependency is expected.
-	 *
-	 * @return void
-	 */
-	public function test_blocks_script_depends_on_express_checkout_script_when_active( bool $page_supported, bool $should_show, bool $expected ): void {
-		$element        = $this->create_express_checkout_element(
-			$this->create_express_checkout_helper( $page_supported, $should_show )
-		);
-		$blocks_support = new WC_Stripe_Blocks_Support( null, $element );
-
-		$blocks_support->get_payment_method_script_handles();
-
-		$deps = wp_scripts()->registered[ $this->get_block_script_handle() ]->deps;
-		$this->assertContains( 'stripe', $deps );
-		$express_checkout_handle = WC_Stripe_Test_Helper::get_class_const_value( WC_Stripe_Express_Checkout_Element::class, 'EXPRESS_CHECKOUT_SCRIPT_HANDLE', 'string' );
-		if ( $expected ) {
-			$this->assertContains( $express_checkout_handle, $deps );
-		} else {
-			$this->assertNotContains( $express_checkout_handle, $deps );
-		}
-	}
-
-	/**
 	 * The blocks config must use the same notion of "active" as the script dependency, so the
 	 * frontend never tries to render ECE on a page where its script was not loaded.
 	 *
