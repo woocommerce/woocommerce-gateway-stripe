@@ -505,10 +505,11 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 				: $dependencies;
 		}
 
+		WC_Stripe_Helper::register_checkout_settings_script();
 		wp_register_script(
 			'wc-stripe-upe-classic',
 			WC_STRIPE_PLUGIN_URL . '/build/upe-classic.js',
-			array_merge( [ 'stripe', 'wc-checkout' ], $dependencies ),
+			array_merge( [ 'stripe', 'wc-checkout', 'jquery-blockui', 'wc-stripe-checkout-settings' ], $dependencies ),
 			$version,
 			true
 		);
@@ -538,13 +539,8 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		// async init chunk; sourcing the list from the build keeps it in sync.
 		$upe_params['scriptDependencies'] = $dependencies;
 
-		// The wallet script can run before the checkout script, so it needs the same settings.
-		if ( wp_script_is( 'wc_stripe_express_checkout', 'enqueued' ) ) {
-			wp_localize_script( 'wc_stripe_express_checkout', 'wc_stripe_upe_params', $upe_params );
-		}
-
 		wp_localize_script(
-			'wc-stripe-upe-classic',
+			'wc-stripe-checkout-settings',
 			'wc_stripe_upe_params',
 			$upe_params
 		);
@@ -556,11 +552,14 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			$version
 		);
 
-		wp_enqueue_script( 'wc-stripe-upe-classic' );
-		wp_enqueue_style( 'wc-stripe-upe-classic' );
-
 		wp_register_style( 'stripelink_styles', plugins_url( 'assets/css/stripe-link.css', WC_STRIPE_MAIN_FILE ), [], WC_STRIPE_VERSION );
-		wp_enqueue_style( 'stripelink_styles' );
+
+		wp_enqueue_script( 'wc-stripe-checkout-settings' );
+		if ( WC_Stripe_Helper::should_load_classic_checkout_scripts() ) {
+			wp_enqueue_script( 'wc-stripe-upe-classic' );
+			wp_enqueue_style( 'wc-stripe-upe-classic' );
+			wp_enqueue_style( 'stripelink_styles' );
+		}
 	}
 
 	/**
@@ -1711,9 +1710,11 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 				}
 			}
 
-			if ( $this->is_using_saved_payment_method() && $order instanceof WC_Order ) {
+			if ( $order instanceof WC_Order ) {
 				try {
-					$this->retire_checkout_session_for_saved_payment( $order );
+					if ( ! $this->retire_stored_checkout_session( $order ) ) {
+						return $this->get_payment_already_in_progress_response();
+					}
 				} catch ( WC_Stripe_Exception $e ) {
 					// Keep the order pending so the existing Session can still reconcile if retirement failed.
 					return $this->handle_process_payment_error( $e, $order, false );
@@ -1785,10 +1786,11 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	 *
 	 * The Store API (Blocks) reads `errorMessage` and ignores notices; classic checkout reads the notice.
 	 *
-	 * @param string $message The message to show the shopper.
+	 * @param string $message     The message to show the shopper.
+	 * @param string $notice_type The classic checkout notice type.
 	 * @return array The failure response.
 	 */
-	private function get_checkout_failure_response( string $message ): array {
+	private function get_checkout_failure_response( string $message, string $notice_type = 'error' ): array {
 		$response = [
 			'result'   => 'failure',
 			'redirect' => '',
@@ -1797,7 +1799,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		if ( WC()->is_store_api_request() ) {
 			$response['errorMessage'] = $message;
 		} else {
-			wc_add_notice( $message, 'error' );
+			wc_add_notice( $message, $notice_type );
 			$response['message'] = $message;
 		}
 
@@ -1842,28 +1844,139 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	}
 
 	/**
-	 * Retires an order's remote Checkout Session before a saved payment method is charged.
+	 * Unlinks the order's stored Checkout Session before a new payment attempt, unless its payment may still succeed.
 	 *
-	 * An unsuccessful embedded Checkout Session remains open and can be completed later. Retiring
-	 * it before starting another payment prevents a late Session webhook or customer retry from
-	 * creating a second charge for the same order.
+	 * @since x.x.x
 	 *
-	 * @param WC_Order $order The order being retried.
-	 * @return void
-	 * @throws WC_Stripe_Exception When the Session cannot be confirmed as expired.
+	 * @param WC_Order $order                  The order being paid.
+	 * @param string   $replacement_session_id The Checkout Session about to be linked, if any.
+	 * @return bool False when the stored session's payment may still succeed, or another request is processing the order's payment, so the new attempt must not go ahead.
+	 * @throws WC_Stripe_Exception When the stored session cannot be checked or expired.
 	 */
-	private function retire_checkout_session_for_saved_payment( WC_Order $order ): void {
+	private function retire_stored_checkout_session( WC_Order $order, string $replacement_session_id = '' ): bool {
 		$order_helper        = WC_Stripe_Order_Helper::get_instance();
 		$checkout_session_id = $order_helper->get_stripe_checkout_session_id( $order );
-		if ( ! is_string( $checkout_session_id ) || '' === $checkout_session_id ) {
-			return;
+		if ( ! is_string( $checkout_session_id ) || '' === $checkout_session_id || $replacement_session_id === $checkout_session_id ) {
+			return true;
 		}
 
-		$unavailable_message = WC_Stripe_Checkout_Session_Context::get_unavailable_message();
+		// Expiring the session makes Stripe send `checkout.session.expired`, often before it answers. Until the
+		// session is unlinked below, that webhook still finds this order through it and would cancel the order
+		// this attempt is paying for. It skips a locked order, and once the lock is released the session is gone.
+		if ( $order_helper->lock_order_payment( $order ) ) {
+			return false;
+		}
+
 		try {
-			$checkout_session = $this->stripe_request( 'checkout/sessions/' . $checkout_session_id );
+			// Webhooks find an Adaptive Pricing payment only through the session ID stored on the order,
+			// since its intent is created before the order exists. Unlinking a session that can still be
+			// paid would orphan that payment, and the customer would be charged twice.
+			$checkout_session = $this->retrieve_checkout_session( $checkout_session_id );
+			// Stripe answers null after repeated invalid API key errors. That says nothing about the session,
+			// and passing it on would make `expire_checkout_session_if_open()` retrieve the session again.
+			if ( null === $checkout_session ) {
+				throw new WC_Stripe_Exception( 'Unable to retrieve the Checkout Session.', WC_Stripe_Checkout_Session_Context::get_unavailable_message() ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+			}
+
+			if ( $this->is_checkout_session_missing( $checkout_session_id, $checkout_session ) ) {
+				// A test session the connected account doesn't know (after switching to live mode or to another
+				// account) can't take a payment here. Keeping it would block every retry for good.
+				$checkout_session_status = 'missing';
+			} else {
+				$checkout_session_status = $this->expire_checkout_session_if_open( $checkout_session_id, $checkout_session );
+			}
+
+			if ( 'complete' === $checkout_session_status && $this->may_checkout_session_payment_succeed( $checkout_session, $order ) ) {
+				// One note per blocked attempt, so a merchant asked about repeated payment attempts can see each of them.
+				$order->add_order_note(
+					sprintf(
+						/* translators: %s: Stripe Checkout Session ID. */
+						__( 'Stripe: a new payment attempt was blocked because the payment for Checkout Session %s is still processing or already paid. The customer was not charged again.', 'woocommerce-gateway-stripe' ),
+						$checkout_session_id
+					)
+				);
+				return false;
+			}
+
+			if ( ! in_array( $checkout_session_status, [ 'expired', 'complete', 'missing' ], true ) ) {
+				throw new WC_Stripe_Exception( 'Checkout Session is not expireable.', WC_Stripe_Checkout_Session_Context::get_unavailable_message() ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+			}
+
+			$order_helper->delete_stripe_checkout_session_id( $order );
+			$order->save();
+			WC_Stripe_Checkout_Session_Context::delete_context( $checkout_session_id );
+
+			return true;
+		} finally {
+			$order_helper->unlock_order_payment( $order );
+		}
+	}
+
+	/**
+	 * Retrieves a Checkout Session from Stripe, returning the raw response, which may be an error.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param string $checkout_session_id Stripe Checkout Session ID.
+	 * @return mixed The Stripe response.
+	 * @throws WC_Stripe_Exception When the request fails.
+	 */
+	private function retrieve_checkout_session( string $checkout_session_id ) {
+		try {
+			return $this->stripe_request( 'checkout/sessions/' . $checkout_session_id );
 		} catch ( Exception $e ) {
-			throw new WC_Stripe_Exception( $e->getMessage(), $unavailable_message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+			throw new WC_Stripe_Exception( $e->getMessage(), WC_Stripe_Checkout_Session_Context::get_unavailable_message() ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+	}
+
+	/**
+	 * Checks whether Stripe reports the Checkout Session as missing on the connected account.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param string $checkout_session_id Stripe Checkout Session ID.
+	 * @param mixed  $response            Stripe's response for the session.
+	 * @return bool True only for a test session Stripe answers `resource_missing` for.
+	 */
+	private function is_checkout_session_missing( string $checkout_session_id, $response ): bool {
+		// Only a test session is safe to treat as gone, since it never holds real money. A live session
+		// can look missing because the store is in test mode or now uses another live account, while its
+		// payment still settles on the account that created it. Unlinking it would allow a second charge.
+		if ( ! str_starts_with( $checkout_session_id, 'cs_test_' ) ) {
+			return false;
+		}
+
+		return is_object( $response ) && 'resource_missing' === ( $response->error->code ?? '' );
+	}
+
+	/**
+	 * Builds the response for a new payment attempt turned away because an earlier one may still succeed.
+	 *
+	 * @since x.x.x
+	 *
+	 * @return array The failure response.
+	 */
+	private function get_payment_already_in_progress_response(): array {
+		return $this->get_checkout_failure_response(
+			__( 'A payment for this order is already being processed, so we did not charge you again. You will get a confirmation email once it completes. If you do not, please contact the store.', 'woocommerce-gateway-stripe' ),
+			'notice'
+		);
+	}
+
+	/**
+	 * Expires a remote Checkout Session that is still open, so it can no longer take a payment.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param string $checkout_session_id Stripe Checkout Session ID.
+	 * @param mixed  $checkout_session    The session as already retrieved from Stripe, or null to retrieve it here.
+	 * @return string The Session's status afterwards: `expired`, or the status that made it impossible to expire (for example `complete`).
+	 * @throws WC_Stripe_Exception When the Session cannot be retrieved or an open Session cannot be confirmed as expired.
+	 */
+	private function expire_checkout_session_if_open( string $checkout_session_id, $checkout_session = null ): string {
+		$unavailable_message = WC_Stripe_Checkout_Session_Context::get_unavailable_message();
+		if ( null === $checkout_session ) {
+			$checkout_session = $this->retrieve_checkout_session( $checkout_session_id );
 		}
 		if (
 			! is_object( $checkout_session )
@@ -1875,29 +1988,102 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			throw new WC_Stripe_Exception( 'Unable to retrieve the Checkout Session.', $unavailable_message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 		}
 
-		if ( 'open' === $checkout_session->status ) {
-			try {
-				$checkout_session = WC_Stripe_API::request( [], 'checkout/sessions/' . $checkout_session_id . '/expire' );
-			} catch ( Exception $e ) {
-				throw new WC_Stripe_Exception( $e->getMessage(), $unavailable_message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-			}
-
-			if (
-				! is_object( $checkout_session )
-				|| ! isset( $checkout_session->id, $checkout_session->status )
-				|| ! is_string( $checkout_session->id )
-				|| $checkout_session_id !== $checkout_session->id
-				|| 'expired' !== $checkout_session->status
-			) {
-				throw new WC_Stripe_Exception( 'Unable to expire the Checkout Session.', $unavailable_message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-			}
-		} elseif ( 'expired' !== $checkout_session->status ) {
-			throw new WC_Stripe_Exception( 'Checkout Session is not expireable.', $unavailable_message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		if ( 'open' !== $checkout_session->status ) {
+			return $checkout_session->status;
 		}
 
-		$order_helper->delete_stripe_checkout_session_id( $order );
-		$order->save();
-		WC_Stripe_Checkout_Session_Context::delete_context( $checkout_session_id );
+		try {
+			$checkout_session = WC_Stripe_API::request( [], 'checkout/sessions/' . $checkout_session_id . '/expire' );
+		} catch ( Exception $e ) {
+			throw new WC_Stripe_Exception( $e->getMessage(), $unavailable_message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+
+		if (
+			! is_object( $checkout_session )
+			|| ! isset( $checkout_session->id, $checkout_session->status )
+			|| ! is_string( $checkout_session->id )
+			|| $checkout_session_id !== $checkout_session->id
+			|| 'expired' !== $checkout_session->status
+		) {
+			throw new WC_Stripe_Exception( 'Unable to expire the Checkout Session.', $unavailable_message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+
+		return 'expired';
+	}
+
+	/**
+	 * Checks whether a completed Checkout Session's payment may still succeed.
+	 *
+	 * An async method (for example a bank debit) completes the session while the payment is still
+	 * processing, and a failed one leaves it completed as well. Only the PaymentIntent tells the two
+	 * apart, so anything other than a confirmed failure counts as "may still succeed".
+	 *
+	 * @since x.x.x
+	 *
+	 * @param object   $checkout_session The completed Checkout Session, already validated by `expire_checkout_session_if_open()`.
+	 * @param WC_Order $order            The order being paid.
+	 * @return bool False only when the payment has definitely failed.
+	 * @throws WC_Stripe_Exception When the PaymentIntent cannot be retrieved.
+	 */
+	private function may_checkout_session_payment_succeed( object $checkout_session, WC_Order $order ): bool {
+		$payment_status = isset( $checkout_session->payment_status ) && is_string( $checkout_session->payment_status )
+			? $checkout_session->payment_status
+			: '';
+		$intent_id      = isset( $checkout_session->payment_intent ) && is_string( $checkout_session->payment_intent )
+			? $checkout_session->payment_intent
+			: '';
+		$intent_status  = '';
+
+		if ( 'paid' !== $payment_status ) {
+			$intent_status = $this->get_checkout_session_intent_status( $intent_id );
+		}
+
+		$failed_intent_statuses = [ WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD, WC_Stripe_Intent_Status::CANCELED ];
+		if ( in_array( $intent_status, $failed_intent_statuses, true ) ) {
+			// The earlier payment failed and a completed session can't be paid again, so it's safe to replace.
+			return false;
+		}
+
+		WC_Stripe_Logger::info(
+			'Blocking a new payment attempt while the order\'s completed Checkout Session may still be paid.',
+			[
+				'order_id'            => $order->get_id(),
+				'checkout_session_id' => (string) ( $checkout_session->id ?? '' ),
+				'payment_status'      => $payment_status,
+				'payment_intent_id'   => $intent_id,
+				'intent_status'       => $intent_status,
+			]
+		);
+
+		return true;
+	}
+
+	/**
+	 * Returns the status of a completed Checkout Session's PaymentIntent.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param string $intent_id The PaymentIntent ID from the session.
+	 * @return string The PaymentIntent status.
+	 * @throws WC_Stripe_Exception When the PaymentIntent cannot be retrieved.
+	 */
+	private function get_checkout_session_intent_status( string $intent_id ): string {
+		$unavailable_message = WC_Stripe_Checkout_Session_Context::get_unavailable_message();
+		if ( '' === $intent_id ) {
+			throw new WC_Stripe_Exception( 'The completed Checkout Session has no PaymentIntent.', $unavailable_message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+
+		try {
+			$intent = $this->stripe_request( 'payment_intents/' . $intent_id );
+		} catch ( Exception $e ) {
+			throw new WC_Stripe_Exception( $e->getMessage(), $unavailable_message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+
+		if ( ! is_object( $intent ) || ! isset( $intent->status ) || ! is_string( $intent->status ) ) {
+			throw new WC_Stripe_Exception( 'Unable to retrieve the Checkout Session\'s PaymentIntent.', $unavailable_message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+
+		return $intent->status;
 	}
 
 	/**
@@ -1935,20 +2121,153 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			];
 		}
 
-		if ( $order->has_status( [ OrderStatus::PROCESSING, OrderStatus::COMPLETED ] ) ) {
+		$paid_statuses   = [ OrderStatus::PROCESSING, OrderStatus::COMPLETED ];
+		$is_already_paid = $order->has_status( $paid_statuses );
+		$paid_intent     = null;
+
+		// The order is only settled once the submitted Session can no longer charge. If expiring it
+		// fails first, the order is still pending, so the next submission resumes it and runs this
+		// check again; settling first would leave a paid order that core no longer resumes, and the
+		// same cart would go on to pay through the open Session on a new order.
+		try {
+			if ( ! $is_already_paid ) {
+				$paid_intent     = $this->get_earlier_intent_that_paid_order( $order );
+				$is_already_paid = null !== $paid_intent;
+			}
+
+			if ( $is_already_paid ) {
+				$this->expire_submitted_checkout_session_for_paid_order( $checkout_session_id, $order );
+			}
+		} catch ( WC_Stripe_Exception $e ) {
+			WC_Stripe_Logger::error(
+				'Checkout Session not linked: the order may already be paid and the submitted Session could not be ruled out.',
+				[
+					'order_id'            => $order->get_id(),
+					'checkout_session_id' => $checkout_session_id,
+					'error_message'       => $e->getMessage(),
+				]
+			);
+
+			// An order that is already settled is not resumed by the next submission, so its cart
+			// must not stay available to pay through the Session that is still open.
+			if ( $order->has_status( $paid_statuses ) && WC()->cart instanceof WC_Cart ) {
+				WC()->cart->empty_cart();
+			}
+
+			return $this->get_checkout_failure_response( $e->getLocalizedMessage() );
+		}
+
+		if ( $is_already_paid ) {
 			// Remove cart.
 			if ( WC()->cart ) {
 				WC()->cart->empty_cart();
 			}
 
-			// If the order is already completed, redirect user to the order received page.
+			$paid_method_type = '';
+			$settle_failed    = false;
+
+			// Core reset the payment method title to the gateway's own when it resumed the order for
+			// this submission. Settling writes the payment note and sends the order emails from the
+			// title the order carries at that moment, so the title of the method that paid goes on
+			// first. Only the title: settling skips an order whose payment method is not this
+			// gateway, which is what the ID of a non-card method would make it.
+			if ( null !== $paid_intent ) {
+				try {
+					list( $paid_method_type ) = $this->get_payment_method_data_from_intent( $paid_intent );
+					if ( isset( $this->payment_methods[ $paid_method_type ] ) ) {
+						$order->set_payment_method_title( $this->payment_methods[ $paid_method_type ]->get_title() );
+						$order->save();
+					}
+				} catch ( Exception $e ) {
+					$paid_method_type = '';
+					WC_Stripe_Logger::error(
+						'Could not restore the payment method title on an order paid by an earlier PaymentIntent.',
+						[
+							'order_id'      => $order->get_id(),
+							// A WC_Stripe_Exception's raw message can be a dump of the whole Stripe response.
+							'error_message' => $e instanceof WC_Stripe_Exception ? $e->getLocalizedMessage() : $e->getMessage(),
+						]
+					);
+				}
+			}
+
+			// Complete the order the way the shopper's return would have. A `processing` intent has
+			// no outcome yet, so its webhook settles the order instead.
+			if ( null !== $paid_intent && WC_Stripe_Intent_Status::PROCESSING !== $paid_intent->status ) {
+				try {
+					$this->verify_intent_after_checkout( $order );
+				} catch ( Throwable $e ) {
+					// Stripe has taken this payment and the submitted Session is expired, so an error
+					// would only invite the shopper to pay again on a new order. They are sent to the
+					// order-received page as on a successful return, and the note leaves the order
+					// with the merchant.
+					$settle_failed = true;
+
+					WC_Stripe_Logger::error(
+						'The order was paid by an earlier PaymentIntent but could not be settled.',
+						[
+							'order_id'      => $order->get_id(),
+							// A WC_Stripe_Exception's raw message can be a dump of the whole charge, billing details included.
+							'error_message' => $e instanceof WC_Stripe_Exception ? $e->getLocalizedMessage() : $e->getMessage(),
+						]
+					);
+
+					// The error stays in the log only: it can hold Stripe data, and order notes are
+					// kept forever while logs expire.
+					$order->add_order_note(
+						__( 'Stripe took the payment, but a step after the charge failed. The payment was not charged again. Please review this order, and see the Stripe logs (WooCommerce > Status > Logs) for details.', 'woocommerce-gateway-stripe' )
+					);
+				}
+			}
+
+			// The rest of what the shopper's return records for the method that paid (its gateway ID,
+			// and the payment method of any subscriptions) waits for the order to be settled, and is
+			// written to a fresh copy because settling works on its own.
+			$paid_order = ( '' !== $paid_method_type && ! $settle_failed ) ? wc_get_order( $order->get_id() ) : null;
+			if ( $paid_order instanceof WC_Order ) {
+				try {
+					$this->set_payment_method_title_for_order( $paid_order, $paid_method_type );
+				} catch ( Exception $e ) {
+					WC_Stripe_Logger::error(
+						'Could not record the payment method on an order paid by an earlier PaymentIntent.',
+						[
+							'order_id'      => $order->get_id(),
+							'error_message' => $e instanceof WC_Stripe_Exception ? $e->getLocalizedMessage() : $e->getMessage(),
+						]
+					);
+				}
+			}
+
+			// If the order is already completed, redirect user to the order received page. An order
+			// paid by an earlier intent skips the Checkout Session return handler: no Session was used,
+			// and the handler would read a stale Session still stored on a pending order as a
+			// cancelled payment.
 			return [
-				'result'   => 'success',
-				'redirect' => $this->get_return_url_for_checkout_session( $order ),
+				'result'                                  => 'success',
+				'redirect'                                => null !== $paid_intent ? $this->get_return_url( $order ) : $this->get_return_url_for_checkout_session( $order ),
+				// Both checkouts confirm the Session in the browser once this request succeeds; the
+				// flag tells them to go straight to the redirect instead. A string survives the
+				// Store API's payment details serialization, which a boolean does not.
+				'wc_stripe_checkout_session_already_paid' => 'yes',
 			];
 		}
 
 		$order_helper = WC_Stripe_Order_Helper::get_instance();
+
+		try {
+			if ( ! $this->retire_stored_checkout_session( $order, $checkout_session_id ) ) {
+				return $this->get_payment_already_in_progress_response();
+			}
+		} catch ( WC_Stripe_Exception $e ) {
+			WC_Stripe_Logger::error(
+				'Could not retire the order\'s earlier Checkout Session before linking a new one.',
+				[
+					'order_id'      => $order->get_id(),
+					'error_message' => $e->getLocalizedMessage(),
+				]
+			);
+			return $this->get_checkout_failure_response( $e->getLocalizedMessage() );
+		}
 
 		try {
 			WC_Stripe_Checkout_Session_Context::with_mutation_lock(
@@ -2003,6 +2322,83 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			'result'   => 'success',
 			'redirect' => $this->get_return_url_for_checkout_session( $order ),
 		];
+	}
+
+	/**
+	 * Makes sure the Checkout Session submitted for an already-paid order cannot take a payment.
+	 *
+	 * The checkout page confirms its Session in the browser after this request returns, and a page
+	 * running scripts cached from before the already-paid response flag existed ignores that flag.
+	 * Expiring the Session is what stops it charging in that case, so a Session that cannot be
+	 * shown to be expired or completed fails the request rather than answering success.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param string   $checkout_session_id The Checkout Session ID the checkout page submitted.
+	 * @param WC_Order $order               The already-paid order.
+	 * @return void
+	 * @throws WC_Stripe_Exception When the Session is not the current shopper's to expire, or can still take a payment.
+	 */
+	private function expire_submitted_checkout_session_for_paid_order( string $checkout_session_id, WC_Order $order ): void {
+		$unavailable_message = WC_Stripe_Checkout_Session_Context::get_unavailable_message();
+
+		// The ID comes from the request, so only act on a Session this shopper created and that is
+		// not serving another order.
+		if ( ! WC_Stripe_Checkout_Session_Context::is_usable_by_current_shopper_for_order( $checkout_session_id, $order ) ) {
+			throw new WC_Stripe_Exception( 'The submitted Checkout Session does not belong to the current shopper and order.', $unavailable_message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+
+		// A completed Session has already taken its one payment and cannot be confirmed again.
+		if ( ! in_array( $this->expire_checkout_session_if_open( $checkout_session_id ), [ 'expired', 'complete' ], true ) ) {
+			throw new WC_Stripe_Exception( 'The submitted Checkout Session is still able to take a payment.', $unavailable_message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+	}
+
+	/**
+	 * Returns the PaymentIntent an earlier attempt left on the order, when it already paid for it.
+	 *
+	 * A Checkout Session is confirmed in the browser with its own PaymentIntent, so it charges
+	 * regardless of any intent already on the order. An order stays pending, and is reused by the
+	 * next submission, when an earlier payment succeeded on Stripe but the shopper's return never
+	 * reached the store. Linking the session then would take a second payment for the same order.
+	 *
+	 * This only reads from Stripe; it does not change the order. An earlier intent still awaiting
+	 * the shopper (for example an open 3D Secure challenge) is not handled here: it does not block
+	 * the session, and can still complete after it.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $order The pending order being paid.
+	 * @return stdClass|null The earlier intent when it paid for the order, so no session may be linked; null otherwise.
+	 * @throws WC_Stripe_Exception When the earlier intent's state cannot be established.
+	 */
+	private function get_earlier_intent_that_paid_order( WC_Order $order ): ?stdClass {
+		$intent_id = WC_Stripe_Order_Helper::get_instance()->get_stripe_intent_id( $order );
+		if ( ! is_string( $intent_id ) || '' === $intent_id ) {
+			return null;
+		}
+
+		$intent = $this->get_intent_from_order( $order );
+		if ( ! $intent instanceof stdClass || ! isset( $intent->id, $intent->status ) || ! is_string( $intent->status ) ) {
+			throw new WC_Stripe_Exception( 'Unable to retrieve the PaymentIntent stored on the order.', WC_Stripe_Checkout_Session_Context::get_unavailable_message() ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+
+		// A setup intent takes no payment, so it cannot be duplicated by the session's charge.
+		if ( 'payment_intent' !== ( $intent->object ?? '' ) ) {
+			return null;
+		}
+
+		if ( ! in_array( $intent->status, WC_Stripe_Intent_Status::SUCCESSFUL_STATUSES, true ) ) {
+			return null;
+		}
+
+		// A reversed charge no longer pays for the order, and settling it is refused, so treating
+		// it as paid would fail every retry of this order. Let the session take the payment instead.
+		if ( $this->is_charge_refunded_or_disputed( $this->get_latest_charge_from_intent( $intent ) ) ) {
+			return null;
+		}
+
+		return $intent;
 	}
 
 	/**
