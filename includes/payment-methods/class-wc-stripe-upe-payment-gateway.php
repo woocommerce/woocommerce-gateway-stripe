@@ -1840,6 +1840,8 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Unlinks the order's stored Checkout Session before a new payment attempt, unless its payment may still succeed.
 	 *
+	 * @since x.x.x
+	 *
 	 * @param WC_Order $order                  The order being paid.
 	 * @param string   $replacement_session_id The Checkout Session about to be linked, if any.
 	 * @return bool False when the stored session's payment may still succeed, so the new attempt must not go ahead.
@@ -1890,6 +1892,8 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Retrieves a Checkout Session from Stripe, returning the raw response, which may be an error.
 	 *
+	 * @since x.x.x
+	 *
 	 * @param string $checkout_session_id Stripe Checkout Session ID.
 	 * @return mixed The Stripe response.
 	 * @throws WC_Stripe_Exception When the request fails.
@@ -1904,6 +1908,8 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 
 	/**
 	 * Checks whether Stripe reports the Checkout Session as missing on the connected account.
+	 *
+	 * @since x.x.x
 	 *
 	 * @param string $checkout_session_id Stripe Checkout Session ID.
 	 * @param mixed  $response            Stripe's response for the session.
@@ -1921,6 +1927,8 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 
 	/**
 	 * Builds the response for a new payment attempt turned away because an earlier one may still succeed.
+	 *
+	 * @since x.x.x
 	 *
 	 * @return array The failure response.
 	 */
@@ -1986,6 +1994,8 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	 * processing, and a failed one leaves it completed as well. Only the PaymentIntent tells the two
 	 * apart, so anything other than a confirmed failure counts as "may still succeed".
 	 *
+	 * @since x.x.x
+	 *
 	 * @param object   $checkout_session The completed Checkout Session, already validated by `expire_checkout_session_if_open()`.
 	 * @param WC_Order $order            The order being paid.
 	 * @return bool False only when the payment has definitely failed.
@@ -2026,6 +2036,8 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 
 	/**
 	 * Returns the status of a completed Checkout Session's PaymentIntent.
+	 *
+	 * @since x.x.x
 	 *
 	 * @param string $intent_id The PaymentIntent ID from the session.
 	 * @return string The PaymentIntent status.
