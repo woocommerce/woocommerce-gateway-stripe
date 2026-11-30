@@ -1844,7 +1844,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	 *
 	 * @param WC_Order $order                  The order being paid.
 	 * @param string   $replacement_session_id The Checkout Session about to be linked, if any.
-	 * @return bool False when the stored session's payment may still succeed, so the new attempt must not go ahead.
+	 * @return bool False when the stored session's payment may still succeed, or another request is processing the order's payment, so the new attempt must not go ahead.
 	 * @throws WC_Stripe_Exception When the stored session cannot be checked or expired.
 	 */
 	private function retire_stored_checkout_session( WC_Order $order, string $replacement_session_id = '' ): bool {
@@ -1854,45 +1854,56 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			return true;
 		}
 
-		// Webhooks find an Adaptive Pricing payment only through the session ID stored on the order,
-		// since its intent is created before the order exists. Unlinking a session that can still be
-		// paid would orphan that payment, and the customer would be charged twice.
-		$checkout_session = $this->retrieve_checkout_session( $checkout_session_id );
-		// Stripe answers null after repeated invalid API key errors. That says nothing about the session,
-		// and passing it on would make `expire_checkout_session_if_open()` retrieve the session again.
-		if ( null === $checkout_session ) {
-			throw new WC_Stripe_Exception( 'Unable to retrieve the Checkout Session.', WC_Stripe_Checkout_Session_Context::get_unavailable_message() ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-		}
-
-		if ( $this->is_checkout_session_missing( $checkout_session_id, $checkout_session ) ) {
-			// A test session the connected account doesn't know (after switching to live mode or to another
-			// account) can't take a payment here. Keeping it would block every retry for good.
-			$checkout_session_status = 'missing';
-		} else {
-			$checkout_session_status = $this->expire_checkout_session_if_open( $checkout_session_id, $checkout_session );
-		}
-
-		if ( 'complete' === $checkout_session_status && $this->may_checkout_session_payment_succeed( $checkout_session, $order ) ) {
-			// One note per blocked attempt, so a merchant asked about repeated payment attempts can see each of them.
-			$order->add_order_note(
-				sprintf(
-					/* translators: %s: Stripe Checkout Session ID. */
-					__( 'Stripe: a new payment attempt was blocked because the payment for Checkout Session %s is still processing or already paid. The customer was not charged again.', 'woocommerce-gateway-stripe' ),
-					$checkout_session_id
-				)
-			);
+		// Expiring the session makes Stripe send `checkout.session.expired`, often before it answers. Until the
+		// session is unlinked below, that webhook still finds this order through it and would cancel the order
+		// this attempt is paying for. It skips a locked order, and once the lock is released the session is gone.
+		if ( $order_helper->lock_order_payment( $order ) ) {
 			return false;
 		}
 
-		if ( ! in_array( $checkout_session_status, [ 'expired', 'complete', 'missing' ], true ) ) {
-			throw new WC_Stripe_Exception( 'Checkout Session is not expireable.', WC_Stripe_Checkout_Session_Context::get_unavailable_message() ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		try {
+			// Webhooks find an Adaptive Pricing payment only through the session ID stored on the order,
+			// since its intent is created before the order exists. Unlinking a session that can still be
+			// paid would orphan that payment, and the customer would be charged twice.
+			$checkout_session = $this->retrieve_checkout_session( $checkout_session_id );
+			// Stripe answers null after repeated invalid API key errors. That says nothing about the session,
+			// and passing it on would make `expire_checkout_session_if_open()` retrieve the session again.
+			if ( null === $checkout_session ) {
+				throw new WC_Stripe_Exception( 'Unable to retrieve the Checkout Session.', WC_Stripe_Checkout_Session_Context::get_unavailable_message() ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+			}
+
+			if ( $this->is_checkout_session_missing( $checkout_session_id, $checkout_session ) ) {
+				// A test session the connected account doesn't know (after switching to live mode or to another
+				// account) can't take a payment here. Keeping it would block every retry for good.
+				$checkout_session_status = 'missing';
+			} else {
+				$checkout_session_status = $this->expire_checkout_session_if_open( $checkout_session_id, $checkout_session );
+			}
+
+			if ( 'complete' === $checkout_session_status && $this->may_checkout_session_payment_succeed( $checkout_session, $order ) ) {
+				// One note per blocked attempt, so a merchant asked about repeated payment attempts can see each of them.
+				$order->add_order_note(
+					sprintf(
+						/* translators: %s: Stripe Checkout Session ID. */
+						__( 'Stripe: a new payment attempt was blocked because the payment for Checkout Session %s is still processing or already paid. The customer was not charged again.', 'woocommerce-gateway-stripe' ),
+						$checkout_session_id
+					)
+				);
+				return false;
+			}
+
+			if ( ! in_array( $checkout_session_status, [ 'expired', 'complete', 'missing' ], true ) ) {
+				throw new WC_Stripe_Exception( 'Checkout Session is not expireable.', WC_Stripe_Checkout_Session_Context::get_unavailable_message() ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+			}
+
+			$order_helper->delete_stripe_checkout_session_id( $order );
+			$order->save();
+			WC_Stripe_Checkout_Session_Context::delete_context( $checkout_session_id );
+
+			return true;
+		} finally {
+			$order_helper->unlock_order_payment( $order );
 		}
-
-		$order_helper->delete_stripe_checkout_session_id( $order );
-		$order->save();
-		WC_Stripe_Checkout_Session_Context::delete_context( $checkout_session_id );
-
-		return true;
 	}
 
 	/**

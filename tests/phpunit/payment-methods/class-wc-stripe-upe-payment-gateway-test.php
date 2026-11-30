@@ -4021,6 +4021,64 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
+	 * Expiring the earlier session makes Stripe send `checkout.session.expired`, often before it answers the
+	 * expire request. That webhook must not cancel the order the new attempt is paying for: a payment through
+	 * the new session would then land on a cancelled order, which its own webhook refuses to settle.
+	 *
+	 * The webhook runs inside the faked expire request, which is the earliest point Stripe can deliver it.
+	 */
+	public function test_expired_webhook_during_retirement_does_not_cancel_the_order() {
+		// set_up() stubs the order payment lock for the whole class, but this race is decided by the real lock.
+		// The next set_up() puts the stub back.
+		WC_Stripe_Order_Helper::set_instance( null );
+
+		$old_session_id = 'cs_test_earlier';
+		$new_session_id = 'cs_test_retry';
+		$order          = $this->create_order_with_earlier_checkout_session( 'checkout_session', $old_session_id, $new_session_id );
+		$this->mock_earlier_checkout_session( $old_session_id, 'open', 'unpaid', null );
+
+		$expired_event   = (object) [
+			'type' => 'checkout.session.expired',
+			'data' => (object) [ 'object' => (object) [ 'id' => $old_session_id ] ],
+		];
+		$pre_http_filter = function ( $return_value, $parsed_args, $url ) use ( $old_session_id, $expired_event ) {
+			if ( WC_Stripe_API::ENDPOINT . 'checkout/sessions/' . $old_session_id . '/expire' !== $url ) {
+				return $return_value;
+			}
+
+			( new WC_Stripe_Webhook_Handler() )->process_checkout_session_failure( $expired_event );
+
+			return [
+				'response' => [
+					'code'    => 200,
+					'message' => 'OK',
+				],
+				'body'     => wp_json_encode(
+					[
+						'id'     => $old_session_id,
+						'status' => 'expired',
+					]
+				),
+			];
+		};
+		add_filter( 'pre_http_request', $pre_http_filter, 10, 3 );
+
+		try {
+			$result = $this->mock_gateway->process_payment( $order->get_id() );
+		} finally {
+			remove_filter( 'pre_http_request', $pre_http_filter );
+			WC_Stripe_Checkout_Session_Context::delete_context( $new_session_id );
+			wc_clear_notices();
+			$_POST = [];
+		}
+
+		$processed_order = wc_get_order( $order->get_id() );
+		$this->assertSame( 'success', $result['result'] );
+		$this->assertSame( OrderStatus::PENDING, $processed_order->get_status() );
+		$this->assertSame( $new_session_id, WC_Stripe_Order_Helper::get_instance()->get_stripe_checkout_session_id( $processed_order ) );
+	}
+
+	/**
 	 * Only proof that the stored session can't take a payment on this store unlinks it. Any other Stripe
 	 * error, or a live session Stripe can't find (test keys, or another live account), keeps it linked
 	 * and blocks the new attempt.
