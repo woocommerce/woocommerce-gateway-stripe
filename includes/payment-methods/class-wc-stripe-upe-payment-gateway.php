@@ -1858,6 +1858,12 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		// since its intent is created before the order exists. Unlinking a session that can still be
 		// paid would orphan that payment, and the customer would be charged twice.
 		$checkout_session = $this->retrieve_checkout_session( $checkout_session_id );
+		// Stripe answers null after repeated invalid API key errors. That says nothing about the session,
+		// and passing it on would make `expire_checkout_session_if_open()` retrieve the session again.
+		if ( null === $checkout_session ) {
+			throw new WC_Stripe_Exception( 'Unable to retrieve the Checkout Session.', WC_Stripe_Checkout_Session_Context::get_unavailable_message() ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+
 		if ( $this->is_checkout_session_missing( $checkout_session_id, $checkout_session ) ) {
 			// After switching modes or Stripe accounts, the stored session doesn't exist on the connected
 			// account, so it can't take a payment here. Keeping it would block every retry for good.

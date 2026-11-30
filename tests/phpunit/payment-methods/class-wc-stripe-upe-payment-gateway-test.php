@@ -4028,7 +4028,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 *
 	 * @param string $attempt        The kind of new payment attempt.
 	 * @param string $old_session_id The Checkout Session stored on the order.
-	 * @param string $error_code     The error code Stripe returns for that session.
+	 * @param string $error_code     The error code Stripe returns for that session, or '' for no answer at all (null).
 	 * @param bool   $test_mode      Whether the store is in test mode.
 	 */
 	public function test_new_payment_keeps_earlier_checkout_session_not_proven_missing( string $attempt, string $old_session_id, string $error_code, bool $test_mode ) {
@@ -4039,11 +4039,15 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$settings['testmode'] = $test_mode ? 'yes' : 'no';
 		WC_Stripe_Helper::update_main_stripe_settings( $settings );
 
+		$session_requests = 0;
 		$this->mock_gateway->method( 'stripe_request' )->willReturnCallback(
-			function ( $path ) use ( $old_session_id, $error_code ) {
-				return 'checkout/sessions/' . $old_session_id === $path
-					? (object) [ 'error' => (object) [ 'code' => $error_code ] ]
-					: null;
+			function ( $path ) use ( $old_session_id, $error_code, &$session_requests ) {
+				if ( 'checkout/sessions/' . $old_session_id !== $path ) {
+					return null;
+				}
+
+				++$session_requests;
+				return '' === $error_code ? null : (object) [ 'error' => (object) [ 'code' => $error_code ] ];
 			}
 		);
 
@@ -4066,6 +4070,8 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$this->assertCount( 1, $errors );
 		$this->assertStringContainsString( WC_Stripe_Checkout_Session_Context::get_unavailable_message(), $errors[0]['notice'] );
 		$this->assertSame( $old_session_id, WC_Stripe_Order_Helper::get_instance()->get_stripe_checkout_session_id( wc_get_order( $order->get_id() ) ) );
+		// Each lookup can count against the invalid API key threshold, so an unclear answer must not trigger a second one.
+		$this->assertSame( 1, $session_requests );
 	}
 
 	/**
@@ -4077,6 +4083,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			'new session, other Stripe error'        => [ 'checkout_session', 'cs_test_earlier', 'rate_limit', false ],
 			'saved card, live session in test mode'  => [ 'saved_card', 'cs_live_earlier', 'resource_missing', true ],
 			'new session, live session in test mode' => [ 'checkout_session', 'cs_live_earlier', 'resource_missing', true ],
+			'saved card, no answer from Stripe'      => [ 'saved_card', 'cs_test_earlier', '', false ],
 		];
 	}
 
@@ -4096,13 +4103,15 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		);
 
 		try {
-			$this->mock_gateway->process_payment( $order->get_id() );
+			$result = $this->mock_gateway->process_payment( $order->get_id() );
 		} finally {
 			WC_Stripe_Checkout_Session_Context::delete_context( $session_id );
 			wc_clear_notices();
 			$_POST = [];
 		}
 
+		// Without a successful result, the assertions below would also pass for a submission rejected before retirement.
+		$this->assertSame( 'success', $result['result'] );
 		$this->assertNotContains( 'checkout/sessions/' . $session_id, $requested_paths );
 		$this->assertSame( $session_id, WC_Stripe_Order_Helper::get_instance()->get_stripe_checkout_session_id( wc_get_order( $order->get_id() ) ) );
 	}
