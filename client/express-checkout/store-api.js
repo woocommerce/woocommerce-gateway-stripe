@@ -14,9 +14,18 @@ let refreshNonces = null;
 
 /**
  * Whether the known express checkout nonce is likely stale. This flag is updated
- * when the Store API nonce is renewed without the express checkout nonce.
+ * when the Store API nonce is renewed without the express checkout nonce, and
+ * only a refresh that started after the latest such renewal can clear it.
  */
 let expressCheckoutNonceStale = false;
+
+/**
+ * Bumped every time the express checkout nonce is marked stale. A refresh that
+ * started before the latest bump may return the previous session's nonces
+ * (e.g. the guest's, after a checkout logged the shopper in), so it must not
+ * clear the flag.
+ */
+let staleGenerationVersion = 0;
 
 /**
  * Bumped whenever a new express checkout nonce is stored, so a request can tell
@@ -29,22 +38,47 @@ let expressCheckoutNonceVersion = 0;
  */
 let staleNonceRejection = null;
 
+/**
+ * The most recently queued refresh, until it settles.
+ */
 let pendingRefresh = null;
 
 /**
- * Fetches a fresh nonce bundle. Always queues a new refresh, even
- * if one is already in flight.
+ * Whether `pendingRefresh` already sent its request, so its result may predate
+ * a session change that happened since.
+ */
+let pendingRefreshStarted = false;
+
+/**
+ * Queues a nonce bundle fetch behind the refresh in flight, if any.
  *
  * Never rejects: callers check `expressCheckoutNonceStale` afterwards.
  *
  * @return {Promise<void>} Settles once the refresh finished or failed.
  */
-const requestNonceRefresh = () => {
+const queueNonceRefresh = () => {
 	const refresh = ( pendingRefresh ?? Promise.resolve() )
-		.then( () => refreshNonces?.() )
+		.then( async () => {
+			if ( pendingRefresh === refresh ) {
+				pendingRefreshStarted = true;
+			}
+			const startGenerationVersion = staleGenerationVersion;
+			const startVersion = expressCheckoutNonceVersion;
+
+			await refreshNonces?.();
+
+			if (
+				startGenerationVersion === staleGenerationVersion &&
+				startVersion !== expressCheckoutNonceVersion
+			) {
+				expressCheckoutNonceStale = false;
+				staleNonceRejection = null;
+			}
+		} )
 		.catch( () => {} );
 
 	pendingRefresh = refresh;
+	pendingRefreshStarted = false;
 	refresh.then( () => {
 		if ( pendingRefresh === refresh ) {
 			pendingRefresh = null;
@@ -55,11 +89,31 @@ const requestNonceRefresh = () => {
 };
 
 /**
- * Waits for the refresh in flight, or starts one if there is none.
- *
- * @return {Promise<void>} Settles once the refresh finished or failed.
+ * Marks the express checkout nonce stale and makes sure a refresh that hasn't
+ * sent its request yet is queued to replace it.
  */
-const awaitNonceRefresh = () => pendingRefresh ?? requestNonceRefresh();
+const markExpressCheckoutNonceStale = () => {
+	expressCheckoutNonceStale = true;
+	staleGenerationVersion++;
+
+	if ( ! pendingRefresh || pendingRefreshStarted ) {
+		queueNonceRefresh();
+	}
+};
+
+/**
+ * Waits until the newest queued refresh settled, following refreshes queued
+ * while waiting, or starts one if there is none.
+ *
+ * @return {Promise<void>} Settles once the refreshes finished or failed.
+ */
+const awaitNonceRefresh = async () => {
+	await ( pendingRefresh ?? queueNonceRefresh() );
+
+	while ( expressCheckoutNonceStale && pendingRefresh ) {
+		await pendingRefresh;
+	}
+};
 
 const getNonceError = () =>
 	staleNonceRejection?.clone() ?? {
@@ -101,17 +155,15 @@ export const rememberStoreApiNonces = ( nonces ) => {
 			nonces.wc_store_api !== knownStoreApiNonce &&
 			! nonces.wc_store_api_express_checkout
 		) {
-			expressCheckoutNonceStale = true;
-			requestNonceRefresh();
+			markExpressCheckoutNonceStale();
 		}
 	}
 
+	// We only update the nonces and the express checkout version.
 	if ( nonces?.wc_store_api_express_checkout ) {
 		refreshedNonces.wc_store_api_express_checkout =
 			nonces.wc_store_api_express_checkout;
 		expressCheckoutNonceVersion++;
-		expressCheckoutNonceStale = false;
-		staleNonceRejection = null;
 	}
 };
 
@@ -218,6 +270,7 @@ export const storeApiFetch = async (
 	}
 
 	const sentExpressCheckoutNonceVersion = expressCheckoutNonceVersion;
+	const sentStaleGenerationVersion = staleGenerationVersion;
 
 	try {
 		return await sendRequest( options, expressCheckoutContext );
@@ -226,18 +279,24 @@ export const storeApiFetch = async (
 			throw error;
 		}
 
-		// The rejection only carried a fresh Store API nonce, so the express
-		// checkout nonce has to be fetched, unless one arrived in the meantime.
-		if ( expressCheckoutNonceVersion === sentExpressCheckoutNonceVersion ) {
-			expressCheckoutNonceStale = true;
+		// The rejection includes a fresh Store API nonce, so the express
+		// checkout nonce has to be fetched, unless one arrived in the meantime
+		// or a refresh was already arranged since the request went out (usually
+		// by the rejection's own `Nonce` header).
+		if (
+			expressCheckoutNonceVersion === sentExpressCheckoutNonceVersion &&
+			staleGenerationVersion === sentStaleGenerationVersion
+		) {
+			markExpressCheckoutNonceStale();
+		}
+
+		if ( expressCheckoutNonceStale ) {
 			staleNonceRejection = error.clone();
 			await awaitNonceRefresh();
 		}
 
-		// Without a fresh express checkout nonce the retry would pass the Store
-		// API's own check and then be handled as a regular request, with no
-		// wallet address handling and no custom checkout field validation. A
-		// failed request is the safer outcome.
+		// If we didn't get a valid express checkout nonce from the refresh above,
+		// throw an error to ensure we don't send a request with an invalid nonce.
 		if ( expressCheckoutContext && expressCheckoutNonceStale ) {
 			throw error;
 		}

@@ -215,6 +215,87 @@ describe( 'express checkout Store API client', () => {
 				sentHeaders( 2 )[ 'X-WCSTRIPE-EXPRESS-CHECKOUT-NONCE' ]
 			).toBe( 'logged_in_ece_nonce' );
 		} );
+
+		describe( 'when the session changes while a refresh is in flight', () => {
+			let pending;
+			let rejectPending;
+			const flush = () =>
+				new Promise( ( resolve ) => setTimeout( resolve, 0 ) );
+
+			// Leaves the guest's refresh in flight, an express checkout request
+			// waiting on it, and the logged-in refresh queued behind it.
+			const changeSessionDuringRefresh = async () => {
+				pending = [];
+				rejectPending = [];
+				storeApi.setStoreApiNonceRefresher(
+					jest.fn(
+						() =>
+							new Promise( ( resolve, reject ) => {
+								pending.push( resolve );
+								rejectPending.push( reject );
+							} )
+					)
+				);
+				apiFetch
+					.mockResolvedValueOnce(
+						mockResponse( {}, { Nonce: 'guest_store_api_nonce' } )
+					)
+					.mockResolvedValueOnce(
+						mockResponse(
+							{},
+							{ Nonce: 'logged_in_store_api_nonce' }
+						)
+					)
+					.mockResolvedValue( mockResponse() );
+
+				await storeApi.storeApiFetch( { path: '/wc/store/v1/cart' } );
+				const waitingRequest = sendExpressCheckoutRequest();
+				await flush();
+				await storeApi.storeApiFetch( {
+					path: '/wc/store/v1/checkout',
+				} );
+
+				// The guest's refresh settles first, with the guest's nonces.
+				setExpressCheckoutNonce( 'guest_ece_nonce' )();
+				pending[ 0 ]();
+				await flush();
+
+				// Wrap the return to avoid waiting for the promise to settle.
+				return { waitingRequest };
+			};
+
+			it( 'sends express checkout requests only with the newest refresh’s nonce', async () => {
+				const { waitingRequest } = await changeSessionDuringRefresh();
+				const laterRequest = sendExpressCheckoutRequest();
+				await flush();
+
+				expect( apiFetch ).toHaveBeenCalledTimes( 2 );
+
+				setExpressCheckoutNonce( 'logged_in_ece_nonce' )();
+				pending[ 1 ]();
+				await Promise.all( [ waitingRequest, laterRequest ] );
+
+				expect( apiFetch ).toHaveBeenCalledTimes( 4 );
+				[ 2, 3 ].forEach( ( callIndex ) =>
+					expect(
+						sentHeaders( callIndex )[
+							'X-WCSTRIPE-EXPRESS-CHECKOUT-NONCE'
+						]
+					).toBe( 'logged_in_ece_nonce' )
+				);
+			} );
+
+			it( 'fails express checkout requests closed when the newest refresh fails', async () => {
+				const { waitingRequest } = await changeSessionDuringRefresh();
+
+				rejectPending[ 1 ]( new Error( 'network' ) );
+
+				await expect( waitingRequest ).rejects.toMatchObject( {
+					code: 'wc_stripe_express_checkout_stale_nonce',
+				} );
+				expect( apiFetch ).toHaveBeenCalledTimes( 2 );
+			} );
+		} );
 	} );
 
 	describe( 'when the Store API rejects the nonce', () => {
