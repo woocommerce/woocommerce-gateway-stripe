@@ -1865,8 +1865,8 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		}
 
 		if ( $this->is_checkout_session_missing( $checkout_session_id, $checkout_session ) ) {
-			// After switching modes or Stripe accounts, the stored session doesn't exist on the connected
-			// account, so it can't take a payment here. Keeping it would block every retry for good.
+			// A test session the connected account doesn't know (after switching to live mode or to another
+			// account) can't take a payment here. Keeping it would block every retry for good.
 			$checkout_session_status = 'missing';
 		} else {
 			$checkout_session_status = $this->expire_checkout_session_if_open( $checkout_session_id, $checkout_session );
@@ -1919,12 +1919,13 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	 *
 	 * @param string $checkout_session_id Stripe Checkout Session ID.
 	 * @param mixed  $response            Stripe's response for the session.
-	 * @return bool True only when Stripe answers with `resource_missing`.
+	 * @return bool True only for a test session Stripe answers `resource_missing` for.
 	 */
 	private function is_checkout_session_missing( string $checkout_session_id, $response ): bool {
-		// Test keys can't see live sessions, so a live one looks missing while the store is in test mode.
-		// Its payment is real money that settles once the store is back in live mode, so keep it linked.
-		if ( str_starts_with( $checkout_session_id, 'cs_live_' ) && WC_Stripe_Mode::is_test() ) {
+		// Only a test session is safe to treat as gone, since it never holds real money. A live session
+		// can look missing because the store is in test mode or now uses another live account, while its
+		// payment still settles on the account that created it. Unlinking it would allow a second charge.
+		if ( ! str_starts_with( $checkout_session_id, 'cs_test_' ) ) {
 			return false;
 		}
 

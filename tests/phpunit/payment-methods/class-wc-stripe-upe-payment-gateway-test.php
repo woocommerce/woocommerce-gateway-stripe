@@ -4022,7 +4022,8 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 	/**
 	 * Only proof that the stored session can't take a payment on this store unlinks it. Any other Stripe
-	 * error, or a live session looked up with test keys, keeps it linked and blocks the new attempt.
+	 * error, or a live session Stripe can't find (test keys, or another live account), keeps it linked
+	 * and blocks the new attempt.
 	 *
 	 * @dataProvider provide_earlier_checkout_sessions_not_proven_missing
 	 *
@@ -4084,6 +4085,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			'saved card, live session in test mode'  => [ 'saved_card', 'cs_live_earlier', 'resource_missing', true ],
 			'new session, live session in test mode' => [ 'checkout_session', 'cs_live_earlier', 'resource_missing', true ],
 			'saved card, no answer from Stripe'      => [ 'saved_card', 'cs_test_earlier', '', false ],
+			'new card, other live account'           => [ 'new_card', 'cs_live_earlier', 'resource_missing', false ],
 		];
 	}
 
