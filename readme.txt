@@ -37,6 +37,7 @@ The following items note specific versions that include important changes, featu
 
 * 11.3.0
    - Orders placed on hold due to a dispute no longer send a failed order email - can be re-enabled via the wc_stripe_send_failed_order_email_for_dispute filter
+   - The wc_stripe_express_checkout_normalize_address filter also runs when express checkout looks up shipping rates, with the shipping address only and as the wallet redacts it before payment (no street lines, possibly a truncated postcode)
 * 11.2.0
    - Express checkout buttons now use the same size across payment methods and locations
 * 11.1.0
