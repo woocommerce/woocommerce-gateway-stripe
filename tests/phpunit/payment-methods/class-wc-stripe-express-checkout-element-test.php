@@ -712,7 +712,12 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 		wp_register_script( $handle, 'https://example.org/custom-ece.js', [], '1.0.0', true );
 
 		try {
-			$this->element->register_express_checkout_script();
+			$element = $this->build_element_with_guards( true, true );
+
+			$reflection_method = new ReflectionMethod( $element, 'register_express_checkout_script' );
+			$reflection_method->setAccessible( true );
+
+			$reflection_method->invoke( $element );
 
 			$this->assertSame( 'https://example.org/custom-ece.js', wp_scripts()->registered[ $handle ]->src );
 			$this->assertFalse( wp_script_is( 'stripe', 'registered' ) );

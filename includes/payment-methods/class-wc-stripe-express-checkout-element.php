@@ -466,11 +466,9 @@ class WC_Stripe_Express_Checkout_Element {
 	/**
 	 * Register the express checkout script without enqueuing it.
 	 *
-	 * @since x.x.x
-	 *
 	 * @return void
 	 */
-	public function register_express_checkout_script(): void {
+	private function register_express_checkout_script(): void {
 		if ( wp_script_is( self::EXPRESS_CHECKOUT_SCRIPT_HANDLE, 'registered' ) ) {
 			return;
 		}
