@@ -1031,7 +1031,7 @@ class WC_Stripe_Intent_Controller {
 				} else {
 					// Re-check after taking the lock: a concurrent request may have
 					// settled the order between the first check and the lock.
-					$order = $this->get_fresh_order( $order );
+					$order = $order_helper->get_fresh_order( $order );
 
 					try {
 						$this->validate_order_not_refunded_after_cancellation( $order );
@@ -1048,7 +1048,7 @@ class WC_Stripe_Intent_Controller {
 								// method, a pre-order mark) can throw before the order is marked paid,
 								// while Stripe has already taken the money. So also treat the payment as
 								// done when the intent itself reports success at Stripe.
-								$order = $this->get_fresh_order( $order );
+								$order = $order_helper->get_fresh_order( $order );
 								if (
 									$order_helper->is_order_payment_settled( $order )
 									|| $gateway->is_payment_taken_at_stripe( $order, $intent_id_received )
@@ -1134,23 +1134,6 @@ class WC_Stripe_Intent_Controller {
 		if ( WC_Stripe_Order_Helper::get_instance()->is_refunded_after_cancellation( $order ) ) {
 			throw new WC_Stripe_Exception( 'Order payment is no longer available for confirmation.', __( 'Payment processing failed. Please retry.', 'woocommerce-gateway-stripe' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 		}
-	}
-
-	/**
-	 * Reloads an order from storage, bypassing the copy this request already holds, so a
-	 * change a concurrent request made is visible (wc_get_order() would return the cached copy).
-	 *
-	 * @param WC_Order $order The order to reload.
-	 * @return WC_Order The fresh order, or the given one if it could not be loaded.
-	 */
-	private function get_fresh_order( WC_Order $order ): WC_Order {
-		clean_post_cache( $order->get_id() );
-		if ( class_exists( \Automattic\WooCommerce\Caches\OrderCache::class ) ) {
-			wc_get_container()->get( \Automattic\WooCommerce\Caches\OrderCache::class )->remove( $order->get_id() );
-		}
-		$fresh_order = wc_get_order( $order->get_id() );
-
-		return $fresh_order instanceof WC_Order ? $fresh_order : $order;
 	}
 
 	/**

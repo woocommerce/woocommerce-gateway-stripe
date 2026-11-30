@@ -1207,12 +1207,35 @@ class WC_Stripe_Order_Helper {
 		$note = __( 'Stripe took the payment, but a step after the charge failed. The payment was not charged again. Please review this order, and see the Stripe logs (WooCommerce > Status > Logs) for details.', 'woocommerce-gateway-stripe' );
 
 		if ( $order->has_status( OrderStatus::FAILED ) ) {
+			// Callers release the payment lock and query Stripe before getting here, so a webhook
+			// may have paid the order meanwhile. Writing pending from the stale copy would undo that.
+			$order = $this->get_fresh_order( $order );
+		}
+
+		if ( $order->has_status( OrderStatus::FAILED ) ) {
 			$order->update_status( OrderStatus::PENDING, $note );
 			$this->schedule_payment_status_check( $order );
 			return;
 		}
 
 		$order->add_order_note( $note );
+	}
+
+	/**
+	 * Reloads an order from storage, bypassing the copy cached in this request, so changes made by a concurrent request are visible.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order $order The order to reload.
+	 * @return WC_Order The fresh order, or the given one if it could not be loaded.
+	 */
+	public function get_fresh_order( WC_Order $order ): WC_Order {
+		clean_post_cache( $order->get_id() );
+		if ( class_exists( \Automattic\WooCommerce\Caches\OrderCache::class ) ) {
+			wc_get_container()->get( \Automattic\WooCommerce\Caches\OrderCache::class )->remove( $order->get_id() );
+		}
+		$fresh_order = wc_get_order( $order->get_id() );
+
+		return $fresh_order instanceof WC_Order ? $fresh_order : $order;
 	}
 
 	/**

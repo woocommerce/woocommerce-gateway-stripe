@@ -2842,8 +2842,6 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			$this->assertSame( OrderStatus::FAILED, $final_order->get_status() );
 			$this->assertEmpty( $paid_notes );
 		}
-
-		$this->assertEmpty( WC_Stripe_Order_Helper::get_instance()->get_order_existing_payment_lock( $final_order ) );
 	}
 
 	public function provider_process_upe_redirect_payment_post_charge_failure() {

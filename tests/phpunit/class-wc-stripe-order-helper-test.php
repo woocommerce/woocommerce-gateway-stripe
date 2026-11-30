@@ -64,12 +64,15 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	/**
 	 * A paid order moved back from failed gets a payment status check, since checkout scheduled none
 	 * for it. A pending order keeps the check it got at checkout, so its first check isn't pushed back.
+	 * An order a webhook paid meanwhile must stay paid, even though the caller still holds it as failed.
 	 *
-	 * @param string $status       Order status before the failure is recorded.
-	 * @param bool   $expect_check Whether a payment status check should be scheduled.
+	 * @param string $status          Order status before the failure is recorded.
+	 * @param bool   $paid_meanwhile  Whether another request marks the order paid behind the caller's copy.
+	 * @param string $expected_status Order status after the failure is recorded.
+	 * @param bool   $expect_check    Whether a payment status check should be scheduled.
 	 * @dataProvider provide_failure_after_charge_cases
 	 */
-	public function test_record_failure_after_charge_schedules_check_for_failed_orders( string $status, bool $expect_check ): void {
+	public function test_record_failure_after_charge_schedules_check_for_failed_orders( string $status, bool $paid_meanwhile, string $expected_status, bool $expect_check ): void {
 		// The check needs the reconciliation service the plugin's init() creates.
 		$this->assertNotNull( WC_Stripe::get_instance()->get_order_reconciliation() );
 
@@ -80,10 +83,16 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		$order->save();
 		$check_args = [ 'order_id' => $order->get_id() ];
 
+		if ( $paid_meanwhile ) {
+			// Write straight to the database: a webhook pays the order in another request, so this
+			// request's cached copy still says failed.
+			$this->set_order_status_in_database( $order->get_id(), 'processing' );
+		}
+
 		try {
 			$this->helper->record_failure_after_charge( $order );
 
-			$this->assertSame( 'pending', wc_get_order( $order->get_id() )->get_status() );
+			$this->assertSame( $expected_status, $this->helper->get_fresh_order( $order )->get_status() );
 			$this->assertSame(
 				$expect_check,
 				as_has_scheduled_action( WC_Stripe_Order_Reconciliation::ORDER_HOOK, $check_args, WC_Stripe_Order_Reconciliation::GROUP )
@@ -100,9 +109,25 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	 */
 	public function provide_failure_after_charge_cases(): array {
 		return [
-			'failed by an earlier attempt' => [ 'failed', true ],
-			'pending'                      => [ 'pending', false ],
+			'failed by an earlier attempt'             => [ 'failed', false, 'pending', true ],
+			'pending'                                  => [ 'pending', false, 'pending', false ],
+			'failed, then paid by a webhook meanwhile' => [ 'failed', true, 'processing', false ],
 		];
+	}
+
+	/**
+	 * Changes an order's status in the database only, leaving the caches of this request untouched.
+	 *
+	 * @param int    $order_id The order ID.
+	 * @param string $status   The new status, without the "wc-" prefix.
+	 */
+	private function set_order_status_in_database( int $order_id, string $status ): void {
+		global $wpdb;
+
+		$wpdb->update( $wpdb->posts, [ 'post_status' => 'wc-' . $status ], [ 'ID' => $order_id ] );
+		if ( \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled() ) {
+			$wpdb->update( $wpdb->prefix . 'wc_orders', [ 'status' => 'wc-' . $status ], [ 'id' => $order_id ] );
+		}
 	}
 
 	/**
