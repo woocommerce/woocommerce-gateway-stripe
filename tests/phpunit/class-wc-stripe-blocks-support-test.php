@@ -109,7 +109,7 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 			$this->get_block_script_handle(),
 			'stripe',
 			'wc-stripe-checkout-settings',
-			WC_Stripe_Express_Checkout_Element::get_express_checkout_script_handle(),
+			WC_Stripe_Test_Helper::get_class_const_value( WC_Stripe_Express_Checkout_Element::class, 'EXPRESS_CHECKOUT_SCRIPT_HANDLE', 'string' ),
 		];
 		foreach ( array_merge( $script_handles, $this->registered_test_scripts ) as $handle ) {
 			wp_dequeue_script( $handle );
@@ -592,10 +592,11 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 
 		$deps = wp_scripts()->registered[ $this->get_block_script_handle() ]->deps;
 		$this->assertContains( 'stripe', $deps );
+		$express_checkout_handle = WC_Stripe_Test_Helper::get_class_const_value( WC_Stripe_Express_Checkout_Element::class, 'EXPRESS_CHECKOUT_SCRIPT_HANDLE', 'string' );
 		if ( $expected ) {
-			$this->assertContains( WC_Stripe_Express_Checkout_Element::get_express_checkout_script_handle(), $deps );
+			$this->assertContains( $express_checkout_handle, $deps );
 		} else {
-			$this->assertNotContains( WC_Stripe_Express_Checkout_Element::get_express_checkout_script_handle(), $deps );
+			$this->assertNotContains( $express_checkout_handle, $deps );
 		}
 	}
 

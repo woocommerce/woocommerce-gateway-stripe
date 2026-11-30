@@ -705,7 +705,7 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 	 * @return void
 	 */
 	public function test_register_express_checkout_script_is_noop_when_already_registered() {
-		$handle = WC_Stripe_Express_Checkout_Element::get_express_checkout_script_handle();
+		$handle = WC_Stripe_Test_Helper::get_class_const_value( WC_Stripe_Express_Checkout_Element::class, 'EXPRESS_CHECKOUT_SCRIPT_HANDLE', 'string' );
 		wp_dequeue_script( $handle );
 		wp_deregister_script( $handle );
 		wp_deregister_script( 'stripe' );
