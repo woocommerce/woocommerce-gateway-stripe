@@ -47,13 +47,6 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 	private $blocks_asset = null;
 
 	/**
-	 * Local cache for whether Express Checkout is enabled for the current context.
-	 *
-	 * @var bool|null
-	 */
-	private $is_express_checkout_active = null;
-
-	/**
 	 * Constructor
 	 *
 	 * @param mixed                                   $payment_request_configuration The Stripe Payment Request configuration used for Payment Request buttons (removed).
