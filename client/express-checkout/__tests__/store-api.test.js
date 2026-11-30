@@ -47,33 +47,174 @@ describe( 'express checkout Store API client', () => {
 		storeApi = require( '../store-api' );
 	} );
 
+	const sendExpressCheckoutRequest = ( path = '/wc/store/v1/cart' ) =>
+		storeApi.storeApiFetch(
+			{ method: 'POST', path },
+			{ expressCheckoutContext: true }
+		);
+
+	const setExpressCheckoutNonce = ( expressCheckoutNonce ) => async () =>
+		storeApi.rememberStoreApiNonces( {
+			wc_store_api_express_checkout: expressCheckoutNonce,
+		} );
+
 	it( 'reuses the nonce a response carried on the next request', async () => {
+		storeApi.setStoreApiNonceRefresher(
+			setExpressCheckoutNonce( 'bundle_ece_nonce' )
+		);
 		apiFetch
 			.mockResolvedValueOnce(
 				mockResponse( {}, { Nonce: 'response_nonce' } )
 			)
 			.mockResolvedValueOnce( mockResponse() )
 			.mockResolvedValueOnce( mockResponse() );
-		const send = () =>
-			storeApi.storeApiFetch(
-				{ path: '/wc/store/v1/cart' },
-				{ expressCheckoutContext: true }
-			);
 
-		await send();
-		await send();
+		await sendExpressCheckoutRequest();
+		await sendExpressCheckoutRequest();
 		// The second response carried no nonce, which must not blank the header.
-		await send();
+		await sendExpressCheckoutRequest();
 
-		// A response never carries the express checkout nonce, so that one
-		// stays as printed.
 		const expectedHeaders = {
 			Nonce: 'response_nonce',
 			'X-WCSTRIPE-EXPRESS-CHECKOUT': 'true',
-			'X-WCSTRIPE-EXPRESS-CHECKOUT-NONCE': 'printed_ece_nonce',
+			'X-WCSTRIPE-EXPRESS-CHECKOUT-NONCE': 'bundle_ece_nonce',
 		};
 		expect( sentHeaders( 1 ) ).toEqual( expectedHeaders );
 		expect( sentHeaders( 2 ) ).toEqual( expectedHeaders );
+	} );
+
+	it( 'keeps the printed express checkout nonce while the Store API nonce is unchanged', async () => {
+		const refresher = jest.fn();
+		storeApi.setStoreApiNonceRefresher( refresher );
+		apiFetch.mockResolvedValue(
+			mockResponse( {}, { Nonce: 'printed_store_api_nonce' } )
+		);
+
+		await sendExpressCheckoutRequest();
+		await sendExpressCheckoutRequest();
+
+		expect( refresher ).not.toHaveBeenCalled();
+		expect( sentHeaders( 1 )[ 'X-WCSTRIPE-EXPRESS-CHECKOUT-NONCE' ] ).toBe(
+			'printed_ece_nonce'
+		);
+	} );
+
+	// Both nonces belong to the same session, so a renewed Store API nonce (e.g.
+	// after a checkout created an account and logged the shopper in) means the
+	// express checkout nonce is stale too. The server would not reject it, but
+	// handle the request as a regular checkout.
+	describe( 'when a response renews the Store API nonce', () => {
+		it( 'holds back the next express checkout request until the refresh lands', async () => {
+			let finishRefresh;
+			const refresher = jest.fn(
+				() =>
+					new Promise( ( resolve ) => {
+						finishRefresh = () => {
+							setExpressCheckoutNonce( 'logged_in_ece_nonce' )();
+							resolve();
+						};
+					} )
+			);
+			storeApi.setStoreApiNonceRefresher( refresher );
+			apiFetch
+				.mockResolvedValueOnce(
+					mockResponse( {}, { Nonce: 'logged_in_store_api_nonce' } )
+				)
+				.mockResolvedValue( mockResponse() );
+
+			await sendExpressCheckoutRequest( '/wc/store/v1/checkout' );
+			const nextRequest = sendExpressCheckoutRequest(
+				'/wc/store/v1/cart/update-customer'
+			);
+			// Let the held-back request run up to the point where it waits.
+			await new Promise( ( resolve ) => setTimeout( resolve, 0 ) );
+
+			expect( apiFetch ).toHaveBeenCalledTimes( 1 );
+
+			finishRefresh();
+			await nextRequest;
+
+			expect( refresher ).toHaveBeenCalledTimes( 1 );
+			expect( sentHeaders( 1 ) ).toEqual( {
+				Nonce: 'logged_in_store_api_nonce',
+				'X-WCSTRIPE-EXPRESS-CHECKOUT': 'true',
+				'X-WCSTRIPE-EXPRESS-CHECKOUT-NONCE': 'logged_in_ece_nonce',
+			} );
+		} );
+
+		it( 'fails express checkout requests closed while the refresh keeps failing', async () => {
+			const refresher = jest
+				.fn()
+				.mockRejectedValue( new Error( 'network' ) );
+			storeApi.setStoreApiNonceRefresher( refresher );
+			apiFetch
+				.mockResolvedValueOnce(
+					mockResponse( {}, { Nonce: 'logged_in_store_api_nonce' } )
+				)
+				.mockResolvedValue( mockResponse() );
+
+			await sendExpressCheckoutRequest( '/wc/store/v1/checkout' );
+
+			const heldBack = { code: 'wc_stripe_express_checkout_stale_nonce' };
+			// Waits for the refresh the renewed nonce started.
+			await expect( sendExpressCheckoutRequest() ).rejects.toMatchObject(
+				heldBack
+			);
+			expect( refresher ).toHaveBeenCalledTimes( 1 );
+
+			// Tries the failed refresh again.
+			await expect( sendExpressCheckoutRequest() ).rejects.toMatchObject(
+				heldBack
+			);
+			expect( refresher ).toHaveBeenCalledTimes( 2 );
+
+			// Regular requests don't use the express checkout nonce.
+			await storeApi.storeApiFetch( { path: '/wc/store/v1/cart' } );
+			expect( apiFetch ).toHaveBeenCalledTimes( 2 );
+		} );
+
+		// A refresh sent before the shopper was logged in returns the guest's
+		// nonces, so it must not stand in for the one the new session needs.
+		it( 'queues a new refresh behind one already in flight', async () => {
+			const pending = [];
+			const refresher = jest.fn(
+				() =>
+					new Promise( ( resolve ) => {
+						pending.push( resolve );
+					} )
+			);
+			storeApi.setStoreApiNonceRefresher( refresher );
+			apiFetch
+				.mockResolvedValueOnce(
+					mockResponse( {}, { Nonce: 'guest_store_api_nonce' } )
+				)
+				.mockResolvedValueOnce(
+					mockResponse( {}, { Nonce: 'logged_in_store_api_nonce' } )
+				)
+				.mockResolvedValue( mockResponse() );
+			const flush = () =>
+				new Promise( ( resolve ) => setTimeout( resolve, 0 ) );
+
+			await storeApi.storeApiFetch( { path: '/wc/store/v1/cart' } );
+			await flush();
+			await storeApi.storeApiFetch( { path: '/wc/store/v1/checkout' } );
+			const nextRequest = sendExpressCheckoutRequest();
+
+			// The first refresh settles with the guest's nonces.
+			setExpressCheckoutNonce( 'guest_ece_nonce' )();
+			pending[ 0 ]();
+			await flush();
+
+			expect( refresher ).toHaveBeenCalledTimes( 2 );
+
+			setExpressCheckoutNonce( 'logged_in_ece_nonce' )();
+			pending[ 1 ]();
+			await nextRequest;
+
+			expect(
+				sentHeaders( 2 )[ 'X-WCSTRIPE-EXPRESS-CHECKOUT-NONCE' ]
+			).toBe( 'logged_in_ece_nonce' );
+		} );
 	} );
 
 	describe( 'when the Store API rejects the nonce', () => {
@@ -97,6 +238,29 @@ describe( 'express checkout Store API client', () => {
 			expect( sentHeaders( 0 ).Nonce ).toBe( 'printed_store_api_nonce' );
 			expect( sentHeaders( 1 ).Nonce ).toBe( 'fresh_nonce' );
 			expect( apiFetch.mock.calls[ 1 ][ 0 ].data ).toEqual( { id: 1 } );
+		} );
+
+		// The rejection's fresh `Nonce` header and the rejection itself both
+		// call for a refresh: they must only trigger one nonce bundle fetch.
+		it( 'refreshes the nonce bundle once and retries with its express checkout nonce', async () => {
+			const refresher = jest.fn(
+				setExpressCheckoutNonce( 'bundle_ece_nonce' )
+			);
+			storeApi.setStoreApiNonceRefresher( refresher );
+			apiFetch
+				.mockRejectedValueOnce(
+					invalidNonceResponse( { Nonce: 'fresh_nonce' } )
+				)
+				.mockResolvedValueOnce( mockResponse() );
+
+			await sendExpressCheckoutRequest( '/wc/store/v1/cart/add-item' );
+
+			expect( refresher ).toHaveBeenCalledTimes( 1 );
+			expect( sentHeaders( 1 ) ).toEqual( {
+				Nonce: 'fresh_nonce',
+				'X-WCSTRIPE-EXPRESS-CHECKOUT': 'true',
+				'X-WCSTRIPE-EXPRESS-CHECKOUT-NONCE': 'bundle_ece_nonce',
+			} );
 		} );
 
 		it( 'still retries when the refresh fails', async () => {
@@ -148,27 +312,20 @@ describe( 'express checkout Store API client', () => {
 			apiFetch
 				.mockRejectedValueOnce( rejection )
 				.mockResolvedValue( mockResponse() );
-			const sendExpressCheckoutRequest = () =>
-				storeApi.storeApiFetch(
-					{ method: 'POST', path: '/wc/store/v1/checkout' },
-					{ expressCheckoutContext: true }
-				);
 
 			await storeApi.storeApiFetch( {
 				method: 'POST',
 				path: '/wc/store/v1/cart/add-item',
 			} );
-			await expect( sendExpressCheckoutRequest() ).rejects.toBe(
-				rejection
-			);
+			await expect(
+				sendExpressCheckoutRequest( '/wc/store/v1/checkout' )
+			).rejects.toBe( rejection );
 			expect( apiFetch ).toHaveBeenCalledTimes( 2 );
 
-			refresher.mockImplementation( async () =>
-				storeApi.rememberStoreApiNonces( {
-					wc_store_api_express_checkout: 'bundle_ece_nonce',
-				} )
+			refresher.mockImplementation(
+				setExpressCheckoutNonce( 'bundle_ece_nonce' )
 			);
-			await sendExpressCheckoutRequest();
+			await sendExpressCheckoutRequest( '/wc/store/v1/checkout' );
 
 			expect(
 				sentHeaders( 2 )[ 'X-WCSTRIPE-EXPRESS-CHECKOUT-NONCE' ]

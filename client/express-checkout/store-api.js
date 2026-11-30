@@ -1,4 +1,5 @@
 import apiFetch from '@wordpress/api-fetch';
+import { __ } from '@wordpress/i18n';
 import { getExpressCheckoutData } from 'wcstripe/express-checkout/utils';
 
 /**
@@ -12,17 +13,66 @@ const refreshedNonces = {};
 let refreshNonces = null;
 
 /**
- * The rejection that showed the printed nonces expired, kept for as long as
- * the express checkout nonce printed alongside them is the only one known.
- * Unlike the Store API nonce, which every response renews, that one can only
- * come from a fresh bundle.
+ * Whether the known express checkout nonce is likely stale. This flag is updated
+ * when the Store API nonce is renewed without the express checkout nonce.
+ */
+let expressCheckoutNonceStale = false;
+
+/**
+ * Bumped whenever a new express checkout nonce is stored, so a request can tell
+ * whether an update arrived while it was in flight.
+ */
+let expressCheckoutNonceVersion = 0;
+
+/**
+ * The invalid-nonce rejection for a stale nonce when that occurs.
  */
 let staleNonceRejection = null;
 
+let pendingRefresh = null;
+
 /**
- * Registers how to fetch a fresh nonce bundle after the Store API rejects a
- * nonce. The fetch needs the page's `WCStripeAPI`, which this module can't
- * reach on its own.
+ * Fetches a fresh nonce bundle. Always queues a new refresh, even
+ * if one is already in flight.
+ *
+ * Never rejects: callers check `expressCheckoutNonceStale` afterwards.
+ *
+ * @return {Promise<void>} Settles once the refresh finished or failed.
+ */
+const requestNonceRefresh = () => {
+	const refresh = ( pendingRefresh ?? Promise.resolve() )
+		.then( () => refreshNonces?.() )
+		.catch( () => {} );
+
+	pendingRefresh = refresh;
+	refresh.then( () => {
+		if ( pendingRefresh === refresh ) {
+			pendingRefresh = null;
+		}
+	} );
+
+	return refresh;
+};
+
+/**
+ * Waits for the refresh in flight, or starts one if there is none.
+ *
+ * @return {Promise<void>} Settles once the refresh finished or failed.
+ */
+const awaitNonceRefresh = () => pendingRefresh ?? requestNonceRefresh();
+
+const getNonceError = () =>
+	staleNonceRejection?.clone() ?? {
+		code: 'wc_stripe_express_checkout_stale_nonce',
+		message: __(
+			'Your session could not be verified. Please refresh the page and try again.',
+			'woocommerce-gateway-stripe'
+		),
+	};
+
+/**
+ * Registers how to fetch a fresh nonce bundle. The fetch needs the
+ * page's `WCStripeAPI`, which this module can't reach on its own.
  *
  * @param {Function} refresher Returns a promise that settles once the fresh
  *                             nonces went through `rememberStoreApiNonces`.
@@ -39,14 +89,28 @@ export const setStoreApiNonceRefresher = ( refresher ) => {
  */
 export const rememberStoreApiNonces = ( nonces ) => {
 	if ( nonces?.wc_store_api ) {
+		const knownStoreApiNonce =
+			refreshedNonces.wc_store_api ??
+			getExpressCheckoutData( 'nonce' )?.wc_store_api;
+
 		refreshedNonces.wc_store_api = nonces.wc_store_api;
 		// Always replaced together: a timestamp describes one specific nonce.
 		refreshedNonces.wc_store_api_timestamp = nonces.wc_store_api_timestamp;
+
+		if (
+			nonces.wc_store_api !== knownStoreApiNonce &&
+			! nonces.wc_store_api_express_checkout
+		) {
+			expressCheckoutNonceStale = true;
+			requestNonceRefresh();
+		}
 	}
 
 	if ( nonces?.wc_store_api_express_checkout ) {
 		refreshedNonces.wc_store_api_express_checkout =
 			nonces.wc_store_api_express_checkout;
+		expressCheckoutNonceVersion++;
+		expressCheckoutNonceStale = false;
 		staleNonceRejection = null;
 	}
 };
@@ -143,15 +207,17 @@ export const storeApiFetch = async (
 	options,
 	{ expressCheckoutContext = false } = {}
 ) => {
-	// An earlier refresh failed. The Store API nonce was renewed since, so the
-	// request would be accepted and nothing would prompt another refresh.
-	if ( expressCheckoutContext && staleNonceRejection ) {
-		await refreshNonces?.().catch( () => {} );
+	// When the express checkout nonce is stale, we need to wait for the refresh to complete,
+	// as we need the new express checkout nonce to send a valid request.
+	if ( expressCheckoutContext && expressCheckoutNonceStale ) {
+		await awaitNonceRefresh();
 
-		if ( staleNonceRejection ) {
-			throw staleNonceRejection.clone();
+		if ( expressCheckoutNonceStale ) {
+			throw getNonceError();
 		}
 	}
+
+	const sentExpressCheckoutNonceVersion = expressCheckoutNonceVersion;
 
 	try {
 		return await sendRequest( options, expressCheckoutContext );
@@ -161,15 +227,18 @@ export const storeApiFetch = async (
 		}
 
 		// The rejection only carried a fresh Store API nonce, so the express
-		// checkout one has to be fetched.
-		staleNonceRejection = error.clone();
-		await refreshNonces?.().catch( () => {} );
+		// checkout nonce has to be fetched, unless one arrived in the meantime.
+		if ( expressCheckoutNonceVersion === sentExpressCheckoutNonceVersion ) {
+			expressCheckoutNonceStale = true;
+			staleNonceRejection = error.clone();
+			await awaitNonceRefresh();
+		}
 
 		// Without a fresh express checkout nonce the retry would pass the Store
 		// API's own check and then be handled as a regular request, with no
 		// wallet address handling and no custom checkout field validation. A
 		// failed request is the safer outcome.
-		if ( expressCheckoutContext && staleNonceRejection ) {
+		if ( expressCheckoutContext && expressCheckoutNonceStale ) {
 			throw error;
 		}
 
