@@ -359,8 +359,9 @@ class WC_Stripe_Customer {
 
 			if ( 'user_meta' === $source && $user_or_customer instanceof WP_User ) {
 				$value = get_user_meta( $user_or_customer->ID, $field, true );
+				// User meta can be empty while the order already carries the address, e.g. during auto-account creation at checkout.
 				if ( empty( $value ) ) {
-					$value = '';
+					$value = $this->get_billing_data_field( $field, $order );
 				}
 			} elseif ( 'wc_customer' === $source && $user_or_customer instanceof WC_Customer && method_exists( $user_or_customer, 'get_' . $field ) ) {
 				$value = $user_or_customer->{ 'get_' . $field }();
