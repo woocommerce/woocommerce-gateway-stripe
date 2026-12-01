@@ -199,7 +199,8 @@ class WC_Stripe_Customer {
 		 * but 'wc_customer' can be used to get data from the WC_Customer object.
 		 * The 'wc_customer' option may be most useful for sites that create customers during checkout.
 		 *
-		 * @since 10.3.0
+		 * @since x.x.x
+		 *
 		 * @param string           $preferred_source The preferred source of customer data.
 		 * @param WP_User|false    $user             The user object or false.
 		 * @param WC_Customer|null $wc_customer      The WooCommerce customer object or null.
@@ -326,6 +327,8 @@ class WC_Stripe_Customer {
 
 	/**
 	 * Helper function to build the address fields for the customer request.
+	 *
+	 * @since x.x.x
 	 *
 	 * @param WP_User|WC_Customer|null $user_or_customer The user object, WC_Customer object, or null.
 	 * @param WC_Order|null            $order            The order object (optional). Billing details may be retrieved from the order.
