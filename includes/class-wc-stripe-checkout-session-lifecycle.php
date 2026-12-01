@@ -103,7 +103,7 @@ class WC_Stripe_Checkout_Session_Lifecycle {
 	 * @return array
 	 */
 	public function add_classic_fragment( array $fragments ): array {
-		if ( ! self::is_adaptive_pricing_enabled() ) {
+		if ( ! WC()->cart || WC()->cart->is_empty() || ! self::is_adaptive_pricing_enabled() ) {
 			return $fragments;
 		}
 
@@ -172,6 +172,10 @@ class WC_Stripe_Checkout_Session_Lifecycle {
 	public static function get_store_api_data(): array {
 		$manager = WC_Stripe_Checkout_Session_Manager::get_instance();
 		$current = $manager->get_current_data();
+
+		if ( ! WC()->cart || WC()->cart->is_empty() ) {
+			return $current;
+		}
 
 		if ( ! self::$store_api_sync_requested && empty( $current['session_id'] ) ) {
 			return $current;
