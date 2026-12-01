@@ -51,6 +51,11 @@ test.describe( 'Optimized Checkout payment tests @shortcode', () => {
 				email: `stripe-e2e-${ randomUUID() }@example.com`,
 			},
 		} );
+		const paymentFrame = await selectOCCardMethod( page, 'shortcode' );
+		// The redirect check below proves nothing unless Stripe offers a wallet for this cart.
+		await expect(
+			paymentFrame.getByRole( 'button', { name: 'Cash App Pay' } )
+		).toBeVisible();
 		await fillOCDetails( page, config.get( 'cards.3ds' ), 'shortcode' );
 
 		const expectedTotal = await getCartTotal( page );
