@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import InlineNotice from '../../components/inline-notice';
+import ConfirmationModal from '../../components/confirmation-modal';
 import MethodLabel from './method-label';
+import ManualCaptureHint from './manual-capture-hint';
 import { getModeLabel, ReasonBadge, StatusBadge } from './badges';
 import {
 	Button,
@@ -41,6 +43,25 @@ const OtherModeStatus = ( { value } ) =>
 		<StatusBadge isOn={ value } />
 	);
 
+// Stripe App connections can read the configuration but not write it.
+const isReadOnly = ( review ) => review.can_write_stripe === false;
+
+const getLockedHelp = ( review, row ) => {
+	if ( ! row.overridable ) {
+		return __(
+			'Stripe doesn’t allow changing this from your store.',
+			'woocommerce-gateway-stripe'
+		);
+	}
+	if ( isReadOnly( review ) ) {
+		return __(
+			'This connection can’t change Stripe’s settings.',
+			'woocommerce-gateway-stripe'
+		);
+	}
+	return undefined;
+};
+
 const Intro = ( { review } ) => (
 	<div className="wc-stripe-pmc-review__intro">
 		<h2>
@@ -67,6 +88,14 @@ const Intro = ( { review } ) => (
 				'woocommerce-gateway-stripe'
 			) }
 		</p>
+		{ isReadOnly( review ) && (
+			<p>
+				{ __(
+					'This connection can only read your Stripe settings, not change them. You can use Stripe’s values in WooCommerce, or keep WooCommerce in charge of its own list.',
+					'woocommerce-gateway-stripe'
+				) }
+			</p>
+		) }
 		{ review.mode_switched_from && (
 			<InlineNotice status="info" isDismissible={ false }>
 				{ sprintf(
@@ -83,8 +112,20 @@ const Intro = ( { review } ) => (
 	</div>
 );
 
-const StepReview = ( { review, rows, isOn, onToggle, onContinue } ) => {
+const StepReview = ( {
+	review,
+	rows,
+	isOn,
+	onToggle,
+	onContinue,
+	onKeepLocal,
+	error,
+	isBusy,
+	hasUnsavedChanges,
+} ) => {
 	const [ showAll, setShowAll ] = useState( false );
+	const [ isConfirmingKeepLocal, setIsConfirmingKeepLocal ] =
+		useState( false );
 	const otherMode = review.mode_switched_from;
 
 	const isHideable = ( row ) => row.reason === 'match' && ! row.differs;
@@ -147,6 +188,9 @@ const StepReview = ( { review, rows, isOn, onToggle, onContinue } ) => {
 											reason={ row.reason }
 											mode={ review.mode }
 										/>
+										{ isOn( row ) && (
+											<ManualCaptureHint id={ row.id } />
+										) }
 									</MethodLabel>
 								</td>
 								<td>
@@ -177,15 +221,10 @@ const StepReview = ( { review, rows, isOn, onToggle, onContinue } ) => {
 												  )
 										}
 										checked={ isOn( row ) }
-										disabled={ ! row.overridable }
-										help={
-											row.overridable
-												? undefined
-												: __(
-														'This payment method can’t be changed here.',
-														'woocommerce-gateway-stripe'
-												  )
-										}
+										disabled={ Boolean(
+											getLockedHelp( review, row )
+										) }
+										help={ getLockedHelp( review, row ) }
 										onChange={ ( checked ) =>
 											onToggle( row.id, checked )
 										}
@@ -215,12 +254,84 @@ const StepReview = ( { review, rows, isOn, onToggle, onContinue } ) => {
 							  ) }
 					</Button>
 				) }
+				{ error && (
+					<InlineNotice status="error" isDismissible={ false }>
+						{ error }
+					</InlineNotice>
+				) }
 			</CardBody>
 			<CardFooter className="wc-stripe-pmc-review__footer">
-				<Button variant="primary" onClick={ onContinue }>
+				<p className="wc-stripe-pmc-review__footer-note">
+					{ __(
+						'Keeping WooCommerce in charge leaves its own list as it is and changes nothing in Stripe. From then on, the two stop sharing payment method settings.',
+						'woocommerce-gateway-stripe'
+					) }
+				</p>
+				<Button
+					variant="secondary"
+					isBusy={ isBusy }
+					disabled={ isBusy || hasUnsavedChanges }
+					onClick={ () => setIsConfirmingKeepLocal( true ) }
+				>
+					{ __(
+						'Keep WooCommerce in charge',
+						'woocommerce-gateway-stripe'
+					) }
+				</Button>
+				<Button
+					variant="primary"
+					disabled={ isBusy }
+					onClick={ onContinue }
+				>
 					{ __( 'Continue', 'woocommerce-gateway-stripe' ) }
 				</Button>
 			</CardFooter>
+			{ isConfirmingKeepLocal && (
+				<ConfirmationModal
+					title={ __(
+						'Keep WooCommerce in charge?',
+						'woocommerce-gateway-stripe'
+					) }
+					onRequestClose={ () => setIsConfirmingKeepLocal( false ) }
+					actions={
+						<>
+							<Button
+								variant="secondary"
+								onClick={ () =>
+									setIsConfirmingKeepLocal( false )
+								}
+							>
+								{ __( 'Cancel', 'woocommerce-gateway-stripe' ) }
+							</Button>
+							<Button
+								variant="primary"
+								onClick={ () => {
+									setIsConfirmingKeepLocal( false );
+									onKeepLocal();
+								} }
+							>
+								{ __(
+									'Keep WooCommerce in charge',
+									'woocommerce-gateway-stripe'
+								) }
+							</Button>
+						</>
+					}
+				>
+					<p>
+						{ __(
+							'Checkout keeps using the payment methods saved in WooCommerce, and nothing changes in Stripe. From now on, changes made on either side stay on that side.',
+							'woocommerce-gateway-stripe'
+						) }
+					</p>
+					<p>
+						{ __(
+							'You can come back to this review at any time from the notice above the payment methods list.',
+							'woocommerce-gateway-stripe'
+						) }
+					</p>
+				</ConfirmationModal>
+			) }
 		</Card>
 	);
 };

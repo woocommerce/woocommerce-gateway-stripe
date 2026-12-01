@@ -327,13 +327,22 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 			$settings['test_connection_type'] = '';
 			$settings['refresh_token']        = '';
 			$settings['test_refresh_token']   = '';
+
+			// A review left from the old account would greet whichever account connects next.
+			WC_Stripe_Payment_Method_Configurations::clear_sync_review_state();
 		}
 
 		$keys_changed = $current_account_keys['publishable_key'] !== $settings['publishable_key']
 			|| $current_account_keys['secret_key'] !== $settings['secret_key']
 			|| $current_account_keys['test_publishable_key'] !== $settings['test_publishable_key']
 			|| $current_account_keys['test_secret_key'] !== $settings['test_secret_key'];
-		if ( $keys_changed && ( WC_Stripe_Helper::is_connected( 'live' ) || WC_Stripe_Helper::is_connected( 'test' ) ) ) {
+
+		// Sync only mirrors the active mode's PMC, so new keys for the other mode don't need a review.
+		// Their cached PMC is cleared below, and a later mode switch fetches it with the new keys.
+		$active_prefix      = WC_Stripe_Mode::is_test() ? 'test_' : '';
+		$active_keys_change = $current_account_keys[ $active_prefix . 'publishable_key' ] !== $settings[ $active_prefix . 'publishable_key' ]
+			|| $current_account_keys[ $active_prefix . 'secret_key' ] !== $settings[ $active_prefix . 'secret_key' ];
+		if ( $active_keys_change && ( WC_Stripe_Helper::is_connected( 'live' ) || WC_Stripe_Helper::is_connected( 'test' ) ) ) {
 			// Option-update hooks can read the PMC immediately, so disable sync before replacing credentials.
 			$settings['pmc_enabled'] = 'no';
 		}

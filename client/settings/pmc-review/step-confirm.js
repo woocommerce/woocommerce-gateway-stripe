@@ -51,8 +51,20 @@ const ChangesSection = ( { title, changes, emptyText } ) => (
 	</section>
 );
 
+const getStripeWarning = ( configurationKind ) =>
+	configurationKind === 'fallback'
+		? __(
+				'These changes apply to your Stripe account’s default payment method configuration. Other stores and other Stripe integrations on this account, for example Payment Links or Stripe Checkout, use it too.',
+				'woocommerce-gateway-stripe'
+		  )
+		: __(
+				'These changes apply to your Stripe account’s payment method configuration. Every other store connected to this Stripe account will get them too.',
+				'woocommerce-gateway-stripe'
+		  );
+
 const StepConfirm = ( {
 	stripeChanges,
+	configurationKind,
 	wooChanges,
 	error,
 	isBusy,
@@ -76,10 +88,7 @@ const StepConfirm = ( {
 			</div>
 			{ hasChanges( stripeChanges ) && (
 				<InlineNotice status="warning" isDismissible={ false }>
-					{ __(
-						'These changes apply to your Stripe account’s payment method configuration. Every other store connected to this Stripe account will get them too.',
-						'woocommerce-gateway-stripe'
-					) }
+					{ getStripeWarning( configurationKind ) }
 				</InlineNotice>
 			) }
 			<div className="wc-stripe-pmc-review__columns">

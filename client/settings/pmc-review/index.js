@@ -5,6 +5,7 @@ import StepConfirm from './step-confirm';
 import './style.scss';
 
 export { default as usePmcReview } from './use-pmc-review';
+export { default as KeptLocalNotice } from './kept-local-notice';
 
 const PmcReviewTable = ( {
 	review,
@@ -12,6 +13,7 @@ const PmcReviewTable = ( {
 	isBusy,
 	refresh,
 	save,
+	keepLocal,
 	hasUnsavedChanges = false,
 } ) => {
 	const [ selection, setSelection ] = useState( {} );
@@ -63,6 +65,10 @@ const PmcReviewTable = ( {
 				isOn={ isOn }
 				onToggle={ onToggle }
 				onContinue={ () => setStep( 'confirm' ) }
+				onKeepLocal={ keepLocal }
+				error={ error }
+				isBusy={ isBusy }
+				hasUnsavedChanges={ hasUnsavedChanges }
 			/>
 		);
 	}
@@ -77,6 +83,7 @@ const PmcReviewTable = ( {
 				enabled: idsWhere( ( row ) => isOn( row ) && ! row.local ),
 				disabled: idsWhere( ( row ) => ! isOn( row ) && row.local ),
 			} }
+			configurationKind={ review?.configuration_kind }
 			error={ error }
 			isBusy={ isBusy }
 			hasUnsavedChanges={ hasUnsavedChanges }

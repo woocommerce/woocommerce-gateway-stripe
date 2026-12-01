@@ -37,6 +37,16 @@ const getReason = ( reason, mode ) => {
 					'woocommerce-gateway-stripe'
 				),
 			};
+		case 'locked_in_stripe':
+			return {
+				tone: 'stripe',
+				text: __( 'Locked in Stripe', 'woocommerce-gateway-stripe' ),
+			};
+		case 'stripe_read_only':
+			return {
+				tone: 'stripe',
+				text: __( 'Kept from Stripe', 'woocommerce-gateway-stripe' ),
+			};
 		case 'mode_switched':
 			return {
 				tone: 'warning',

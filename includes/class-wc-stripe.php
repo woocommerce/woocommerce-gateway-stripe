@@ -399,6 +399,8 @@ class WC_Stripe {
 			add_action( 'action_scheduler_ensure_recurring_actions', [ WC_Stripe_Database_Cache::class, 'maybe_schedule_daily_async_cleanup' ], 10, 0 );
 			add_action( WC_Stripe_Option_Lock::CLEANUP_ACTION, [ WC_Stripe_Option_Lock::class, 'cleanup_stale_locks' ], 10, 0 );
 			add_action( 'action_scheduler_ensure_recurring_actions', [ WC_Stripe_Option_Lock::class, 'maybe_schedule_daily_cleanup' ], 10, 0 );
+			add_action( WC_Stripe_Payment_Method_Configurations::SYNC_CHECK_ACTION, [ WC_Stripe_Payment_Method_Configurations::class, 'run_scheduled_sync_check' ], 10, 0 );
+			add_action( 'action_scheduler_ensure_recurring_actions', [ WC_Stripe_Payment_Method_Configurations::class, 'maybe_schedule_sync_check' ], 10, 0 );
 
 			// Handle the async cache prefetch action.
 			add_action( WC_Stripe_Database_Cache_Prefetch::ASYNC_PREFETCH_ACTION, [ WC_Stripe_Database_Cache_Prefetch::get_instance(), 'handle_prefetch_action' ], 10, 1 );

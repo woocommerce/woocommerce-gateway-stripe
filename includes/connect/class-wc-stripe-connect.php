@@ -244,8 +244,35 @@ if ( ! class_exists( 'WC_Stripe_Connect' ) ) {
 			// Clear PMC cache after key updates.
 			WC_Stripe_Payment_Method_Configurations::clear_payment_method_configuration_cache();
 
+			// The PMC cache is kept per mode and the call above only clears the active one. Sync can stay
+			// on when only the other mode's keys change, so a later mode switch must not mirror a cached
+			// configuration that belongs to the account those keys replaced.
+			$inactive_mode = WC_Stripe_Mode::is_test() ? 'live' : 'test';
+			WC_Stripe_Database_Cache::delete_with_mode( WC_Stripe_Payment_Method_Configurations::CONFIGURATION_CACHE_KEY, $inactive_mode );
+
 			// Clear the account cache; the new keys may belong to a different account.
 			WC_Stripe::get_instance()->account->clear_cache();
+		}
+
+		/**
+		 * Whether new OAuth keys belong to the account and mode the store already uses.
+		 *
+		 * @param array  $current_options Settings before the new keys are saved.
+		 * @param string $new_testmode    The 'testmode' value the new keys are saved with.
+		 * @param string $prefix          The settings key prefix for the mode ('' or 'test_').
+		 * @param mixed  $publishable_key The publishable key from the OAuth response.
+		 * @return bool
+		 */
+		private function is_same_account_and_mode( array $current_options, string $new_testmode, string $prefix, $publishable_key ): bool {
+			if ( ( $current_options['testmode'] ?? 'no' ) !== $new_testmode ) {
+				return false;
+			}
+
+			// The OAuth response carries no account ID. The publishable key is tied to one account
+			// and mode, and unlike the secret key it does not rotate when an app token is refreshed.
+			$current_publishable_key = $current_options[ $prefix . 'publishable_key' ] ?? '';
+
+			return is_string( $publishable_key ) && '' !== $publishable_key && $current_publishable_key === $publishable_key;
 		}
 
 		/**
@@ -295,10 +322,8 @@ if ( ! class_exists( 'WC_Stripe_Connect' ) ) {
 			$options[ $prefix . 'publishable_key' ]     = $publishable_key;
 			$options[ $prefix . 'secret_key' ]          = $secret_key;
 			$options[ $prefix . 'connection_type' ]     = $type;
-			$options['pmc_enabled']                     = $is_first_connection || ( 'connect' === $type
-				&& ( $current_options['testmode'] ?? 'no' ) === $options['testmode']
-				&& ( $current_options[ $prefix . 'publishable_key' ] ?? '' ) === $publishable_key )
-				? ( $current_options['pmc_enabled'] ?? 'no' ) : 'no';
+			$keeps_pmc_sync_state                       = $is_first_connection || $this->is_same_account_and_mode( $current_options, $options['testmode'], $prefix, $publishable_key );
+			$options['pmc_enabled']                     = $keeps_pmc_sync_state ? ( $current_options['pmc_enabled'] ?? 'no' ) : 'no';
 			$should_default_optimized_checkout_on       = $is_first_connection && get_option( 'wc_stripe_optimized_checkout_default_on' );
 			// Clean up the option.
 			delete_option( 'wc_stripe_optimized_checkout_default_on' );

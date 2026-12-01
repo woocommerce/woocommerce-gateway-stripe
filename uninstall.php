@@ -14,6 +14,11 @@ defined( 'WP_UNINSTALL_PLUGIN' ) || exit;
 // Remove OAuth access_token refresh scheduled job.
 wp_clear_scheduled_hook( 'wc_stripe_refresh_connection' );
 
+// Remove the daily payment method comparison. Action Scheduler comes with WooCommerce, which may be inactive.
+if ( function_exists( 'as_unschedule_all_actions' ) ) {
+	as_unschedule_all_actions( 'wc_stripe_pmc_sync_check', [], 'woocommerce-gateway-stripe' );
+}
+
 /*
  * ONLY remove the Stripe keys and keep the other configuration.
  * This is to prevent data loss when deleting the plugin from the backend
@@ -100,6 +105,9 @@ if ( ! defined( 'WC_REMOVE_ALL_DATA' ) || true !== WC_REMOVE_ALL_DATA ) {
 	delete_option( 'wc_stripe_show_sepa_notice' );
 	delete_option( 'wc_stripe_show_sofort_notice' );
 	delete_option( 'wc_stripe_oauth_deauthorization_failed_modes' );
+	delete_option( 'wc_stripe_pmc_sync_baseline' );
+	delete_option( 'wc_stripe_pmc_sync_review_pending' );
+	delete_option( 'wc_stripe_pmc_sync_kept_local' );
 
 	// BNPL promotional banner
 	delete_option( 'wc_stripe_show_bnpl_promotion_banner' );

@@ -115,6 +115,39 @@ class WC_REST_Stripe_Account_Controller extends WC_Stripe_REST_Base_Controller {
 
 		register_rest_route(
 			$this->namespace,
+			'/' . $this->rest_base . '/pmc-review/keep-local',
+			[
+				[
+					'methods'             => WP_REST_Server::CREATABLE,
+					'callback'            => function ( WP_REST_Request $request ) {
+						$result = WC_Stripe_Payment_Method_Configurations::keep_sync_review_local( $request['revision'] );
+						if ( is_wp_error( $result ) ) {
+							return $result;
+						}
+						$this->gateway->init_settings();
+						return ( new WC_REST_Stripe_Settings_Controller( $this->gateway ) )->get_settings();
+					},
+					'permission_callback' => [ $this, 'check_permission' ],
+					'args'                => [
+						'revision' => [
+							'type'     => 'string',
+							'required' => true,
+						],
+					],
+				],
+				[
+					'methods'             => WP_REST_Server::DELETABLE,
+					'callback'            => function () {
+						WC_Stripe_Payment_Method_Configurations::reset_sync_review_kept_local();
+						return new WP_REST_Response( [ 'kept_local' => false ] );
+					},
+					'permission_callback' => [ $this, 'check_permission' ],
+				],
+			]
+		);
+
+		register_rest_route(
+			$this->namespace,
 			'/' . $this->rest_base,
 			[
 				'methods'             => WP_REST_Server::READABLE,

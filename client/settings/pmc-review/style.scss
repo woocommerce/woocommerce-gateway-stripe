@@ -105,6 +105,16 @@
 		font-weight: 600;
 	}
 
+	&__capture-hint {
+		display: inline-flex;
+		margin-left: styles.$grid-unit-05;
+		vertical-align: middle;
+
+		svg {
+			fill: styles.$wp-yellow-30;
+		}
+	}
+
 	&__status--on {
 		background: styles.$wp-green-0;
 		color: styles.$wp-green-70;
@@ -118,6 +128,17 @@
 	&__footer {
 		gap: styles.$grid-unit-10;
 		justify-content: flex-end;
+	}
+
+	// Pushes the buttons to the right while the explanation takes the remaining width.
+	&__footer-note {
+		color: styles.$gray-700;
+		flex: 1;
+		margin: 0;
+	}
+
+	&__kept-local {
+		margin-bottom: styles.$grid-unit-30;
 	}
 
 	&__columns {

@@ -124,6 +124,23 @@ const SyncSection = () => {
 				{ isPMCEnabled
 					? __( 'Enabled', 'woocommerce-gateway-stripe' )
 					: __( 'Disabled', 'woocommerce-gateway-stripe' ) }
+				<Tooltip
+					content={
+						isPMCEnabled
+							? __(
+									'WooCommerce and Stripe share the same payment method settings.',
+									'woocommerce-gateway-stripe'
+							  )
+							: __(
+									'WooCommerce uses its own list of payment methods, separately from Stripe.',
+									'woocommerce-gateway-stripe'
+							  )
+					}
+				>
+					<span data-testid="sync-help">
+						<Icon icon={ help } size="18" />
+					</span>
+				</Tooltip>
 			</SectionStatus>
 		</AccountSection>
 	);

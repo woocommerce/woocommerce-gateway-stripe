@@ -4,7 +4,7 @@ import { getQuery, updateQueryString } from '@woocommerce/navigation';
 import styled from '@emotion/styled';
 import { isEmpty, isEqual } from 'lodash';
 import SettingsLayout from '../settings-layout';
-import PmcReviewTable, { usePmcReview } from '../pmc-review';
+import PmcReviewTable, { KeptLocalNotice, usePmcReview } from '../pmc-review';
 import PaymentSettingsPanel from '../payment-settings';
 import PaymentMethodsPanel from '../payment-methods';
 import AgenticCommerceSection from '../agentic-commerce';
@@ -83,7 +83,10 @@ const SettingsManager = () => {
 		onResolved: setInitialSettings,
 		hasUnsavedChanges,
 	} );
-	const isPmcReviewPending = Boolean( pmcReview.review?.differs );
+	// A merchant who chose to keep WooCommerce in charge gets the regular list, not the review.
+	const isPmcKeptLocal = Boolean( pmcReview.review?.kept_local );
+	const isPmcReviewPending =
+		Boolean( pmcReview.review?.differs ) && ! isPmcKeptLocal;
 	// The review table shows its own errors; without it, the error would otherwise go unseen.
 	const showPmcError = Boolean( pmcReview.error ) && ! isPmcReviewPending;
 
@@ -177,6 +180,12 @@ const SettingsManager = () => {
 							<PmcReviewTable
 								{ ...pmcReview }
 								hasUnsavedChanges={ hasUnsavedChanges }
+							/>
+						) }
+						{ tab.name === 'methods' && isPmcKeptLocal && (
+							<KeptLocalNotice
+								isBusy={ pmcReview.isBusy }
+								onReviewAgain={ pmcReview.reviewAgain }
 							/>
 						) }
 						{ tab.name === 'methods' && ! isPmcReviewPending && (

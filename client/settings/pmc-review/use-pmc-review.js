@@ -6,6 +6,7 @@ import { useDispatch } from '@wordpress/data';
 import apiFetch from '@wordpress/api-fetch';
 
 const endpoint = `${ NAMESPACE }/account/pmc-review/methods`;
+const keepLocalEndpoint = `${ NAMESPACE }/account/pmc-review/keep-local`;
 
 // The server includes the review in the page data while sync is off, so the table can
 // replace the regular list on the first render instead of after a round of requests.
@@ -15,8 +16,10 @@ const getPreloadedReview = () => {
 };
 
 // Sync is off but both lists already match, so there is nothing to review and sync can resume.
+// A merchant who chose to keep WooCommerce in charge never gets sync turned back on silently.
 const canAutoResume = ( review ) =>
 	review?.differs === false &&
+	! review.kept_local &&
 	Boolean( review.revision ) &&
 	Array.isArray( review.methods );
 
@@ -62,6 +65,39 @@ const usePmcReview = ( { onResolved, hasUnsavedChanges = false } = {} ) => {
 		},
 		[ review, updateSettings, onResolved ]
 	);
+
+	const keepLocal = useCallback( async () => {
+		setIsBusy( true );
+		try {
+			const saved = await apiFetch( {
+				path: keepLocalEndpoint,
+				method: 'POST',
+				data: { revision: review?.revision },
+			} );
+			updateSettings( saved );
+			onResolved?.( saved );
+			// Nothing else changes in the review, so mark it locally instead of waiting for a refetch.
+			setReview( { ...review, kept_local: true } );
+			setError( '' );
+		} catch ( e ) {
+			setError( e.message );
+		} finally {
+			setIsBusy( false );
+		}
+	}, [ review, updateSettings, onResolved ] );
+
+	const reviewAgain = useCallback( async () => {
+		setIsBusy( true );
+		try {
+			await apiFetch( { path: keepLocalEndpoint, method: 'DELETE' } );
+			setError( '' );
+			refresh();
+		} catch ( e ) {
+			setError( e.message );
+		} finally {
+			setIsBusy( false );
+		}
+	}, [ refresh ] );
 
 	useEffect( () => {
 		if ( isLoading || isSaving || ! canAutoResume( review ) ) {
@@ -129,7 +165,7 @@ const usePmcReview = ( { onResolved, hasUnsavedChanges = false } = {} ) => {
 		retry,
 	] );
 
-	return { review, error, isBusy, refresh, save };
+	return { review, error, isBusy, refresh, save, keepLocal, reviewAgain };
 };
 
 export default usePmcReview;
