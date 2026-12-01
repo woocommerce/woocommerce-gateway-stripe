@@ -149,18 +149,27 @@ class WC_Stripe_Customer {
 	}
 
 	/**
-	 * Get the current WooCommerce customer object.
+	 * Get the WooCommerce customer object for the current user.
+	 *
+	 * Ensures that the customer object is for the current user to ensure
+	 * we're using the current user's data.
+	 *
+	 * @since x.x.x
 	 *
 	 * @return WC_Customer|null
 	 */
 	protected function get_wc_customer(): ?WC_Customer {
-		$wc_customer = WC()->customer;
+		$wc_customer = function_exists( 'WC' ) ? WC()->customer : null;
 
-		if ( $wc_customer instanceof WC_Customer ) {
-			return $wc_customer;
+		if ( ! $wc_customer instanceof WC_Customer ) {
+			return null;
 		}
 
-		return null;
+		if ( absint( $wc_customer->get_id() ) !== $this->get_user_id() ) {
+			return null;
+		}
+
+		return $wc_customer;
 	}
 
 	/**

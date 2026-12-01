@@ -948,6 +948,75 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 	}
 
 	/**
+	 * Ensure that get_wc_customer() returns the WooCommerce customer object for the current user.
+	 *
+	 * @param int  $stripe_customer_user_id The user ID of the Stripe customer.
+	 * @param int  $wc_customer_user_id     The user ID of the session WC_Customer.
+	 * @param bool $expect_wc_customer      Whether the session WC_Customer is expected to be returned.
+	 *
+	 * @dataProvider provide_get_wc_customer_cases
+	 */
+	public function test_get_wc_customer( int $stripe_customer_user_id, int $wc_customer_user_id, bool $expect_wc_customer ) {
+		$original_wc_customer = \WC()->customer;
+
+		$wc_customer = $this->getMockBuilder( \WC_Customer::class )
+			->disableOriginalConstructor()
+			->onlyMethods( [ 'get_id' ] )
+			->getMock();
+		$wc_customer->method( 'get_id' )
+			->willReturn( $wc_customer_user_id );
+
+		\WC()->customer = $wc_customer;
+
+		try {
+			$customer = new \WC_Stripe_Customer();
+			$customer->set_user_id( $stripe_customer_user_id );
+
+			$method = new \ReflectionMethod( \WC_Stripe_Customer::class, 'get_wc_customer' );
+			$method->setAccessible( true );
+
+			$wc_customer_result = $method->invoke( $customer );
+
+			if ( $expect_wc_customer ) {
+				$this->assertSame( $wc_customer, $wc_customer_result );
+			} else {
+				$this->assertNull( $wc_customer_result );
+			}
+		} finally {
+			\WC()->customer = $original_wc_customer;
+		}
+	}
+
+	/**
+	 * Cases for test_get_wc_customer.
+	 *
+	 * @return array[]
+	 */
+	public function provide_get_wc_customer_cases(): array {
+		return [
+			'same user'                            => [ 123, 123, true ],
+			'guest session for guest customer'     => [ 0, 0, true ],
+			'different user'                       => [ 123, 456, false ],
+			'guest session for registered user'    => [ 123, 0, false ],
+			'logged-in session for guest customer' => [ 0, 456, false ],
+		];
+	}
+
+	public function test_get_wc_customer_returns_null_without_session_customer() {
+		$original_wc_customer = \WC()->customer;
+		\WC()->customer       = null;
+
+		try {
+			$method = new \ReflectionMethod( \WC_Stripe_Customer::class, 'get_wc_customer' );
+			$method->setAccessible( true );
+
+			$this->assertNull( $method->invoke( new \WC_Stripe_Customer() ) );
+		} finally {
+			\WC()->customer = $original_wc_customer;
+		}
+	}
+
+	/**
 	 * Data provider for {@see test_generate_customer_request_via_create_customer()}.
 	 */
 	public function provide_test_generate_customer_request_via_create_customer_cases(): array {
