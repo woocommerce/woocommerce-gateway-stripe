@@ -10,6 +10,11 @@ if ( ! defined( 'ABSPATH' ) ) {
  * @since 4.0.0
  */
 class WC_Stripe_Payment_Tokens {
+	/**
+	 * Instance of this class.
+	 *
+	 * @var WC_Stripe_Payment_Tokens|null
+	 */
 	private static $_this;
 
 	/**
@@ -19,21 +24,23 @@ class WC_Stripe_Payment_Tokens {
 	 * https://docs.stripe.com/api/payment_methods/object#payment_method_object-type
 	 *
 	 * The values are the related gateway ID we use for them in the extension.
+	 *
+	 * @var array
 	 */
-	const UPE_REUSABLE_GATEWAYS_BY_PAYMENT_METHOD = [
-		WC_Stripe_UPE_Payment_Method_CC::STRIPE_ID         => WC_Stripe_UPE_Payment_Gateway::ID,
-		WC_Stripe_UPE_Payment_Method_Link::STRIPE_ID       => WC_Stripe_UPE_Payment_Gateway::ID,
-		WC_Stripe_UPE_Payment_Method_Amazon_Pay::STRIPE_ID => WC_Stripe_UPE_Payment_Gateway::ID,
-		WC_Stripe_UPE_Payment_Method_ACH::STRIPE_ID        => WC_Stripe_UPE_Payment_Gateway::ID . '_' . WC_Stripe_UPE_Payment_Method_ACH::STRIPE_ID,
-		WC_Stripe_UPE_Payment_Method_Bancontact::STRIPE_ID => WC_Stripe_UPE_Payment_Gateway::ID . '_' . WC_Stripe_UPE_Payment_Method_Bancontact::STRIPE_ID,
-		WC_Stripe_UPE_Payment_Method_Ideal::STRIPE_ID      => WC_Stripe_UPE_Payment_Gateway::ID . '_' . WC_Stripe_UPE_Payment_Method_Ideal::STRIPE_ID,
-		WC_Stripe_UPE_Payment_Method_Sepa::STRIPE_ID       => WC_Stripe_UPE_Payment_Gateway::ID . '_' . WC_Stripe_UPE_Payment_Method_Sepa::STRIPE_ID,
-		WC_Stripe_UPE_Payment_Method_Sofort::STRIPE_ID     => WC_Stripe_UPE_Payment_Gateway::ID . '_' . WC_Stripe_UPE_Payment_Method_Sofort::STRIPE_ID,
+	public const UPE_REUSABLE_GATEWAYS_BY_PAYMENT_METHOD = [
+		WC_Stripe_UPE_Payment_Method_CC::STRIPE_ID           => WC_Stripe_UPE_Payment_Gateway::ID,
+		WC_Stripe_UPE_Payment_Method_Link::STRIPE_ID         => WC_Stripe_UPE_Payment_Gateway::ID,
+		WC_Stripe_UPE_Payment_Method_Amazon_Pay::STRIPE_ID   => WC_Stripe_UPE_Payment_Gateway::ID,
+		WC_Stripe_UPE_Payment_Method_ACH::STRIPE_ID          => WC_Stripe_UPE_Payment_Gateway::ID . '_' . WC_Stripe_UPE_Payment_Method_ACH::STRIPE_ID,
+		WC_Stripe_UPE_Payment_Method_Bancontact::STRIPE_ID   => WC_Stripe_UPE_Payment_Gateway::ID . '_' . WC_Stripe_UPE_Payment_Method_Bancontact::STRIPE_ID,
+		WC_Stripe_UPE_Payment_Method_Ideal::STRIPE_ID        => WC_Stripe_UPE_Payment_Gateway::ID . '_' . WC_Stripe_UPE_Payment_Method_Ideal::STRIPE_ID,
+		WC_Stripe_UPE_Payment_Method_Sepa::STRIPE_ID         => WC_Stripe_UPE_Payment_Gateway::ID . '_' . WC_Stripe_UPE_Payment_Method_Sepa::STRIPE_ID,
+		WC_Stripe_UPE_Payment_Method_Sofort::STRIPE_ID       => WC_Stripe_UPE_Payment_Gateway::ID . '_' . WC_Stripe_UPE_Payment_Method_Sofort::STRIPE_ID,
 		WC_Stripe_UPE_Payment_Method_Cash_App_Pay::STRIPE_ID => WC_Stripe_UPE_Payment_Gateway::ID . '_' . WC_Stripe_UPE_Payment_Method_Cash_App_Pay::STRIPE_ID,
-		WC_Stripe_UPE_Payment_Method_Bacs_Debit::STRIPE_ID => WC_Stripe_UPE_Payment_Gateway::ID . '_' . WC_Stripe_UPE_Payment_Method_Bacs_Debit::STRIPE_ID,
-		WC_Stripe_UPE_Payment_Method_ACSS::STRIPE_ID       => WC_Stripe_UPE_Payment_Gateway::ID . '_' . WC_Stripe_UPE_Payment_Method_ACSS::STRIPE_ID,
-		WC_Stripe_UPE_Payment_Method_Becs_Debit::STRIPE_ID => WC_Stripe_UPE_Payment_Gateway::ID . '_' . WC_Stripe_UPE_Payment_Method_Becs_Debit::STRIPE_ID,
-		WC_Stripe_UPE_Payment_Method_Klarna::STRIPE_ID     => WC_Stripe_UPE_Payment_Gateway::ID . '_' . WC_Stripe_UPE_Payment_Method_Klarna::STRIPE_ID,
+		WC_Stripe_UPE_Payment_Method_Bacs_Debit::STRIPE_ID   => WC_Stripe_UPE_Payment_Gateway::ID . '_' . WC_Stripe_UPE_Payment_Method_Bacs_Debit::STRIPE_ID,
+		WC_Stripe_UPE_Payment_Method_ACSS::STRIPE_ID         => WC_Stripe_UPE_Payment_Gateway::ID . '_' . WC_Stripe_UPE_Payment_Method_ACSS::STRIPE_ID,
+		WC_Stripe_UPE_Payment_Method_Becs_Debit::STRIPE_ID   => WC_Stripe_UPE_Payment_Gateway::ID . '_' . WC_Stripe_UPE_Payment_Method_Becs_Debit::STRIPE_ID,
+		WC_Stripe_UPE_Payment_Method_Klarna::STRIPE_ID       => WC_Stripe_UPE_Payment_Gateway::ID . '_' . WC_Stripe_UPE_Payment_Method_Klarna::STRIPE_ID,
 	];
 
 	/**
@@ -44,7 +51,17 @@ class WC_Stripe_Payment_Tokens {
 	 */
 	public function __construct() {
 		self::$_this = $this;
+	}
 
+	/**
+	 * Registers the token hooks. Kept out of the constructor so instantiating
+	 * the class never stacks duplicate callbacks; the bootstrap calls this
+	 * exactly once.
+	 *
+	 * @since 11.0.0
+	 * @return void
+	 */
+	public function register_hooks(): void {
 		add_filter( 'woocommerce_get_customer_payment_tokens', [ $this, 'woocommerce_get_customer_payment_tokens' ], 10, 3 );
 		add_filter( 'woocommerce_payment_methods_list_item', [ $this, 'get_account_saved_payment_methods_list_item' ], 10, 2 );
 		add_filter( 'woocommerce_get_credit_card_type_label', [ $this, 'normalize_payment_method_label' ] );
@@ -58,6 +75,7 @@ class WC_Stripe_Payment_Tokens {
 	 *
 	 * @since 4.0.0
 	 * @version 4.0.0
+	 * @return WC_Stripe_Payment_Tokens|null
 	 */
 	public static function get_instance() {
 		return self::$_this;
@@ -77,9 +95,16 @@ class WC_Stripe_Payment_Tokens {
 				return 'BECS Direct Debit';
 			case 'sepa iban':
 				return 'SEPA IBAN';
-			default:
-				return $label;
 		}
+
+		// WC's `ucwords` pass on our wrapped brand mangles the inner card name
+		// (the first letter after `(` stays lowercase). Match any inner content
+		// and re-normalize through the label helper.
+		if ( preg_match( '/^(Apple Pay|Google Pay) \(([^)]+)\)$/', $label, $matches ) ) {
+			return $matches[1] . ' (' . wc_get_credit_card_type_label( $matches[2] ) . ')';
+		}
+
+		return $label;
 	}
 
 	/**
@@ -106,9 +131,23 @@ class WC_Stripe_Payment_Tokens {
 		//phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash
 		$token = \WC_Payment_Tokens::get( wc_clean( $request[ $token_request_key ] ) );
 
-		// If the token doesn't belong to this gateway or the current user it's invalid.
-		if ( ! $token || $payment_method !== $token->get_gateway_id() || $token->get_user_id() !== get_current_user_id() ) {
+		if ( ! $token || $token->get_user_id() !== get_current_user_id() ) {
 			return null;
+		}
+
+		// If the token doesn't belong to this gateway it's invalid.
+		// When OCS is active, sub-gateway tokens (e.g. stripe_us_bank_account) are surfaced under
+		// the main 'stripe' gateway, so accept them when checking out through the main gateway.
+		if ( $payment_method !== $token->get_gateway_id() ) {
+			$main_gateway       = WC_Stripe::get_instance()->get_main_stripe_gateway();
+			$is_ocs_sub_gateway = WC_Stripe_UPE_Payment_Gateway::ID === $payment_method
+				&& in_array( $token->get_gateway_id(), self::UPE_REUSABLE_GATEWAYS_BY_PAYMENT_METHOD, true )
+				&& null !== $main_gateway
+				&& $main_gateway->is_optimized_checkout_active();
+
+			if ( ! $is_ocs_sub_gateway ) {
+				return null;
+			}
 		}
 
 		return $token;
@@ -120,8 +159,12 @@ class WC_Stripe_Payment_Tokens {
 	 * @since 4.1.0
 	 * @param int $customer_id
 	 * @return bool
+	 *
+	 * @deprecated 10.6.0 - This method is deprecated and will be removed in a future version.
 	 */
 	public static function customer_has_saved_methods( $customer_id ) {
+		wc_deprecated_function( __METHOD__, '10.6.0' );
+
 		$gateways = [ WC_Stripe_UPE_Payment_Gateway::ID, WC_Stripe_Payment_Methods::LEGACY_SEPA ];
 
 		if ( empty( $customer_id ) ) {
@@ -145,14 +188,193 @@ class WC_Stripe_Payment_Tokens {
 	/**
 	 * Gets saved tokens from Stripe, if they don't already exist in WooCommerce.
 	 *
-	 * @param array  $tokens     Array of tokens
-	 * @param string $user_id    WC User ID
-	 * @param string $gateway_id WC Gateway ID
+	 * @param array  $tokens      Array of tokens
+	 * @param int    $customer_id WC customer ID
+	 * @param string $gateway_id  WC Gateway ID
 	 *
-	 * @return array
+	 * @return WC_Payment_Token[]
 	 */
-	public function woocommerce_get_customer_payment_tokens( $tokens, $user_id, $gateway_id ) {
-		return $this->woocommerce_get_customer_upe_payment_tokens( $tokens, $user_id, $gateway_id );
+	public function woocommerce_get_customer_payment_tokens( $tokens, $customer_id, $gateway_id ) {
+		if ( ! is_user_logged_in() ) {
+			return $tokens;
+		}
+
+		return $this->sync_and_retrieve_customer_payment_tokens( $tokens, $customer_id, $gateway_id );
+	}
+
+	/**
+	 * Syncs the payment tokens between Stripe and WooCommerce and returns the updated tokens list.
+	 *
+	 * @param array  $tokens      Existing tokens.
+	 * @param int    $customer_id WC customer ID.
+	 * @param string $gateway_id  WC Gateway ID.
+	 *
+	 * @return WC_Payment_Token[] Array of payment tokens after syncing with Stripe.
+	 */
+	private function sync_and_retrieve_customer_payment_tokens( array $tokens, int $customer_id, string $gateway_id ): array {
+		// Not a reusable payment gateway.
+		if ( ! empty( $gateway_id ) && ! in_array( $gateway_id, self::UPE_REUSABLE_GATEWAYS_BY_PAYMENT_METHOD, true ) ) {
+			return $tokens;
+		}
+
+		// The unpaginated tokens data store only returns the first "posts_per_page" (default 10) tokens, so at
+		// that cap new tokens are not added; verification and cleanup below still run on the retrieved ones.
+		$can_add_new_tokens = count( $tokens ) < (int) get_option( 'posts_per_page' );
+
+		$gateway = WC_Stripe::get_instance()->get_main_stripe_gateway();
+
+		[ 'stored' => $stored_tokens, 'deprecated' => $deprecated_tokens ] = $this->categorize_existing_tokens( $tokens );
+
+		$active_reusable_types = $this->get_active_reusable_payment_method_types();
+		$customer              = new WC_Stripe_Customer( $customer_id );
+
+		try {
+			// Prevent unnecessary recursion, WC_Payment_Token::save() ends up calling 'woocommerce_get_customer_payment_tokens' in some cases.
+			remove_filter( 'woocommerce_get_customer_payment_tokens', [ $this, 'woocommerce_get_customer_payment_tokens' ], 10 );
+
+			// Throw on generic API errors so a transient failure bails out and keeps the local tokens;
+			// only a missing customer returns the empty list that authorizes cleanup below.
+			$payment_methods = $customer->get_all_payment_methods( $active_reusable_types, -1, true );
+
+			foreach ( $payment_methods as $payment_method ) {
+				if ( ! isset( $payment_method->type ) ) {
+					continue;
+				}
+
+				// Retrieve the real APM behind SEPA PaymentMethods.
+				$payment_method_type = $this->get_original_payment_method_type( $payment_method );
+
+				$method_obj = $gateway->payment_methods[ $payment_method_type ] ?? null;
+				if ( null === $method_obj ) {
+					continue;
+				}
+
+				// Enforce both the individual enabled toggle and currency/capability constraints.
+				// When OCS is active, is_enabled_at_checkout() handles currency/capability; is_enabled()
+				// ensures explicitly disabled methods are still hidden.
+				// When OCS is not active, use the simple is_enabled() toggle check.
+				if ( $gateway->is_optimized_checkout_active() ) {
+					if ( ! $method_obj->is_enabled() || ! $method_obj->is_enabled_at_checkout() ) {
+						// Preserve existing tokens in the DB but exclude them from the results.
+						// This avoids deleting tokens that are temporarily unavailable (e.g. currency change).
+						if ( isset( $stored_tokens[ $payment_method->id ] ) ) {
+							$excluded_token = $stored_tokens[ $payment_method->id ];
+							unset( $stored_tokens[ $payment_method->id ] );
+							unset( $tokens[ $excluded_token->get_id() ] );
+						}
+						continue;
+					}
+				} elseif ( ! $method_obj->is_enabled() ) {
+					continue;
+				}
+
+				// Token already exists and confirmed present in Stripe — keep it.
+				if ( isset( $stored_tokens[ $payment_method->id ] ) ) {
+					unset( $stored_tokens[ $payment_method->id ] );
+					continue;
+				}
+
+				// Create a new token when:
+				// - The token count is below the retrieval cap.
+				// - The payment method is a valid PaymentMethodID (i.e. only support IDs starting with "src_" when using the card payment method type).
+				// - The payment method belongs to the gateway ID being retrieved or the gateway ID is empty (meaning we're looking for all payment methods).
+				if (
+					$can_add_new_tokens &&
+					$this->is_valid_payment_method_id( $payment_method->id, $payment_method_type ) &&
+					( empty( $gateway_id ) || $this->is_valid_payment_method_type_for_gateway( $payment_method_type, $gateway_id ) )
+				) {
+					$token                      = $this->add_token_to_user( $payment_method, $customer, $payment_methods );
+					$tokens[ $token->get_id() ] = $token;
+				}
+			}
+
+			$tokens = $this->cleanup_invalid_tokens( $tokens, $stored_tokens, $deprecated_tokens );
+
+			// When OCS is enabled and the main stripe gateway is queried (e.g. blocks checkout), also include
+			// tokens for sub-gateways (stripe_sepa_debit, stripe_bancontact, etc.) since all payment methods
+			// are rendered under the single 'stripe' gateway in that context.
+			// The filter has already been removed (above) so these calls read raw WooCommerce DB
+			// tokens without triggering the sync path. There is no recursion risk because the filter
+			// is absent for the duration of this try block.
+			// Only merge tokens for sub-gateways whose payment method is currently enabled.
+			if ( $gateway->is_optimized_checkout_active() && WC_Stripe_UPE_Payment_Gateway::ID === $gateway_id ) {
+				$sub_gateway_to_method_type = [];
+				foreach ( self::UPE_REUSABLE_GATEWAYS_BY_PAYMENT_METHOD as $method_type => $gw_id ) {
+					if ( WC_Stripe_UPE_Payment_Gateway::ID !== $gw_id ) {
+						$sub_gateway_to_method_type[ $gw_id ] = $method_type;
+					}
+				}
+
+				foreach ( $this->get_reusable_sub_gateway_ids() as $sub_gateway_id ) {
+					$method_type = $sub_gateway_to_method_type[ $sub_gateway_id ] ?? null;
+					$method_obj  = null !== $method_type ? ( $gateway->payment_methods[ $method_type ] ?? null ) : null;
+					if ( null === $method_obj || ! $method_obj->is_enabled() || ! $method_obj->is_enabled_at_checkout() ) {
+						continue;
+					}
+					$tokens = array_merge( $tokens, WC_Payment_Tokens::get_customer_tokens( $customer_id, $sub_gateway_id ) );
+				}
+			}
+		} catch ( WC_Stripe_Exception $e ) {
+			// No shopper sees notices in sessionless contexts (admin, REST, CLI), so only queue one when a session exists.
+			if ( WC()->session ) {
+				wc_add_notice( $e->getLocalizedMessage(), 'error' );
+			}
+			WC_Stripe_Logger::error( 'Error getting customer payment tokens (upe) for customer: ' . $customer_id, [ 'error_message' => $e->getMessage() ] );
+
+			return $tokens;
+		} finally {
+			// Re-add the filter after we're done adding missing tokens to prevent unnecessary recursion.
+			add_filter( 'woocommerce_get_customer_payment_tokens', [ $this, 'woocommerce_get_customer_payment_tokens' ], 10, 3 );
+		}
+
+		return $tokens;
+	}
+
+	/**
+	 * Splits the existing token list into stored (valid) and deprecated buckets,
+	 * ignoring tokens that don't belong to a reusable Stripe gateway.
+	 *
+	 * @param WC_Payment_Token[] $tokens All existing tokens for the customer.
+	 *
+	 * @return array{stored: array<string, WC_Payment_Token>, deprecated: array<string, WC_Payment_Token>} List of stored and deprecated Stripe tokens, keyed by token string.
+	 */
+	private function categorize_existing_tokens( array $tokens ): array {
+		$stored     = [];
+		$deprecated = [];
+
+		foreach ( $tokens as $token ) {
+			if ( ! in_array( $token->get_gateway_id(), self::UPE_REUSABLE_GATEWAYS_BY_PAYMENT_METHOD, true ) ) {
+				continue;
+			}
+
+			if ( $this->is_token_deprecated( $token ) ) {
+				$deprecated[ $token->get_token() ] = $token;
+				continue;
+			}
+
+			$stored[ $token->get_token() ] = $token;
+		}
+
+		return [
+			'stored'     => $stored,
+			'deprecated' => $deprecated,
+		];
+	}
+
+	/**
+	 * Returns the gateway IDs for all sub-gateways (every reusable gateway except the main 'stripe' gateway).
+	 *
+	 * @return string[]
+	 */
+	private function get_reusable_sub_gateway_ids(): array {
+		return array_unique(
+			array_values(
+				array_filter(
+					self::UPE_REUSABLE_GATEWAYS_BY_PAYMENT_METHOD,
+					fn( $gw_id ) => WC_Stripe_UPE_Payment_Gateway::ID !== $gw_id
+				)
+			)
+		);
 	}
 
 	/**
@@ -160,10 +382,16 @@ class WC_Stripe_Payment_Tokens {
 	 *
 	 * @since 3.1.0
 	 * @version 4.0.0
-	 * @param array $tokens
+	 * @param array  $tokens      Existing tokens.
+	 * @param int    $customer_id The customer ID.
+	 * @param string $gateway_id  The gateway ID.
 	 * @return array
+	 *
+	 * @deprecated 10.6.0 - This method is deprecated and will be removed in a future version.
 	 */
 	public function woocommerce_get_customer_payment_tokens_legacy( $tokens, $customer_id, $gateway_id ) {
+		wc_deprecated_function( __METHOD__, '10.6.0' );
+
 		if ( is_user_logged_in() && class_exists( 'WC_Payment_Token_CC' ) ) {
 			$stored_tokens = [];
 
@@ -241,7 +469,7 @@ class WC_Stripe_Payment_Tokens {
 				}
 			} catch ( WC_Stripe_Exception $e ) {
 				wc_add_notice( $e->getLocalizedMessage(), 'error' );
-				WC_Stripe_Logger::log( 'Error: ' . $e->getMessage() );
+				WC_Stripe_Logger::error( 'Error getting customer payment tokens (legacy) for customer: ' . $customer_id, [ 'error_message' => $e->getMessage() ] );
 			}
 		}
 
@@ -256,8 +484,12 @@ class WC_Stripe_Payment_Tokens {
 	 * @param string $gateway_id WC Gateway ID
 	 *
 	 * @return array
+	 *
+	 * @deprecated 10.6.0 - This method is deprecated and will be removed in a future version.
 	 */
 	public function woocommerce_get_customer_upe_payment_tokens( $tokens, $user_id, $gateway_id ) {
+		wc_deprecated_function( __METHOD__, '10.6.0', 'WC_Stripe_Payment_Tokens::woocommerce_get_customer_payment_tokens()' );
+
 		if (
 			! is_user_logged_in() ||
 			( ! empty( $gateway_id ) && ! in_array( $gateway_id, self::UPE_REUSABLE_GATEWAYS_BY_PAYMENT_METHOD, true ) )
@@ -299,7 +531,7 @@ class WC_Stripe_Payment_Tokens {
 			// Retrieve the payment methods for the enabled reusable gateways.
 			$reusable_payment_method_types = array_keys( self::UPE_REUSABLE_GATEWAYS_BY_PAYMENT_METHOD );
 
-			$enabled_payment_methods = $gateway->get_upe_enabled_payment_method_ids();
+			$enabled_payment_methods              = $gateway->get_upe_enabled_payment_method_ids();
 			$active_reusable_payment_method_types = array_intersect( $enabled_payment_methods, $reusable_payment_method_types );
 
 			// Add SEPA if it is disabled and iDEAL or Bancontact are enabled. iDEAL and Bancontact tokens are saved as SEPA tokens.
@@ -312,14 +544,9 @@ class WC_Stripe_Payment_Tokens {
 					$active_reusable_payment_method_types[] = WC_Stripe_UPE_Payment_Method_Sepa::STRIPE_ID;
 				}
 			}
-			$payment_methods = $customer->get_all_payment_methods( $active_reusable_payment_method_types );
-
-			$payment_method_ids = array_map(
-				function ( $payment_method ) {
-					return $payment_method->id;
-				},
-				$payment_methods
-			);
+			// Throw on generic API errors (caught below) so a transient failure keeps the
+			// local tokens instead of deleting them against an empty list.
+			$payment_methods = $customer->get_all_payment_methods( $active_reusable_payment_method_types, -1, true );
 
 			// Prevent unnecessary recursion, WC_Payment_Token::save() ends up calling 'woocommerce_get_customer_payment_tokens' in some cases.
 			remove_action( 'woocommerce_get_customer_payment_tokens', [ $this, 'woocommerce_get_customer_payment_tokens' ], 10, 3 );
@@ -346,7 +573,7 @@ class WC_Stripe_Payment_Tokens {
 					$this->is_valid_payment_method_id( $payment_method->id, $payment_method_type ) &&
 					( empty( $gateway_id ) || $this->is_valid_payment_method_type_for_gateway( $payment_method_type, $gateway_id ) )
 				) {
-					$token                      = $this->add_token_to_user( $payment_method, $customer, $payment_method_ids );
+					$token                      = $this->add_token_to_user( $payment_method, $customer, $payment_methods );
 					$tokens[ $token->get_id() ] = $token;
 				} else {
 					unset( $stored_tokens[ $payment_method->id ] );
@@ -373,7 +600,7 @@ class WC_Stripe_Payment_Tokens {
 
 		} catch ( WC_Stripe_Exception $e ) {
 			wc_add_notice( $e->getLocalizedMessage(), 'error' );
-			WC_Stripe_Logger::log( 'Error: ' . $e->getMessage() );
+			WC_Stripe_Logger::error( 'Error getting customer payment tokens (upe) for user: ' . $user_id, [ 'error_message' => $e->getMessage() ] );
 		}
 
 		return $tokens;
@@ -410,6 +637,15 @@ class WC_Stripe_Payment_Tokens {
 		// If this isn't a Stripe payment token, take no action.
 		if ( ! $payment_token instanceof WC_Stripe_Payment_Method_Comparison_Interface ) {
 			return $item;
+		}
+
+		// When OCS is enabled, all saved payment methods are processed through the single consolidated OCS element
+		// (gateway ID 'stripe'). Remap sub-gateway tokens (e.g. stripe_sepa_debit) to the main stripe gateway ID
+		// so that PaymentUtils includes them in the blocks checkout saved methods list.
+		// Only for our own sub-gateways: other gateways' cards also pass the check above and must keep their gateway ID.
+		$main_gateway = WC_Stripe::get_instance()->get_main_stripe_gateway();
+		if ( $main_gateway->is_optimized_checkout_active() && in_array( $payment_token->get_gateway_id(), $this->get_reusable_sub_gateway_ids(), true ) ) {
+			$item['method']['gateway'] = WC_Stripe_UPE_Payment_Gateway::ID;
 		}
 
 		switch ( strtolower( $payment_token->get_type() ) ) {
@@ -457,6 +693,29 @@ class WC_Stripe_Payment_Tokens {
 				break;
 		}
 
+		// Only card tokens have a real expiry date. WooCommerce defaults every token's
+		// "Expires" value with "N/A", but only overwrites it for cards, so all other payment
+		// methods have "N/A". We override the value to '' for all non-card tokens for consistency.
+		// Note that Apple Pay and Google Pay are stored as card tokens, so they show an expiry date.
+		if ( ! $payment_token instanceof WC_Payment_Token_CC ) {
+			$item['expires'] = '';
+		}
+
+		// Wrap Apple Pay / Google Pay branding around the card brand. Link wallet_type
+		// is persisted but not surfaced here (see #5437).
+		if ( $payment_token instanceof WC_Stripe_Payment_Token_CC ) {
+			$wallet_label = $payment_token->get_wallet_brand_label();
+			if ( '' !== $wallet_label ) {
+				$existing_brand = isset( $item['method']['brand'] ) ? trim( (string) $item['method']['brand'] ) : '';
+				if ( '' !== $existing_brand ) {
+					$existing_brand = wc_get_credit_card_type_label( $existing_brand );
+				}
+				$item['method']['brand'] = '' === $existing_brand
+					? $wallet_label
+					: sprintf( '%s (%s)', $wallet_label, $existing_brand );
+			}
+		}
+
 		return $item;
 	}
 
@@ -468,6 +727,7 @@ class WC_Stripe_Payment_Tokens {
 	 *
 	 * @param int              $token_id The WooCommerce token ID.
 	 * @param WC_Payment_Token $token    The WC_Payment_Token object.
+	 * @return void
 	 */
 	public function woocommerce_payment_token_deleted( $token_id, $token ) {
 		$stripe_customer = new WC_Stripe_Customer( $token->get_user_id() );
@@ -484,7 +744,7 @@ class WC_Stripe_Payment_Tokens {
 
 			$stripe_customer->detach_payment_method( $token->get_token() );
 		} catch ( WC_Stripe_Exception $e ) {
-			WC_Stripe_Logger::log( 'Error: ' . $e->getMessage() );
+			WC_Stripe_Logger::error( 'Error deleting payment token from Stripe customer.', [ 'error_message' => $e->getMessage() ] );
 		}
 	}
 
@@ -493,9 +753,16 @@ class WC_Stripe_Payment_Tokens {
 	 *
 	 * @since 3.1.0
 	 * @version 4.0.0
+	 * @param int $token_id The token ID.
+	 * @return void
 	 */
 	public function woocommerce_payment_token_set_default( $token_id ) {
-		$token           = WC_Payment_Tokens::get( $token_id );
+		$token = WC_Payment_Tokens::get( $token_id );
+
+		if ( ! $token ) {
+			return;
+		}
+
 		$stripe_customer = new WC_Stripe_Customer( get_current_user_id() );
 
 		try {
@@ -506,7 +773,7 @@ class WC_Stripe_Payment_Tokens {
 				$stripe_customer->set_default_source( $token->get_token() );
 			}
 		} catch ( WC_Stripe_Exception $e ) {
-			WC_Stripe_Logger::log( 'Error: ' . $e->getMessage() );
+			WC_Stripe_Logger::error( 'Error setting default payment token.', [ 'error_message' => $e->getMessage() ] );
 		}
 	}
 
@@ -525,20 +792,44 @@ class WC_Stripe_Payment_Tokens {
 	/**
 	 * Creates and add a token to an user, based on the PaymentMethod object.
 	 *
-	 * @param   object             $payment_method      Payment method to be added.
-	 * @param   WC_Stripe_Customer $customer            WC_Stripe_Customer we're processing the tokens for.
-	 * @param   array              $payment_method_ids  List of payment methods retrieved from Stripe.
+	 * @param   object             $payment_method   Payment method to be added.
+	 * @param   WC_Stripe_Customer $customer         WC_Stripe_Customer we're processing the tokens for.
+	 * @param   object[]           $payment_methods  Payment method objects retrieved from Stripe.
 	 * @return  WC_Payment_Token   The WC object for the payment token.
 	 */
-	private function add_token_to_user( $payment_method, WC_Stripe_Customer $customer, $payment_method_ids = [] ) {
+	private function add_token_to_user( $payment_method, WC_Stripe_Customer $customer, $payment_methods = [] ) {
 		$payment_method_type = $this->get_original_payment_method_type( $payment_method );
 		$gateway_id          = self::UPE_REUSABLE_GATEWAYS_BY_PAYMENT_METHOD[ $payment_method_type ];
 
 		$found_token = $this->get_duplicate_token( $payment_method, $customer->get_user_id(), $gateway_id );
 		if ( $found_token ) {
+			$payment_method_ids = array_map( fn( $pm ) => $pm->id, $payment_methods );
 			// Update the token with the new payment method ID if the current payment method ID is not in the list of payment method IDs retrieved from Stripe.
 			if ( ! in_array( $found_token->get_token(), $payment_method_ids, true ) ) {
 				// Clear cached payment methods.
+				$customer->clear_cache();
+				$found_token->set_token( $payment_method->id );
+
+				// Card fingerprint hashes the card number only, so a fingerprint
+				// match can still carry a different expiry or brand. Refresh the
+				// mutable card metadata so the UI reflects the replacement.
+				// `wallet_type` is left as-is so a later wallet use doesn't re-badge a saved card.
+				if ( WC_Stripe_UPE_Payment_Method_CC::STRIPE_ID === $payment_method_type && $found_token instanceof WC_Stripe_Payment_Token_CC ) {
+					$found_token->set_expiry_month( $payment_method->card->exp_month );
+					$found_token->set_expiry_year( $payment_method->card->exp_year );
+					$found_token->set_card_type( strtolower( $payment_method->card->display_brand ?? $payment_method->card->networks->preferred ?? $payment_method->card->brand ) );
+					$found_token->set_last4( $payment_method->card->last4 );
+				}
+
+				$found_token->save();
+			} elseif ( $found_token instanceof WC_Payment_Token_Link && $this->is_newer_link_payment_method( $payment_method, $found_token, $payment_methods ) ) {
+				// Link tokens dedupe by account email, and re-enrolling through
+				// Link attaches a new PM while the old one stays in Stripe's
+				// list — so the detached-only refresh above never fires and
+				// renewals keep charging the card behind the old PM. Repoint to
+				// the newer PM; requiring "newer" (not just "different") keeps
+				// the sync loop stable while both PMs remain attached,
+				// regardless of iteration order.
 				$customer->clear_cache();
 				$found_token->set_token( $payment_method->id );
 				$found_token->save();
@@ -557,6 +848,7 @@ class WC_Stripe_Payment_Tokens {
 				$token->set_card_type( strtolower( $payment_method->card->display_brand ?? $payment_method->card->networks->preferred ?? $payment_method->card->brand ) );
 				$token->set_last4( $payment_method->card->last4 );
 				$token->set_fingerprint( $payment_method->card->fingerprint );
+				$token->set_wallet_type( (string) ( $payment_method->card->wallet->type ?? '' ) );
 				break;
 			case WC_Stripe_UPE_Payment_Method_Bacs_Debit::STRIPE_ID:
 				$token = new WC_Payment_Token_Bacs_Debit();
@@ -645,6 +937,46 @@ class WC_Stripe_Payment_Tokens {
 	}
 
 	/**
+	 * Whether the incoming Link payment method is a newer enrollment than the
+	 * one the matched token currently references.
+	 *
+	 * @param object           $payment_method  Incoming Link payment method.
+	 * @param WC_Payment_Token $token           The email-matched Link token.
+	 * @param object[]         $payment_methods Payment method objects retrieved from Stripe.
+	 * @return bool
+	 */
+	private function is_newer_link_payment_method( $payment_method, $token, $payment_methods ): bool {
+		$incoming_index = null;
+		$attached       = null;
+		$attached_index = null;
+
+		foreach ( array_values( $payment_methods ) as $index => $candidate ) {
+			$candidate_id = $candidate->id ?? null;
+			if ( ( $payment_method->id ?? null ) === $candidate_id ) {
+				$incoming_index = $index;
+			}
+			if ( $candidate_id === $token->get_token() ) {
+				$attached       = $candidate;
+				$attached_index = $index;
+			}
+		}
+
+		if ( null === $attached || ! isset( $payment_method->created, $attached->created ) ) {
+			return false;
+		}
+
+		if ( $attached->created !== $payment_method->created ) {
+			return $payment_method->created > $attached->created;
+		}
+
+		// `created` has one-second resolution, so a re-enrollment can produce
+		// two PMs with equal timestamps. Break the tie with Stripe's list
+		// order (most recently created first); position is fixed per snapshot,
+		// so the comparison stays stable and cannot flap across syncs.
+		return null !== $incoming_index && $incoming_index < $attached_index;
+	}
+
+	/**
 	 * Returns the original type of payment method from Stripe's PaymentMethod object.
 	 *
 	 * APMs like iDEAL, Bancontact, and Sofort get their PaymentMethod object type set to SEPA.
@@ -701,9 +1033,10 @@ class WC_Stripe_Payment_Tokens {
 	/**
 	 * Updates a saved payment token from payment method details received from Stripe.
 	 *
-	 * @param int       $user_id                The user ID.
-	 * @param string    $payment_method         The Stripe payment method ID.
-	 * @param stdClass  $payment_method_details The payment method object from Stripe.
+	 * @param int    $user_id                The user ID.
+	 * @param string $payment_method         The Stripe payment method ID.
+	 * @param object $payment_method_details The payment method object from Stripe.
+	 * @return void
 	 */
 	public static function update_token_from_method_details( $user_id, $payment_method, $payment_method_details ) {
 		// Payment method types that we want to update from updated payment method details.
@@ -761,9 +1094,9 @@ class WC_Stripe_Payment_Tokens {
 	/**
 	 * Searches for a duplicate token in the user's saved payment methods and returns it.
 	 *
-	 * @param $payment_method stdClass The payment method object.
-	 * @param $user_id int The user ID.
-	 * @param $gateway_id string The gateway ID.
+	 * @param object $payment_method The payment method object.
+	 * @param int    $user_id        The user ID.
+	 * @param string $gateway_id     The gateway ID.
 	 * @return WC_Payment_Token|null
 	 */
 	public static function get_duplicate_token( $payment_method, $user_id, $gateway_id ) {
@@ -797,18 +1130,28 @@ class WC_Stripe_Payment_Tokens {
 	 * @return string
 	 */
 	public function woocommerce_payment_token_class( $class, $type ) {
+		// Replace WooCommerce's core credit card token with our own subclass.
 		if ( WC_Payment_Token_CC::class === $class ) {
 			return WC_Stripe_Payment_Token_CC::class;
 		}
-		if ( WC_Stripe_UPE_Payment_Method_ACH::STRIPE_ID === $type ) {
-			return WC_Payment_Token_ACH::class;
+
+		// WooCommerce derives the token class from the lowercase Stripe type ('WC_Payment_Token_' . $type),
+		// which the case-sensitive Composer classmap can't resolve for these mixed-case classes. Without an
+		// explicit mapping, WC_Payment_Tokens::get() drops the tokens and the sync recreates them on every load.
+		$token_classes = [
+			WC_Stripe_Payment_Methods::ACH         => WC_Payment_Token_ACH::class,
+			WC_Stripe_Payment_Methods::ACSS_DEBIT  => WC_Payment_Token_ACSS::class,
+			WC_Stripe_Payment_Methods::BECS_DEBIT  => WC_Payment_Token_Becs_Debit::class,
+			WC_Stripe_Payment_Methods::BACS_DEBIT  => WC_Payment_Token_Bacs_Debit::class,
+			WC_Stripe_Payment_Methods::LINK        => WC_Payment_Token_Link::class,
+			WC_Stripe_Payment_Methods::CASHAPP_PAY => WC_Payment_Token_CashApp::class,
+			WC_Stripe_Payment_Methods::SEPA        => WC_Payment_Token_SEPA::class,
+			WC_Stripe_Payment_Methods::AMAZON_PAY  => WC_Payment_Token_Amazon_Pay::class,
+		];
+		if ( isset( $token_classes[ $type ] ) ) {
+			return $token_classes[ $type ];
 		}
-		if ( WC_Stripe_UPE_Payment_Method_ACSS::STRIPE_ID === $type ) {
-			return WC_Payment_Token_ACSS::class;
-		}
-		if ( WC_Stripe_UPE_Payment_Method_Becs_Debit::STRIPE_ID === $type ) {
-			return WC_Payment_Token_Becs_Debit::class;
-		}
+
 		// Check for Klarna and make sure we don't override other plugins that may use `klarna` as the token ID.
 		if ( WC_Stripe_UPE_Payment_Method_Klarna::STRIPE_ID === $type && 'WC_Payment_Token_klarna' === $class ) {
 			return WC_Stripe_Klarna_Payment_Token::class;
@@ -818,19 +1161,85 @@ class WC_Stripe_Payment_Tokens {
 	}
 
 	/**
-	 * Controls the output for SEPA on the my account page.
+	 * Returns the list of active reusable payment method types based on the enabled gateways and their settings.
 	 *
-	 * @since 4.0.0
-	 * @version 4.0.0
-	 * @deprecated 8.4.0
-	 * @param  array            $item          Individual list item from woocommerce_saved_payment_methods_list
-	 * @param  WC_Payment_Token $payment_token The payment token associated with this method entry
-	 * @return array                           Filtered item
+	 * @return array List of active reusable payment method types.
 	 */
-	public function get_account_saved_payment_methods_list_item_sepa( $item, $payment_token ) {
-		_deprecated_function( __METHOD__, '8.4.0', 'WC_Stripe_Payment_Tokens::get_account_saved_payment_methods_list_item' );
-		return $this->get_account_saved_payment_methods_list_item( $item, $payment_token );
+	private function get_active_reusable_payment_method_types(): array {
+		$gateway = WC_Stripe::get_instance()->get_main_stripe_gateway();
+
+		// Retrieve the payment methods for the enabled reusable gateways.
+		$reusable_payment_method_types = array_keys( self::UPE_REUSABLE_GATEWAYS_BY_PAYMENT_METHOD );
+
+		// When OCS is enabled, all reusable payment methods can be used via the consolidated OCS element.
+		// Return all reusable types so existing tokens are verified against Stripe and not incorrectly orphaned.
+		if ( $gateway->is_optimized_checkout_active() ) {
+			return $reusable_payment_method_types;
+		}
+
+		$enabled_payment_methods              = $gateway->get_upe_enabled_payment_method_ids();
+		$active_reusable_payment_method_types = array_intersect( $enabled_payment_methods, $reusable_payment_method_types );
+
+		// Add SEPA if it is disabled and iDEAL or Bancontact are enabled. iDEAL and Bancontact tokens are saved as SEPA tokens.
+		if ( ! in_array( WC_Stripe_UPE_Payment_Method_Sepa::STRIPE_ID, $active_reusable_payment_method_types, true ) ) {
+			$ideal_tokens_enabled      = $gateway->is_sepa_tokens_for_ideal_enabled();
+			$bancontact_tokens_enabled = $gateway->is_sepa_tokens_for_bancontact_enabled();
+
+			if ( ( $ideal_tokens_enabled && in_array( WC_Stripe_UPE_Payment_Method_Ideal::STRIPE_ID, $active_reusable_payment_method_types, true ) )
+				|| ( $bancontact_tokens_enabled && in_array( WC_Stripe_UPE_Payment_Method_Bancontact::STRIPE_ID, $active_reusable_payment_method_types, true ) ) ) {
+				$active_reusable_payment_method_types[] = WC_Stripe_UPE_Payment_Method_Sepa::STRIPE_ID;
+			}
+		}
+
+		return $active_reusable_payment_method_types;
+	}
+
+	/**
+	 * Removes invalid tokens that no longer exist in Stripe or are using deprecated formats.
+	 *
+	 * @param array $tokens            List of tokens that belong to the user.
+	 * @param array $stored_tokens     List of orphaned tokens that no longer exist in Stripe.
+	 * @param array $deprecated_tokens List of tokens that are using deprecated formats.
+	 *
+	 * @return array
+	 */
+	private function cleanup_invalid_tokens( array $tokens, array $stored_tokens, array $deprecated_tokens ): array {
+		// Prevent unnecessary recursion, WC_Payment_Token::delete() ends up calling 'woocommerce_payment_token_deleted' in some cases.
+		remove_action( 'woocommerce_payment_token_deleted', [ $this, 'woocommerce_payment_token_deleted' ], 10, 2 );
+
+		try {
+			// Remove the payment methods that no longer exist in Stripe's side.
+			foreach ( $stored_tokens as $token ) {
+				unset( $tokens[ $token->get_id() ] );
+				$token->delete();
+			}
+
+			// Remove the APM tokens from before Split PE was in place.
+			foreach ( $deprecated_tokens as $token ) {
+				unset( $tokens[ $token->get_id() ] );
+				$token->delete();
+			}
+		} finally {
+			// Re-add the action after cleanup is done.
+			add_action( 'woocommerce_payment_token_deleted', [ $this, 'woocommerce_payment_token_deleted' ], 10, 2 );
+		}
+
+		return $tokens;
+	}
+
+	/**
+	 * Checks if a token is deprecated based on its gateway ID, type, and format.
+	 *
+	 * A token is deprecated if it is:
+	 * - APM tokens from before Split PE was in place.
+	 * - Non-credit card tokens using the sources API. Payments using these will fail with the PaymentMethods API.
+	 *
+	 * @param WC_Payment_Token $token The payment token to check.
+	 *
+	 * @return bool True if the token is deprecated, false otherwise.
+	 */
+	private function is_token_deprecated( WC_Payment_Token $token ): bool {
+		return ( WC_Stripe_UPE_Payment_Gateway::ID === $token->get_gateway_id() && WC_Stripe_Payment_Methods::SEPA === $token->get_type() )
+			|| ! $this->is_valid_payment_method_id( $token->get_token(), $this->get_payment_method_type_from_token( $token ) );
 	}
 }
-
-new WC_Stripe_Payment_Tokens();

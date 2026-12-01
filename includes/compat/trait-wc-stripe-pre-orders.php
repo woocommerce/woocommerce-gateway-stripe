@@ -1,6 +1,7 @@
 <?php
 
 use Automattic\WooCommerce\Enums\OrderStatus;
+use Automattic\WooCommerce\Enums\PaymentGatewayFeature;
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
@@ -23,6 +24,7 @@ trait WC_Stripe_Pre_Orders_Trait {
 	/**
 	 * Initialize pre-orders hook.
 	 *
+	 * @return void
 	 * @since 5.8.0
 	 */
 	public function maybe_init_pre_orders() {
@@ -30,7 +32,7 @@ trait WC_Stripe_Pre_Orders_Trait {
 			return;
 		}
 
-		$this->supports[] = 'pre-orders'; // @phpstan-ignore-line (supports is defined in the classes that use this trait)
+		$this->supports[] = PaymentGatewayFeature::PRE_ORDERS; // @phpstan-ignore-line (supports is defined in the classes that use this trait)
 
 		add_action( 'wc_pre_orders_process_pre_order_completion_payment_' . $this->id, [ $this, 'process_pre_order_release_payment' ] ); // @phpstan-ignore-line (id is defined in the classes that use this trait)
 
@@ -63,11 +65,11 @@ trait WC_Stripe_Pre_Orders_Trait {
 	 *
 	 * @since 5.8.0
 	 *
-	 * @param  int $order_id
+	 * @param  int|WC_Order $order_or_order_id The order ID or order object.
 	 * @return bool
 	 */
-	public function has_pre_order( $order_id ) {
-		return $this->is_pre_orders_enabled() && class_exists( 'WC_Pre_Orders_Order' ) && WC_Pre_Orders_Order::order_contains_pre_order( $order_id );
+	public function has_pre_order( $order_or_order_id ) {
+		return $this->is_pre_orders_enabled() && class_exists( 'WC_Pre_Orders_Order' ) && WC_Pre_Orders_Order::order_contains_pre_order( $order_or_order_id );
 	}
 
 	/**
@@ -170,7 +172,9 @@ trait WC_Stripe_Pre_Orders_Trait {
 	/**
 	 * Remove order meta.
 	 *
-	 * @param WC_Order $order
+	 * @param WC_Order $order The order object.
+	 *
+	 * @return void
 	 */
 	public function remove_order_source_before_retry( $order ) {
 		$order_helper = WC_Stripe_Order_Helper::get_instance();
@@ -183,7 +187,8 @@ trait WC_Stripe_Pre_Orders_Trait {
 	 * Marks the order as pre-ordered.
 	 * The native function is wrapped so we can call it separately and more easily mock it in our tests.
 	 *
-	 * @param object $order
+	 * @param WC_Order $order The order object.
+	 * @return void
 	 */
 	public function mark_order_as_pre_ordered( $order ) {
 		if ( ! class_exists( 'WC_Pre_Orders_Order' ) ) {
@@ -239,7 +244,7 @@ trait WC_Stripe_Pre_Orders_Trait {
 			return $response;
 		} catch ( WC_Stripe_Exception $e ) {
 			wc_add_notice( $e->getLocalizedMessage(), 'error' );
-			WC_Stripe_Logger::log( 'Pre Orders Error: ' . $e->getMessage() );
+			WC_Stripe_Logger::error( 'Error processing pre-order for order: ' . $order_id, [ 'error_message' => $e->getMessage() ] );
 
 			return [
 				'result'   => 'success',
@@ -264,7 +269,16 @@ trait WC_Stripe_Pre_Orders_Trait {
 			$is_authentication_required = $this->is_authentication_required_for_payment( $response ); // @phpstan-ignore-line (is_authentication_required_for_payment is defined in the classes that use this trait)
 
 			if ( ! empty( $response->error ) && ! $is_authentication_required ) {
-				if ( ! $retry ) {
+				// Fall back to the customer's default source only when the order's own
+				// source no longer exists in Stripe; any other error (e.g. a decline)
+				// fails the order. WC_Stripe_Subscriptions_Trait applies the same gate
+				// to renewal retries.
+				$gateway        = WC_Stripe::get_instance()->get_main_stripe_gateway();
+				$source_is_gone = $gateway->is_no_such_source_error( $response->error )
+					|| $gateway->is_no_linked_source_error( $response->error );
+
+				/** This filter is documented in includes/compat/trait-wc-stripe-subscriptions.php. */
+				if ( ! $retry || ! $source_is_gone || ! apply_filters( 'wc_stripe_use_default_customer_source', true ) ) {
 					throw new Exception( $response->error->message );
 				}
 				$this->remove_order_source_before_retry( $order );
@@ -282,12 +296,27 @@ trait WC_Stripe_Pre_Orders_Trait {
 
 				WC_Emails::instance();
 
+				/**
+				 * This action is documented in includes/compat/trait-wc-stripe-subscriptions.php.
+				 */
 				do_action( 'wc_gateway_stripe_process_payment_authentication_required', $order );
 
 				throw new WC_Stripe_Exception( print_r( $response, true ), $response->error->message );
 			} else {
+				$latest_charge = $this->get_latest_charge_from_intent( $response ); // @phpstan-ignore-line (get_latest_charge_from_intent is defined in the classes that use this trait)
+
+				if (
+					'payment_intent' === ( $response->object ?? '' )
+					&& WC_Stripe_Intent_Status::PROCESSING === ( $response->status ?? '' )
+					&& null === $latest_charge
+				) {
+					// The saved intent lets a later webhook complete the release payment.
+					// Failing the order now could prompt a retry while payment is still processing.
+					return;
+				}
+
 				// Successful
-				$this->process_response( $this->get_latest_charge_from_intent( $response ), $order ); // @phpstan-ignore-line (process_response is defined in the classes that use this trait)
+				$this->process_response( $latest_charge, $order ); // @phpstan-ignore-line (process_response is defined in the classes that use this trait)
 			}
 		} catch ( Exception $e ) {
 			$error_message = is_callable( [ $e, 'getLocalizedMessage' ] ) ? $e->getLocalizedMessage() : $e->getMessage();
@@ -317,6 +346,7 @@ trait WC_Stripe_Pre_Orders_Trait {
 	/**
 	 * Determines if an order contains a pre-order and if it is charged upon release.
 	 *
+	 * @param WC_Order $order The order object.
 	 * @return bool
 	 */
 	public function has_pre_order_charged_upon_release( $order ) {

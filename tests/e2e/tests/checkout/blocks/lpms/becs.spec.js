@@ -1,14 +1,17 @@
-import { test, expect } from '@playwright/test';
+import { test } from '@playwright/test';
 import { randomUUID } from 'crypto';
 import config from 'config';
 import { payments, api, user } from '../../../../utils';
 
 const {
+	clickPlaceOrder,
 	emptyCart,
 	setupCart,
 	setupBlocksCheckout,
 	setupBECSCheckout,
 	fillBECSDetails,
+	tickSavePaymentMethodBlocks,
+	waitForOrderReceivedPage,
 } = payments;
 
 test.describe( 'BECS payment tests @blocks @becs', () => {
@@ -38,11 +41,8 @@ test.describe( 'BECS payment tests @blocks @becs', () => {
 	test( 'customer can pay with BECS @smoke', async ( { page } ) => {
 		await setupBECSCheckout( page, 'blocks' );
 		await fillBECSDetails( page );
-		await page.locator( 'text=Place order' ).click();
-		await page.waitForURL( '**/checkout/order-received/**' );
-		await expect( page.locator( 'h1.entry-title' ) ).toHaveText(
-			'Order received'
-		);
+		await clickPlaceOrder( page );
+		await waitForOrderReceivedPage( page );
 	} );
 
 	test( 'customer can save and reuse BECS payment method @smoke', async ( {
@@ -56,13 +56,10 @@ test.describe( 'BECS payment tests @blocks @becs', () => {
 				config.get( 'users.customer.password' )
 			);
 			await setupBECSCheckout( page, 'blocks' );
-			await page.getByLabel( 'Save payment information' ).click();
 			await fillBECSDetails( page );
-			await page.locator( 'text=Place order' ).click();
-			await page.waitForURL( '**/checkout/order-received/**' );
-			await expect( page.locator( 'h1.entry-title' ) ).toHaveText(
-				'Order received'
-			);
+			await tickSavePaymentMethodBlocks( page );
+			await clickPlaceOrder( page );
+			await waitForOrderReceivedPage( page );
 		} );
 
 		// Second order - Use saved payment method.
@@ -85,11 +82,8 @@ test.describe( 'BECS payment tests @blocks @becs', () => {
 				.locator( 'label' )
 				.filter( { hasText: 'BECS Direct Debit ending in' } )
 				.click();
-			await page.locator( 'text=Place order' ).click();
-			await page.waitForURL( '**/checkout/order-received/**' );
-			await expect( page.locator( 'h1.entry-title' ) ).toHaveText(
-				'Order received'
-			);
+			await clickPlaceOrder( page );
+			await waitForOrderReceivedPage( page );
 		} );
 	} );
 } );

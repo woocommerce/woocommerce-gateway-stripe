@@ -35,12 +35,13 @@ class WC_Stripe_Email_Customer_Failed_Refund extends WC_Stripe_Email_Failed_Refu
 	 */
 	public function get_template_params() {
 		return [
-			'order'         => $this->object,
-			'reason'        => $this->get_reason( $this->object ),
-			'email_heading' => $this->get_heading(),
-			'sent_to_admin' => false,
-			'plain_text'    => false,
-			'email'         => $this,
+			'order'              => $this->object,
+			'reason'             => $this->get_reason( $this->object ),
+			'email_heading'      => $this->get_heading(),
+			'additional_content' => $this->get_additional_content(),
+			'sent_to_admin'      => false,
+			'plain_text'         => false,
+			'email'              => $this,
 		];
 	}
 
@@ -48,6 +49,7 @@ class WC_Stripe_Email_Customer_Failed_Refund extends WC_Stripe_Email_Failed_Refu
 	 * Trigger.
 	 *
 	 * @inheritDoc
+	 * @return void
 	 */
 	public function trigger( $order_id, $order = false ) {
 		// Set before calling the parent trigger, so it is not override.

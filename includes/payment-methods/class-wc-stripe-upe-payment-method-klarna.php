@@ -1,4 +1,7 @@
 <?php
+
+use Automattic\WooCommerce\Enums\PaymentGatewayFeature;
+
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -9,7 +12,81 @@ if ( ! defined( 'ABSPATH' ) ) {
 class WC_Stripe_UPE_Payment_Method_Klarna extends WC_Stripe_UPE_Payment_Method {
 	use WC_Stripe_Subscriptions_Trait;
 
-	const STRIPE_ID = WC_Stripe_Payment_Methods::KLARNA;
+	public const STRIPE_ID = WC_Stripe_Payment_Methods::KLARNA;
+
+	/**
+	 * Stripe account countries that may enable Klarna.
+	 *
+	 * @var string[]
+	 */
+	protected const SUPPORTED_ACCOUNT_COUNTRIES = [
+		WC_Stripe_Country_Code::AUSTRALIA,
+		WC_Stripe_Country_Code::AUSTRIA,
+		WC_Stripe_Country_Code::BELGIUM,
+		WC_Stripe_Country_Code::CANADA,
+		WC_Stripe_Country_Code::CROATIA,
+		WC_Stripe_Country_Code::CYPRUS,
+		WC_Stripe_Country_Code::CZECH_REPUBLIC,
+		WC_Stripe_Country_Code::DENMARK,
+		WC_Stripe_Country_Code::ESTONIA,
+		WC_Stripe_Country_Code::FINLAND,
+		WC_Stripe_Country_Code::FRANCE,
+		WC_Stripe_Country_Code::GERMANY,
+		WC_Stripe_Country_Code::GREECE,
+		WC_Stripe_Country_Code::IRELAND,
+		WC_Stripe_Country_Code::ITALY,
+		WC_Stripe_Country_Code::LATVIA,
+		WC_Stripe_Country_Code::LITHUANIA,
+		WC_Stripe_Country_Code::LUXEMBOURG,
+		WC_Stripe_Country_Code::MALTA,
+		WC_Stripe_Country_Code::NETHERLANDS,
+		WC_Stripe_Country_Code::NEW_ZEALAND,
+		WC_Stripe_Country_Code::NORWAY,
+		WC_Stripe_Country_Code::PUERTO_RICO,
+		WC_Stripe_Country_Code::POLAND,
+		WC_Stripe_Country_Code::PORTUGAL,
+		WC_Stripe_Country_Code::ROMANIA,
+		WC_Stripe_Country_Code::SLOVAKIA,
+		WC_Stripe_Country_Code::SLOVENIA,
+		WC_Stripe_Country_Code::SPAIN,
+		WC_Stripe_Country_Code::SWEDEN,
+		WC_Stripe_Country_Code::SWITZERLAND,
+		WC_Stripe_Country_Code::UNITED_KINGDOM,
+		WC_Stripe_Country_Code::UNITED_STATES,
+	];
+
+	/**
+	 * Shopper billing countries permitted to use Klarna — union of all billing countries Klarna
+	 * ever accepts. The per-account cross-border matrix is refined in get_available_billing_countries().
+	 *
+	 * @var string[]
+	 */
+	protected const SUPPORTED_BILLING_COUNTRIES = [
+		WC_Stripe_Country_Code::AUSTRIA,
+		WC_Stripe_Country_Code::AUSTRALIA,
+		WC_Stripe_Country_Code::BELGIUM,
+		WC_Stripe_Country_Code::CANADA,
+		WC_Stripe_Country_Code::SWITZERLAND,
+		WC_Stripe_Country_Code::CZECH_REPUBLIC,
+		WC_Stripe_Country_Code::GERMANY,
+		WC_Stripe_Country_Code::DENMARK,
+		WC_Stripe_Country_Code::SPAIN,
+		WC_Stripe_Country_Code::FINLAND,
+		WC_Stripe_Country_Code::FRANCE,
+		WC_Stripe_Country_Code::UNITED_KINGDOM,
+		WC_Stripe_Country_Code::GREECE,
+		WC_Stripe_Country_Code::IRELAND,
+		WC_Stripe_Country_Code::ITALY,
+		WC_Stripe_Country_Code::NETHERLANDS,
+		WC_Stripe_Country_Code::NORWAY,
+		WC_Stripe_Country_Code::NEW_ZEALAND,
+		WC_Stripe_Country_Code::PUERTO_RICO,
+		WC_Stripe_Country_Code::POLAND,
+		WC_Stripe_Country_Code::PORTUGAL,
+		WC_Stripe_Country_Code::ROMANIA,
+		WC_Stripe_Country_Code::SWEDEN,
+		WC_Stripe_Country_Code::UNITED_STATES,
+	];
 
 	/**
 	 * Constructor for Klarna payment method
@@ -19,7 +96,7 @@ class WC_Stripe_UPE_Payment_Method_Klarna extends WC_Stripe_UPE_Payment_Method {
 		$this->stripe_id            = self::STRIPE_ID;
 		$this->title                = __( 'Klarna', 'woocommerce-gateway-stripe' );
 		$this->is_reusable          = true;
-		$this->supports[]           = 'tokenization';
+		$this->supports[]           = PaymentGatewayFeature::TOKENIZATION;
 		$this->supported_currencies = [
 			WC_Stripe_Currency_Code::AUSTRALIAN_DOLLAR,
 			WC_Stripe_Currency_Code::CANADIAN_DOLLAR,
@@ -35,10 +112,9 @@ class WC_Stripe_UPE_Payment_Method_Klarna extends WC_Stripe_UPE_Payment_Method {
 			WC_Stripe_Currency_Code::SWEDISH_KRONA,
 			WC_Stripe_Currency_Code::UNITED_STATES_DOLLAR,
 		];
-		$this->supported_countries  = [ 'AU', 'AT', 'BE', 'CA', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR', 'IE', 'IT', 'LV', 'LT', 'LU', 'MT', 'NL', 'NZ', 'NO', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE', 'CH', 'GB', 'US' ];
 		$this->label                = __( 'Klarna', 'woocommerce-gateway-stripe' );
 		$this->description          = __(
-			'Allow customers to pay over time with Klarna.',
+			'Offer flexible ways to pay with Klarna: in full, later, or over time.',
 			'woocommerce-gateway-stripe'
 		);
 
@@ -72,8 +148,16 @@ class WC_Stripe_UPE_Payment_Method_Klarna extends WC_Stripe_UPE_Payment_Method {
 		$account         = WC_Stripe::get_instance()->account->get_cached_account_data();
 		$account_country = strtoupper( $account['country'] );
 
+		// WooCommerce treats Puerto Rico as separate from the United States, but Stripe and Klarna treat them as the same country.
+		if ( WC_Stripe_Country_Code::UNITED_STATES === $account_country || WC_Stripe_Country_Code::PUERTO_RICO === $account_country ) {
+			return [
+				WC_Stripe_Country_Code::UNITED_STATES,
+				WC_Stripe_Country_Code::PUERTO_RICO,
+			];
+		}
+
 		// Countries in the EEA + UK and Switzerland can transact across all other EEA countries as long as the currency matches.
-		$eea_countries = array_merge( WC_Stripe_Helper::get_european_economic_area_countries(), [ 'CH', 'GB' ] );
+		$eea_countries = array_merge( WC_Stripe_Helper::get_european_economic_area_countries(), [ WC_Stripe_Country_Code::SWITZERLAND, WC_Stripe_Country_Code::UNITED_KINGDOM ] );
 
 		// Countries outside the EEA can only transact with customers in their own country.
 		if ( ! in_array( $account_country, $eea_countries, true ) ) {
@@ -83,24 +167,24 @@ class WC_Stripe_UPE_Payment_Method_Klarna extends WC_Stripe_UPE_Payment_Method {
 		// EEA currencies can only transact with countries where that currency is the standard currency.
 		switch ( get_woocommerce_currency() ) {
 			case WC_Stripe_Currency_Code::SWISS_FRANC:
-				return [ 'CH' ];
+				return [ WC_Stripe_Country_Code::SWITZERLAND ];
 			case WC_Stripe_Currency_Code::CZECH_KORUNA:
-				return [ 'CZ' ];
+				return [ WC_Stripe_Country_Code::CZECH_REPUBLIC ];
 			case WC_Stripe_Currency_Code::DANISH_KRONE:
-				return [ 'DK' ];
+				return [ WC_Stripe_Country_Code::DENMARK ];
 			case WC_Stripe_Currency_Code::NORWEGIAN_KRONE:
-				return [ 'NO' ];
+				return [ WC_Stripe_Country_Code::NORWAY ];
 			case WC_Stripe_Currency_Code::POLISH_ZLOTY:
-				return [ 'PL' ];
+				return [ WC_Stripe_Country_Code::POLAND ];
 			case WC_Stripe_Currency_Code::ROMANIAN_LEU:
-				return [ 'RO' ];
+				return [ WC_Stripe_Country_Code::ROMANIA ];
 			case WC_Stripe_Currency_Code::SWEDISH_KRONA:
-				return [ 'SE' ];
+				return [ WC_Stripe_Country_Code::SWEDEN ];
 			case WC_Stripe_Currency_Code::POUND_STERLING:
-				return [ 'GB' ];
+				return [ WC_Stripe_Country_Code::UNITED_KINGDOM ];
 			case WC_Stripe_Currency_Code::EURO:
 				// EEA countries that use Euro.
-				return [ 'AT', 'BE', 'FI', 'FR', 'GR', 'DE', 'IE', 'IT', 'NL', 'PT', 'ES' ];
+				return [ WC_Stripe_Country_Code::AUSTRIA, WC_Stripe_Country_Code::BELGIUM, WC_Stripe_Country_Code::FINLAND, WC_Stripe_Country_Code::FRANCE, WC_Stripe_Country_Code::GREECE, WC_Stripe_Country_Code::GERMANY, WC_Stripe_Country_Code::IRELAND, WC_Stripe_Country_Code::ITALY, WC_Stripe_Country_Code::NETHERLANDS, WC_Stripe_Country_Code::PORTUGAL, WC_Stripe_Country_Code::SPAIN ];
 		}
 
 		return parent::get_available_billing_countries();
@@ -127,7 +211,7 @@ class WC_Stripe_UPE_Payment_Method_Klarna extends WC_Stripe_UPE_Payment_Method {
 		$account_country = strtoupper( $account['country'] ?? '' );
 
 		// Countries in the EEA + UK and Switzerland can transact across all other EEA countries as long as the currency matches.
-		$eea_countries = array_merge( WC_Stripe_Helper::get_european_economic_area_countries(), [ 'CH', 'GB' ] );
+		$eea_countries = array_merge( WC_Stripe_Helper::get_european_economic_area_countries(), [ WC_Stripe_Country_Code::SWITZERLAND, WC_Stripe_Country_Code::UNITED_KINGDOM ] );
 
 		// Countries outside the EEA can only transact with customers in their own currency.
 		if ( ! in_array( $account_country, $eea_countries, true ) ) {
@@ -147,17 +231,6 @@ class WC_Stripe_UPE_Payment_Method_Klarna extends WC_Stripe_UPE_Payment_Method {
 			WC_Stripe_Currency_Code::ROMANIAN_LEU,
 			WC_Stripe_Currency_Code::SWEDISH_KRONA,
 		];
-	}
-
-	/**
-	 * Returns whether the payment method is available for the Stripe account's country.
-	 *
-	 * Klarna is available for the following countries: AU, AT, BE, CA, CZ, DK, FI, FR, GR, DE, IE, IT, NL, NZ, NO, PL, PT, ES, RO, SE, CH, GB, US.
-	 *
-	 * @return bool True if the payment method is available for the account's country, false otherwise.
-	 */
-	public function is_available_for_account_country() {
-		return in_array( WC_Stripe::get_instance()->account->get_account_country(), $this->supported_countries, true );
 	}
 
 	/**
@@ -181,15 +254,6 @@ class WC_Stripe_UPE_Payment_Method_Klarna extends WC_Stripe_UPE_Payment_Method {
 		}
 
 		return parent::is_available();
-	}
-
-	/**
-	 * Returns a string representing payment method type to query for when retrieving saved payment methods from Stripe.
-	 *
-	 * @return string The payment method type.
-	 */
-	public function get_retrievable_type() {
-		return $this->get_id();
 	}
 
 	/**

@@ -17,9 +17,9 @@ class WC_Stripe_Status {
 	private const SUBSCRIPTIONS_DETACHED_LIST_LIMIT = 1000;
 
 	/**
-	 * Instance of WC_Gateway_Stripe
+	 * Instance of WC_Stripe_UPE_Payment_Gateway
 	 *
-	 * @var WC_Gateway_Stripe
+	 * @var WC_Stripe_UPE_Payment_Gateway
 	 */
 	private $gateway;
 
@@ -33,7 +33,7 @@ class WC_Stripe_Status {
 	/**
 	 * WC_Stripe_Status constructor.
 	 *
-	 * @param WC_Gateway_Stripe $gateway Gateway instance.
+	 * @param WC_Stripe_UPE_Payment_Gateway $gateway Gateway instance.
 	 * @param WC_Stripe_Account $account Account instance.
 	 */
 	public function __construct( $gateway, $account ) {
@@ -53,6 +53,8 @@ class WC_Stripe_Status {
 
 	/**
 	 * Renders Stripe information on the status page.
+	 *
+	 * @return void
 	 */
 	public function render_status_report_section() {
 		$account_data            = $this->account->get_cached_account_data();
@@ -75,19 +77,19 @@ class WC_Stripe_Status {
 				<td class="help">
 					<?php
 					/* translators: %s: WooCommerce Stripe Payment Gateway */
-					echo wc_help_tip( sprintf( esc_html__( 'The current version of the %s extension.', 'woocommerce-gateway-stripe' ), 'WooCommerce Stripe Payment Gateway' ) ); /* phpcs:ignore WordPress.XSS.EscapeOutput.OutputNotEscaped, WordPress.Security.EscapeOutput.OutputNotEscaped */
+					echo wc_help_tip( sprintf( esc_html__( 'The current version of the %s extension.', 'woocommerce-gateway-stripe' ), 'WooCommerce Stripe Payment Gateway' ) ); /* phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped */
 					?>
 				</td>
 				<td><?php echo esc_html( WC_STRIPE_VERSION ); ?></td>
 			</tr>
 			<tr>
 				<td data-export-label="Account ID"><?php esc_html_e( 'Account ID', 'woocommerce-gateway-stripe' ); ?>:</td>
-				<td class="help"><?php echo wc_help_tip( esc_html__( 'The Stripe account identifier.', 'woocommerce-gateway-stripe' ) ); /* phpcs:ignore WordPress.XSS.EscapeOutput.OutputNotEscaped, WordPress.Security.EscapeOutput.OutputNotEscaped */ ?></td>
+				<td class="help"><?php echo wc_help_tip( esc_html__( 'The Stripe account identifier.', 'woocommerce-gateway-stripe' ) ); /* phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped */ ?></td>
 				<td><?php echo esc_html( $account_data['id'] ?? '' ); ?></td>
 			</tr>
 			<tr>
 				<td data-export-label="Test Mode Enabled"><?php esc_html_e( 'Test Mode Enabled', 'woocommerce-gateway-stripe' ); ?>:</td>
-				<td class="help"><?php echo wc_help_tip( esc_html__( 'Whether the payment gateway has test payments enabled.', 'woocommerce-gateway-stripe' ) ); /* phpcs:ignore WordPress.XSS.EscapeOutput.OutputNotEscaped, WordPress.Security.EscapeOutput.OutputNotEscaped */ ?></td>
+				<td class="help"><?php echo wc_help_tip( esc_html__( 'Whether the payment gateway has test payments enabled.', 'woocommerce-gateway-stripe' ) ); /* phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped */ ?></td>
 				<td>
 					<?php
 					$is_test = WC_Stripe_Mode::is_test();
@@ -103,7 +105,7 @@ class WC_Stripe_Status {
 			</tr>
 			<tr>
 				<td data-export-label="OAuth Connected"><?php esc_html_e( 'OAuth Connected', 'woocommerce-gateway-stripe' ); ?>:</td>
-				<td class="help"><?php echo wc_help_tip( esc_html__( 'Whether the Stripe account is connected via OAuth.', 'woocommerce-gateway-stripe' ) ); /* phpcs:ignore WordPress.XSS.EscapeOutput.OutputNotEscaped, WordPress.Security.EscapeOutput.OutputNotEscaped */ ?></td>
+				<td class="help"><?php echo wc_help_tip( esc_html__( 'Whether the Stripe account is connected via OAuth.', 'woocommerce-gateway-stripe' ) ); /* phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped */ ?></td>
 				<td>
 					<?php
 					$stripe_connect  = woocommerce_gateway_stripe()->connect;
@@ -118,7 +120,7 @@ class WC_Stripe_Status {
 			</tr>
 			<tr>
 				<td data-export-label="Sync Enabled"><?php esc_html_e( 'Sync Enabled', 'woocommerce-gateway-stripe' ); ?>:</td>
-				<td class="help"><?php echo wc_help_tip( esc_html__( 'Whether the payment methods are synced between Stripe dashboard and the plugin.', 'woocommerce-gateway-stripe' ) ); /* phpcs:ignore WordPress.XSS.EscapeOutput.OutputNotEscaped, WordPress.Security.EscapeOutput.OutputNotEscaped */ ?></td>
+				<td class="help"><?php echo wc_help_tip( esc_html__( 'Whether the payment methods are synced between Stripe dashboard and the plugin.', 'woocommerce-gateway-stripe' ) ); /* phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped */ ?></td>
 				<td>
 					<?php
 					$is_pmc_enabled = 'yes' === $this->gateway->get_option( 'pmc_enabled', 'no' );
@@ -132,7 +134,7 @@ class WC_Stripe_Status {
 			</tr>
 			<tr>
 				<td data-export-label="Optimized Checkout Enabled"><?php esc_html_e( 'Optimized Checkout Enabled', 'woocommerce-gateway-stripe' ); ?>:</td>
-				<td class="help"><?php echo wc_help_tip( esc_html__( 'Whether the Optimized Checkout Suite is enabled.', 'woocommerce-gateway-stripe' ) ); /* phpcs:ignore WordPress.XSS.EscapeOutput.OutputNotEscaped, WordPress.Security.EscapeOutput.OutputNotEscaped */ ?></td>
+				<td class="help"><?php echo wc_help_tip( esc_html__( 'Whether the Optimized Checkout Suite is enabled.', 'woocommerce-gateway-stripe' ) ); /* phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped */ ?></td>
 				<td>
 					<?php
 					$is_oc_enabled = 'yes' === $this->gateway->get_option( 'optimized_checkout_element', 'no' );
@@ -146,17 +148,25 @@ class WC_Stripe_Status {
 			</tr>
 			<tr>
 				<td data-export-label="Enabled Payment Methods"><?php esc_html_e( 'Enabled Payment Methods', 'woocommerce-gateway-stripe' ); ?>:</td>
-				<td class="help"><?php echo wc_help_tip( esc_html__( 'What payment methods are enabled for the store.', 'woocommerce-gateway-stripe' ) ); /* phpcs:ignore WordPress.XSS.EscapeOutput.OutputNotEscaped, WordPress.Security.EscapeOutput.OutputNotEscaped */ ?></td>
+				<td class="help"><?php echo wc_help_tip( esc_html__( 'What payment methods are enabled for the store.', 'woocommerce-gateway-stripe' ) ); /* phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped */ ?></td>
 				<td><?php echo esc_html( implode( ',', $this->gateway->get_upe_enabled_payment_method_ids() ) ); ?></td>
 			</tr>
 			<tr>
 				<td data-export-label="Express Checkout"><?php esc_html_e( 'Express Checkout', 'woocommerce-gateway-stripe' ); ?>:</td>
-				<td class="help"><?php echo wc_help_tip( esc_html__( 'Whether Express Checkout is enabled.', 'woocommerce-gateway-stripe' ) ); /* phpcs:ignore WordPress.XSS.EscapeOutput.OutputNotEscaped, WordPress.Security.EscapeOutput.OutputNotEscaped */ ?></td>
+				<td class="help"><?php echo wc_help_tip( esc_html__( 'Whether Express Checkout is enabled.', 'woocommerce-gateway-stripe' ) ); /* phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped */ ?></td>
 				<td>
 					<mark class="yes"><span class="dashicons dashicons-yes"></span>
 					<?php
 					if ( $express_checkout_helper->is_express_checkout_enabled() ) {
-						$express_checkout_enabled_locations = $express_checkout_helper->get_button_locations();
+						$express_checkout_enabled_locations = array_values(
+							array_unique(
+								array_merge(
+									$express_checkout_helper->get_button_locations( 'apple_pay_google_pay' ),
+									$express_checkout_helper->get_button_locations( 'link' ),
+									$express_checkout_helper->get_button_locations( 'amazon_pay' )
+								)
+							)
+						);
 						$express_checkout_enabled_locations = empty( $express_checkout_enabled_locations ) ? 'no locations enabled' : implode( ',', $express_checkout_enabled_locations );
 						echo esc_html__( 'Enabled', 'woocommerce-gateway-stripe' );
 						echo ' (' . esc_html( $express_checkout_enabled_locations ) . ')';
@@ -169,7 +179,7 @@ class WC_Stripe_Status {
 			</tr>
 			<tr>
 				<td data-export-label="Auth and Capture"><?php esc_html_e( 'Auth and Capture Enabled', 'woocommerce-gateway-stripe' ); ?>:</td>
-				<td class="help"><?php echo wc_help_tip( esc_html__( 'Whether the store has the Auth & Capture feature enabled.', 'woocommerce-gateway-stripe' ) ); /* phpcs:ignore WordPress.XSS.EscapeOutput.OutputNotEscaped, WordPress.Security.EscapeOutput.OutputNotEscaped */ ?></td>
+				<td class="help"><?php echo wc_help_tip( esc_html__( 'Whether the store has the Auth & Capture feature enabled.', 'woocommerce-gateway-stripe' ) ); /* phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped */ ?></td>
 				<td>
 					<?php
 					$auth_capture_enabled = $this->gateway->is_automatic_capture_enabled();
@@ -184,7 +194,7 @@ class WC_Stripe_Status {
 			</tr>
 			<tr>
 				<td data-export-label="Logging"><?php esc_html_e( 'Logging Enabled', 'woocommerce-gateway-stripe' ); ?>:</td>
-				<td class="help"><?php echo wc_help_tip( esc_html__( 'Whether debug logging is enabled and working or not.', 'woocommerce-gateway-stripe' ) ); /* phpcs:ignore WordPress.XSS.EscapeOutput.OutputNotEscaped, WordPress.Security.EscapeOutput.OutputNotEscaped */ ?></td>
+				<td class="help"><?php echo wc_help_tip( esc_html__( 'Whether debug logging is enabled and working or not.', 'woocommerce-gateway-stripe' ) ); /* phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped */ ?></td>
 				<td>
 					<?php
 					$can_log = WC_Stripe_Logger::can_log();
@@ -206,6 +216,8 @@ class WC_Stripe_Status {
 	 * Add Stripe tools to the Woo debug tools.
 	 *
 	 * @param array $tools List of current available tools.
+	 *
+	 * @return array
 	 */
 	public function debug_tools( $tools ) {
 		if ( WC_Stripe_Subscriptions_Helper::is_subscriptions_enabled() ) {
@@ -264,6 +276,7 @@ class WC_Stripe_Status {
 							'a'      => [
 								'href'   => [],
 								'target' => [],
+								'rel'    => [],
 							],
 							'strong' => [],
 							'br'     => [],

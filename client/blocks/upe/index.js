@@ -2,10 +2,11 @@ import {
 	registerPaymentMethod,
 	registerExpressPaymentMethod,
 } from '@woocommerce/blocks-registry';
+import jQuery from 'jquery';
+import { initializeVoucherAndWalletConfirmation } from '../../stripe-utils/voucher-wallet-confirmation';
 import {
 	PAYMENT_METHOD_AFFIRM,
 	PAYMENT_METHOD_AMAZON_PAY,
-	PAYMENT_METHOD_GIROPAY,
 	PAYMENT_METHOD_KLARNA,
 	PAYMENT_METHOD_LINK,
 } from '../../stripe-utils/constants';
@@ -23,6 +24,7 @@ import {
 	populateOrderAttributionInputs,
 } from 'wcstripe/blocks/utils';
 import './styles.scss';
+import 'wcstripe/blocks/express-checkout/styles.scss';
 import { upeElement } from 'wcstripe/blocks/upe/upe-element';
 
 const api = new WCStripeAPI(
@@ -35,14 +37,14 @@ const api = new WCStripeAPI(
 	}
 );
 
+jQuery( () => {
+	initializeVoucherAndWalletConfirmation( api );
+} );
+
 const paymentMethodsConfig =
 	getBlocksConfiguration()?.paymentMethodsConfig ?? {};
 
-const methodsToFilter = [
-	PAYMENT_METHOD_AMAZON_PAY,
-	PAYMENT_METHOD_LINK,
-	PAYMENT_METHOD_GIROPAY, // Skip giropay as it was deprecated by Jun, 30th 2024.
-];
+const methodsToFilter = [ PAYMENT_METHOD_AMAZON_PAY, PAYMENT_METHOD_LINK ];
 
 // Filter out some BNPLs when other official extensions are present.
 if ( getBlocksConfiguration()?.hasAffirmGatewayPlugin ) {
@@ -59,14 +61,16 @@ Object.entries( paymentMethodsConfig )
 	} );
 
 // Register Express Checkout Elements.
-if (
-	getBlocksConfiguration()?.isAmazonPayAvailable && // Hide behind feature flag so the editor does not show the button.
-	getBlocksConfiguration()?.isAmazonPayEnabled
-) {
+if ( getBlocksConfiguration()?.isAmazonPayEnabled ) {
 	registerExpressPaymentMethod( expressCheckoutElementAmazonPay( api ) );
 }
-if ( getBlocksConfiguration()?.isExpressCheckoutEnabled ) {
+// Not `isExpressCheckoutEnabled`: that aggregate is true when any wallet's locations
+// cover this page, which would register Apple/Google Pay on pages where only another
+// wallet (e.g. Amazon Pay) is enabled.
+if ( getBlocksConfiguration()?.isApplePayEnabled ) {
 	registerExpressPaymentMethod( expressCheckoutElementApplePay( api ) );
+}
+if ( getBlocksConfiguration()?.isGooglePayEnabled ) {
 	registerExpressPaymentMethod( expressCheckoutElementGooglePay( api ) );
 }
 if ( getBlocksConfiguration()?.isLinkEnabled ) {

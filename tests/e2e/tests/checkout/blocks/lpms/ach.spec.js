@@ -1,14 +1,17 @@
-import { test, expect } from '@playwright/test';
+import { test } from '@playwright/test';
 import { randomUUID } from 'crypto';
 import config from 'config';
 import { admin, payments, api, user } from '../../../../utils';
 
 const {
+	clickPlaceOrder,
 	emptyCart,
 	setupCart,
 	setupBlocksCheckout,
 	fillACHBankDetails,
 	setupACHCheckout,
+	tickSavePaymentMethodBlocks,
+	waitForOrderReceivedPage,
 } = payments;
 
 test.describe( 'ACH payment tests @blocks', () => {
@@ -48,11 +51,8 @@ test.describe( 'ACH payment tests @blocks', () => {
 		await setupACHCheckout( page, 'blocks' );
 		await fillACHBankDetails( page );
 
-		await page.locator( 'text=Place order' ).click();
-		await page.waitForURL( '**/checkout/order-received/**' );
-		await expect( page.locator( 'h1.entry-title' ) ).toHaveText(
-			'Order received'
-		);
+		await clickPlaceOrder( page );
+		await waitForOrderReceivedPage( page );
 	} );
 
 	test( 'customer can save and reuse ACH payment method @smoke', async ( {
@@ -67,17 +67,10 @@ test.describe( 'ACH payment tests @blocks', () => {
 			);
 			await setupACHCheckout( page, 'blocks' );
 			await fillACHBankDetails( page );
-			await page
-				.locator(
-					'.wc-block-components-payment-methods__save-card-info'
-				)
-				.click();
+			await tickSavePaymentMethodBlocks( page );
 
-			await page.locator( 'text=Place order' ).click();
-			await page.waitForURL( '**/checkout/order-received/**' );
-			await expect( page.locator( 'h1.entry-title' ) ).toHaveText(
-				'Order received'
-			);
+			await clickPlaceOrder( page );
+			await waitForOrderReceivedPage( page );
 		} );
 
 		// Second order - Use saved payment method
@@ -93,11 +86,8 @@ test.describe( 'ACH payment tests @blocks', () => {
 				.filter( { hasText: 'Checking account ending in' } )
 				.click();
 
-			await page.locator( 'text=Place order' ).click();
-			await page.waitForURL( '**/checkout/order-received/**' );
-			await expect( page.locator( 'h1.entry-title' ) ).toHaveText(
-				'Order received'
-			);
+			await clickPlaceOrder( page );
+			await waitForOrderReceivedPage( page );
 		} );
 	} );
 } );

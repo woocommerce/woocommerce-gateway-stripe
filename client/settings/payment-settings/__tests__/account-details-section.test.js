@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { act } from 'react';
 import { screen, render } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import AccountDetailsSection from '../account-details-section';
@@ -19,6 +19,7 @@ jest.mock( 'wcstripe/data', () => ( {
 	useEnabledPaymentMethodIds: jest.fn(),
 	useTestMode: jest.fn(),
 	useUpeTitle: jest.fn().mockReturnValue( [] ),
+	useIsPMCEnabled: jest.fn().mockReturnValue( false ),
 } ) );
 
 jest.mock( 'wcstripe/data/account-keys/hooks', () => ( {
@@ -201,6 +202,38 @@ describe( 'AccountDetailsSection', () => {
 		expect( stripeAccountId ).toBeInTheDocument();
 	} );
 
+	it( 'should show account display name above account ID when available', () => {
+		useAccount.mockReturnValue( {
+			data: {
+				webhook_url: 'example.com',
+				account: {
+					id: 'acct_123',
+					email: 'test@example.com',
+					settings: {
+						dashboard: {
+							display_name: 'My Test Store',
+						},
+					},
+					testmode: false,
+				},
+				configured_webhook_urls: {
+					live: 'example.com',
+					test: 'example.com',
+				},
+				oauth_connections: {
+					live: { connected: true },
+					test: { connected: true },
+				},
+			},
+		} );
+		useTestMode.mockReturnValue( [ false, jest.fn() ] );
+
+		render( <AccountDetailsSection setModalType={ setModalTypeMock } /> );
+
+		expect( screen.getByText( /acct_123/i ) ).toBeInTheDocument();
+		expect( screen.getByText( /My Test Store/i ) ).toBeInTheDocument();
+	} );
+
 	describe( 'Refresh account functionality', () => {
 		beforeEach( () => {
 			useAccount.mockReturnValue( {
@@ -234,7 +267,10 @@ describe( 'AccountDetailsSection', () => {
 			const menuButton = screen.getByLabelText(
 				'Edit details or disconnect account'
 			);
-			await userEvent.click( menuButton );
+			// The menu finishes positioning itself after the click resolves.
+			await act( async () => {
+				await userEvent.click( menuButton );
+			} );
 
 			// Check if refresh option exists
 			const refreshButton = screen.getByRole( 'menuitem', {

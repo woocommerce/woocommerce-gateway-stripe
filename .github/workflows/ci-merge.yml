@@ -39,8 +39,9 @@ jobs:
     needs: qit-tests
     name: Handle cancellation
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: slackapi/slack-github-action@485a9d42d3a73031f12ec201c457e2162c45d02d # v2.0.0
+      - uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
           webhook-type: webhook-trigger
@@ -55,8 +56,9 @@ jobs:
     needs: qit-tests
     name: Handle failure
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: slackapi/slack-github-action@485a9d42d3a73031f12ec201c457e2162c45d02d # v2.0.0
+      - uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
           webhook-type: webhook-trigger

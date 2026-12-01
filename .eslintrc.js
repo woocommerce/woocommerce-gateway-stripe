@@ -10,7 +10,6 @@ module.exports = {
 		Backbone: false,
 		jQuery: false,
 		wp: false,
-		__PAYMENT_METHOD_FEES_ENABLED: false,
 	},
 	env: {
 		browser: true,
@@ -68,11 +67,23 @@ module.exports = {
 				allowedTextDomain: 'woocommerce-gateway-stripe',
 			},
 		],
+		// The package entry point bundles every icon (~94 KB), even if only one is used.
+		'no-restricted-syntax': [
+			'error',
+			{
+				selector: 'ImportDeclaration[source.value=/^gridicons$/]',
+				message:
+					"Do not import whole Gridicons, import them individually with 'gridicons/dist/icon-name'.",
+			},
+		],
 	},
 	settings: {
 		react: {
 			version: 'detect',
 		},
+		// Tests run on the Jest bundled with @wordpress/scripts, which this
+		// plugin cannot find from the project root to detect the version.
+		jest: { version: 30 },
 		'import/resolver': { webpack: {} },
 		jsdoc: { mode: 'typescript' },
 		// List of modules that are externals in our webpack config.
@@ -81,6 +92,7 @@ module.exports = {
 		'import/core-modules': [
 			'@woocommerce/blocks-checkout',
 			'@woocommerce/blocks-registry',
+			'@woocommerce/currency',
 			'@woocommerce/settings',
 			'@wordpress/i18n',
 			'@wordpress/is-shallow-equal',

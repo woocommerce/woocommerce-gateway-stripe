@@ -10,6 +10,7 @@ import {
 } from 'wcstripe/settings/payment-settings/constants';
 
 jest.mock( '@wordpress/data' );
+jest.mock( 'wcstripe/utils/navigation' );
 
 jest.mock( '@wordpress/api-fetch' );
 
@@ -37,23 +38,13 @@ useDispatch.mockImplementation( ( storeName ) => {
 const setShowPromotionalBanner = jest.fn();
 
 describe( 'PromotionalBanner', () => {
-	// Keep the original function.
-	const reload = window.location.reload;
 	beforeEach( () => {
-		Object.defineProperty( window, 'location', {
-			value: { reload: jest.fn() },
-		} );
-		global.wc_stripe_settings_params = { are_apms_deprecated: false };
 		apiFetch.mockImplementation(
 			jest.fn( () => Promise.resolve( { data: {} } ) )
 		);
 	} );
 
 	afterEach( () => {
-		// Set the original function back to keep further tests working as expected.
-		Object.defineProperty( window, 'location', {
-			value: { reload },
-		} );
 		jest.restoreAllMocks();
 	} );
 
@@ -74,6 +65,8 @@ describe( 'PromotionalBanner', () => {
 		const dismissButton = screen.getByTestId( 'dismiss' );
 
 		await userEvent.click( dismissButton );
+		// Flush the dismissNotice promise chain (.then → .catch → .finally).
+		await new Promise( process.nextTick );
 
 		expect( setShowPromotionalBanner ).toHaveBeenCalledWith( false );
 	} );

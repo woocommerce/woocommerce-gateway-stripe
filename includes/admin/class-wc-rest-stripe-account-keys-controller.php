@@ -14,13 +14,6 @@ defined( 'ABSPATH' ) || exit;
  */
 class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Controller {
 	/**
-	 * The option name for the Stripe gateway settings.
-	 *
-	 * @deprecated 8.7.0
-	 */
-	const STRIPE_GATEWAY_SETTINGS_OPTION_NAME = 'woocommerce_stripe_settings';
-
-	/**
 	 * Endpoint path.
 	 *
 	 * @var string
@@ -45,6 +38,8 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 
 	/**
 	 * Configure REST API routes.
+	 *
+	 * @return void
 	 */
 	public function register_routes() {
 		register_rest_route(
@@ -64,34 +59,39 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 				'callback'            => [ $this, 'set_account_keys' ],
 				'permission_callback' => [ $this, 'check_permission' ],
 				'args'                => [
-					'publishable_key'      => [
+					'publishable_key'        => [
 						'description'       => __( 'Your Stripe API Publishable key, obtained from your Stripe dashboard.', 'woocommerce-gateway-stripe' ),
 						'type'              => 'string',
 						'validate_callback' => [ $this, 'validate_publishable_key' ],
 					],
-					'secret_key'           => [
+					'secret_key'             => [
 						'description'       => __( 'Your Stripe API Secret, obtained from your Stripe dashboard.', 'woocommerce-gateway-stripe' ),
 						'type'              => 'string',
 						'validate_callback' => [ $this, 'validate_secret_key' ],
 					],
-					'webhook_secret'       => [
+					'webhook_secret'         => [
 						'description'       => __( 'Your Stripe webhook endpoint URL, obtained from your Stripe dashboard.', 'woocommerce-gateway-stripe' ),
 						'type'              => 'string',
 						'validate_callback' => 'rest_validate_request_arg',
 					],
-					'test_publishable_key' => [
+					'test_publishable_key'   => [
 						'description'       => __( 'Your Stripe testing API Publishable key, obtained from your Stripe dashboard.', 'woocommerce-gateway-stripe' ),
 						'type'              => 'string',
 						'validate_callback' => [ $this, 'validate_test_publishable_key' ],
 					],
-					'test_secret_key'      => [
+					'test_secret_key'        => [
 						'description'       => __( 'Your Stripe testing API Secret, obtained from your Stripe dashboard.', 'woocommerce-gateway-stripe' ),
 						'type'              => 'string',
 						'validate_callback' => [ $this, 'validate_test_secret_key' ],
 					],
-					'test_webhook_secret'  => [
+					'test_webhook_secret'    => [
 						'description'       => __( 'Your Stripe testing webhook endpoint URL, obtained from your Stripe dashboard.', 'woocommerce-gateway-stripe' ),
 						'type'              => 'string',
+						'validate_callback' => 'rest_validate_request_arg',
+					],
+					'deauthorize_connection' => [
+						'description'       => __( 'Whether to also revoke the Connect API keys issued for the account when disconnecting.', 'woocommerce-gateway-stripe' ),
+						'type'              => 'boolean',
 						'validate_callback' => 'rest_validate_request_arg',
 					],
 				],
@@ -174,17 +174,17 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 	}
 
 	private function mask_key_value( $value ): string {
-		return substr( $value, 0, 10 ) . str_repeat( '*', 50 ) . substr( $value, -2 );
+		return WC_Stripe_Helper::mask_key_value( $value );
 	}
 
 	/**
 	 * Validate stripe publishable keys and secrets. Allow empty string to erase key.
 	 * Also validates against explicit key prefixes based on live/test environment.
 	 *
-	 * @param mixed           $value
-	 * @param WP_REST_Request $request
-	 * @param string          $param
-	 * @param array $validate_options
+	 * @param mixed           $param            The parameter value to validate.
+	 * @param WP_REST_Request $request          The request object.
+	 * @param string          $key              The parameter key.
+	 * @param array           $validate_options Validation options with 'regex' and 'error_message'.
 	 * @return true|WP_Error
 	 */
 	private function validate_stripe_param( $param, $request, $key, $validate_options ) {
@@ -198,6 +198,14 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 		return true;
 	}
 
+	/**
+	 * Validates a publishable key.
+	 *
+	 * @param mixed           $param The parameter value to validate.
+	 * @param WP_REST_Request $request The request object.
+	 * @param string          $key The parameter key.
+	 * @return true|WP_Error
+	 */
 	public function validate_publishable_key( $param, $request, $key ) {
 		return $this->validate_stripe_param(
 			$param,
@@ -210,6 +218,14 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 		);
 	}
 
+	/**
+	 * Validates a secret key.
+	 *
+	 * @param mixed           $param The parameter value to validate.
+	 * @param WP_REST_Request $request The request object.
+	 * @param string          $key The parameter key.
+	 * @return true|WP_Error
+	 */
 	public function validate_secret_key( $param, $request, $key ) {
 		return $this->validate_stripe_param(
 			$param,
@@ -222,6 +238,14 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 		);
 	}
 
+	/**
+	 * Validates a test publishable key.
+	 *
+	 * @param mixed           $param   The parameter value to validate.
+	 * @param WP_REST_Request $request The request object.
+	 * @param string          $key     The parameter key.
+	 * @return true|WP_Error
+	 */
 	public function validate_test_publishable_key( $param, $request, $key ) {
 		return $this->validate_stripe_param(
 			$param,
@@ -234,6 +258,14 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 		);
 	}
 
+	/**
+	 * Validates a test secret key.
+	 *
+	 * @param mixed           $param   The parameter value to validate.
+	 * @param WP_REST_Request $request The request object.
+	 * @param string          $key     The parameter key.
+	 * @return true|WP_Error
+	 */
 	public function validate_test_secret_key( $param, $request, $key ) {
 		return $this->validate_stripe_param(
 			$param,
@@ -250,6 +282,7 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 	 * Update the data.
 	 *
 	 * @param WP_REST_Request $request Full data about the request.
+	 * @return WP_REST_Response
 	 */
 	public function set_account_keys( WP_REST_Request $request ) {
 		$settings       = WC_Stripe_Helper::get_stripe_settings();
@@ -269,20 +302,32 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 							&& ! $settings['test_publishable_key']
 							&& ! $settings['test_secret_key'];
 
+		// Stripe needs the existing key to delete webhooks before optional revocation invalidates it.
+		$settings = WC_Stripe::get_instance()->webhook_settings->decommission_for_key_change( $current_account_keys, $settings, [ 'live', 'test' ] );
+
 		if ( $is_deleting_account ) {
+			// Resolving the account for Tracks still requires valid keys before revocation.
+			$this->record_manual_account_keys_tracks_event( 'wcstripe_stripe_disconnected', WC_Stripe_Mode::is_test() ? 'test' : 'live', $settings );
+
+			// Revocation must run before the stored credentials are cleared
+			if ( $request->get_param( 'deauthorize_connection' ) ) {
+				$results      = WC_Stripe::get_instance()->connect->deauthorize_oauth_connections();
+				$failed_modes = array_keys( $results, false, true );
+				if ( $failed_modes ) {
+					// The settings screen reloads after disconnecting, so an in-memory
+					// notice would disappear along with the credentials needed to retry.
+					$previous_modes = (array) get_option( 'wc_stripe_oauth_deauthorization_failed_modes', [] );
+					update_option( 'wc_stripe_oauth_deauthorization_failed_modes', array_values( array_unique( array_merge( $previous_modes, $failed_modes ) ) ), false );
+				}
+			}
+
 			$settings['enabled']              = 'no';
 			$settings['connection_type']      = '';
 			$settings['pmc_enabled']          = '';
 			$settings['test_connection_type'] = '';
 			$settings['refresh_token']        = '';
 			$settings['test_refresh_token']   = '';
-			$this->record_manual_account_disconnect_track_event( WC_Stripe_Mode::is_test() );
-		} else {
-			$this->record_manual_account_key_update_track_event( WC_Stripe_Mode::is_test() );
 		}
-
-		// Before saving the settings, decommission any previously automatically configured webhook endpoint.
-		$settings = $this->decommission_configured_webhook_after_key_update( $settings, $current_account_keys );
 
 		WC_Stripe_Helper::update_main_stripe_settings( $settings );
 
@@ -292,8 +337,14 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 			|| $current_account_keys['test_publishable_key'] !== $settings['test_publishable_key']
 			|| $current_account_keys['test_secret_key'] !== $settings['test_secret_key'] ) {
 
-			$upe_gateway = new WC_Stripe_UPE_Payment_Gateway();
-			$upe_gateway->update_enabled_payment_methods( [ WC_Stripe_Payment_Methods::CARD, WC_Stripe_Payment_Methods::LINK ] );
+			$upe_gateway  = new WC_Stripe_UPE_Payment_Gateway();
+			$reset_result = $upe_gateway->update_enabled_payment_methods( [ WC_Stripe_Payment_Methods::CARD, WC_Stripe_Payment_Methods::LINK ] );
+			if ( is_wp_error( $reset_result ) ) {
+				WC_Stripe_Logger::error(
+					'Failed to reset payment methods after API key change',
+					[ 'error' => $reset_result->get_error_message() ]
+				);
+			}
 
 			WC_Stripe::get_instance()->connect->clear_caches_after_key_update();
 		}
@@ -302,6 +353,17 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 
 		// Gives an instant reply if the connection was successful or not + rebuild the cache for the next request
 		$account = $this->account->get_cached_account_data();
+
+		// Record separate events for updated live and test keys after we have the keys in the database.
+		if ( ! $is_deleting_account ) {
+			if ( ! empty( $account['id'] ) ) {
+				delete_option( 'wc_stripe_oauth_deauthorization_failed_modes' );
+			}
+
+			foreach ( $this->get_modes_with_changed_keys( $current_account_keys, $settings ) as $mode ) {
+				$this->record_manual_account_keys_tracks_event( 'wcstripe_stripe_keys_updated', $mode, $settings );
+			}
+		}
 
 		return new WP_REST_Response( $account, 200 );
 	}
@@ -314,6 +376,7 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 	 * data (except for masked keys, for those the original value from settings is used)
 	 *
 	 * @param WP_REST_Request $request Full data about the request.
+	 * @return WP_REST_Response
 	 */
 	public function test_account_keys( WP_REST_Request $request ) {
 		$live_mode   = wc_clean( wp_unslash( $request->get_param( 'live_mode' ) ) );
@@ -329,7 +392,10 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 			$secret = $settings[ $live_mode ? 'secret_key' : 'test_secret_key' ];
 		}
 
-		$response = wp_safe_remote_post(
+		// Use wp_remote_post() instead of wp_safe_remote_post() as we have a hard-coded URL
+		// and the safe version fails when there are DNS resolution issues.
+		// See https://github.com/woocommerce/woocommerce-gateway-stripe/issues/4801
+		$response = wp_remote_post(
 			'https://api.stripe.com/v1/tokens',
 			[
 				'method'  => 'POST',
@@ -345,7 +411,10 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 		$response_data = json_decode( $response['body'] );
 		$token_id      = $response_data->id;
 
-		$response = wp_safe_remote_get(
+		// Use wp_remote_get() instead of wp_safe_remote_get() as we have a hard-coded URL
+		// and the safe version fails when there are DNS resolution issues.
+		// See https://github.com/woocommerce/woocommerce-gateway-stripe/issues/4801
+		$response = wp_remote_get(
 			'https://api.stripe.com/v1/tokens/' . $token_id,
 			[
 				'method'  => 'GET',
@@ -367,11 +436,19 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 	 * The webhook secret will be stored in the settings.
 	 *
 	 * @param WP_REST_Request $request Data about the request.
+	 * @return WP_REST_Response
 	 */
 	public function configure_webhooks( WP_REST_Request $request ) {
 		$live_mode      = wc_clean( wp_unslash( $request->get_param( 'live_mode' ) ) );
 		$environment    = $live_mode ? 'live' : 'test';
 		$rate_limit_key = "wc-stripe-configure-{$environment}-webhooks-" . get_current_user_id();
+		$settings       = WC_Stripe_Helper::get_stripe_settings();
+		$secret_key     = $settings[ 'live' === $environment ? 'secret_key' : 'test_secret_key' ] ?? '';
+
+		// Without a key for this mode, get_secret_key() would use the active mode's key and target the wrong account.
+		if ( ! is_string( $secret_key ) || empty( $secret_key ) ) {
+			return new WP_REST_Response( [ 'message' => __( 'Cannot configure webhooks: no Stripe API secret key is saved for the requested mode.', 'woocommerce-gateway-stripe' ) ], 400 );
+		}
 
 		// Prevent users from setting up webhooks too frequently.
 		if ( WC_Rate_Limiter::retried_too_soon( $rate_limit_key ) ) {
@@ -381,7 +458,7 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 		WC_Rate_Limiter::set_rate_limit( $rate_limit_key, 60 );
 
 		try {
-			$response = $this->account->configure_webhooks( $environment );
+			$response = WC_Stripe::get_instance()->webhook_settings->maybe_autoconfigure_webhooks( $environment, true );
 		} catch ( Exception $e ) {
 			return new WP_REST_Response( [ 'message' => $e->getMessage() ], 400 );
 		} finally {
@@ -399,72 +476,67 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 	}
 
 	/**
-	 * Decommissions the configured Webhook if the user is removing their secret key.
-	 * This is to avoid leaving orphaned Webhooks in the Stripe account.
+	 * Returns the modes whose publishable or secret key differs between two key sets.
 	 *
-	 * @param array $settings             The current settings.
-	 * @param array $current_account_keys The current account keys.
+	 * Falls back to the active mode when neither mode's keys changed, e.g. when only a webhook
+	 * secret was submitted, so the keys-updated event still describes the account in use.
 	 *
-	 * @return array The updated settings. The webhook data will be removed if the webhook was decommissioned.
+	 * @param array $keys_before Key settings before the update.
+	 * @param array $keys_after  Key settings after the update.
+	 * @return string[] Any of 'live' and 'test'.
 	 */
-	private function decommission_configured_webhook_after_key_update( $settings, $current_account_keys ) {
-		$key_data = [
-			'live' => [
-				'secret_key'     => $settings['secret_key'] ?? '',
-				'webhook_data'   => $settings['webhook_data'] ?? '',
-				'current_secret' => $current_account_keys['secret_key'] ?? '',
-			],
-			'test' => [
-				'secret_key'     => $settings['test_secret_key'] ?? '',
-				'webhook_data'   => $settings['test_webhook_data'] ?? '',
-				'current_secret' => $current_account_keys['test_secret_key'] ?? '',
-			],
+	private function get_modes_with_changed_keys( array $keys_before, array $keys_after ): array {
+		$modes = [];
+
+		foreach ( [
+			'live' => '',
+			'test' => 'test_',
+		] as $mode => $prefix ) {
+			foreach ( [ 'publishable_key', 'secret_key' ] as $key ) {
+				if ( ( $keys_before[ $prefix . $key ] ?? '' ) !== ( $keys_after[ $prefix . $key ] ?? '' ) ) {
+					$modes[] = $mode;
+					break;
+				}
+			}
+		}
+
+		if ( [] !== $modes ) {
+			return $modes;
+		}
+
+		return [ WC_Stripe_Mode::is_test() ? 'test' : 'live' ];
+	}
+
+	/**
+	 * Records a Tracks event for a manual account keys change, describing the given mode: whether
+	 * it is test mode, its connection type as stored in $settings, and the account its keys
+	 * currently resolve to.
+	 *
+	 * @param string $event_name 'wcstripe_stripe_disconnected' when the keys were removed, 'wcstripe_stripe_keys_updated' otherwise.
+	 * @param string $mode       The mode the event is about, 'live' or 'test'.
+	 * @param array  $settings   The Stripe settings holding the connection type for the mode.
+	 * @return void
+	 */
+	private function record_manual_account_keys_tracks_event( string $event_name, string $mode, array $settings ) {
+		if ( ! WC_Stripe_Tracks::is_tracking_enabled() ) {
+			return;
+		}
+
+		$connection_type = $settings[ 'test' === $mode ? 'test_connection_type' : 'connection_type' ] ?? '';
+
+		$event_props = [
+			'connection_type' => is_string( $connection_type ) ? $connection_type : '',
+			// Intentionally override `is_test_mode` based on $mode rather than on the current site mode.
+			'is_test_mode'    => 'test' === $mode,
 		];
 
-		foreach ( $key_data as $mode => $keys ) {
-			// If there's no webhook ID or secret key, we can skip.
-			if ( empty( $keys['webhook_data'] ) || empty( $keys['current_secret'] ) ) {
-				continue;
-			}
-
-			// If the user is removing or changing their secret key, we should decommission the webhook.
-			if ( empty( $keys['secret_key'] ) || $keys['secret_key'] !== $keys['webhook_data']['secret'] ) {
-				// Set the appropriate secret key to the mode (live vs test) so we can send the request.
-				WC_Stripe_API::set_secret_key( $keys['webhook_data']['secret'] );
-				WC_Stripe_API::request( [], 'webhook_endpoints/' . $keys['webhook_data']['id'], 'DELETE' );
-
-				// Update the webhook settings now that the webhook has been decommissioned.
-				$settings[ 'live' === $mode ? 'webhook_data' : 'test_webhook_data' ]     = [];
-				$settings[ 'live' === $mode ? 'webhook_secret' : 'test_webhook_secret' ] = '';
-			}
+		$account_data = $this->account->get_cached_account_data( $mode );
+		if ( is_string( $account_data['id'] ?? null ) ) {
+			$event_props['account_id'] = $account_data['id'];
 		}
 
-		return $settings;
-	}
+		$event_props = WC_Stripe_Tracks::add_default_event_properties( $event_props );
 
-	/**
-	 * Records a track event when the keys of an account are manually removed (account disconnected).
-	 *
-	 * @param bool $is_test_mode Whether the keys are test ones.
-	 */
-	private function record_manual_account_disconnect_track_event( bool $is_test_mode ) {
-		if ( ! function_exists( 'wc_admin_record_tracks_event' ) ) {
-			return;
-		}
-
-		wc_admin_record_tracks_event( 'wcstripe_stripe_disconnected', [ 'is_test_mode' => $is_test_mode ] );
-	}
-
-	/**
-	 * Records a track event when the keys of an account are manually updated.
-	 *
-	 * @param bool $is_test_mode Whether the keys are test ones.
-	 */
-	private function record_manual_account_key_update_track_event( bool $is_test_mode ) {
-		if ( ! function_exists( 'wc_admin_record_tracks_event' ) ) {
-			return;
-		}
-
-		wc_admin_record_tracks_event( 'wcstripe_stripe_keys_updated', [ 'is_test_mode' => $is_test_mode ] );
+		wc_admin_record_tracks_event( $event_name, $event_props );
 	}
 }

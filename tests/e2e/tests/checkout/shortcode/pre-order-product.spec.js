@@ -7,7 +7,8 @@ import { isPluginInstalled } from '../../../utils/plugin-utils';
 const {
 	setupShortcodeCheckout,
 	fillCreditCardDetailsShortcode,
-	clickAddToCartButton,
+	addProductToCartFromProductPageById,
+	waitForOrderReceivedPage,
 } = payments;
 
 let productId;
@@ -31,8 +32,11 @@ test.afterAll( async () => {
 test( 'customer can purchase a pre-order product @pre-orders', async ( {
 	page,
 } ) => {
-	await page.goto( `?p=${ productId }` );
-	await clickAddToCartButton( page, 'Pre-order now' );
+	await addProductToCartFromProductPageById(
+		page,
+		productId,
+		'Pre-order now'
+	);
 
 	const randomString = randomUUID();
 	// Subscriptions will create an account for this checkout, we need a random email.
@@ -47,10 +51,10 @@ test( 'customer can purchase a pre-order product @pre-orders', async ( {
 	await setupShortcodeCheckout( page, customerData );
 	await fillCreditCardDetailsShortcode( page, config.get( 'cards.basic' ) );
 
-	await page.locator( 'text="Place pre-order now"' ).click();
-	await page.waitForURL( '**/checkout/order-received/**' );
-
-	await expect( page.locator( 'h1.entry-title' ) ).toHaveText(
-		'Order received'
-	);
+	const placePreOrderButton = page.getByRole( 'button', {
+		name: 'Place pre-order now',
+	} );
+	await expect( placePreOrderButton ).toBeEnabled();
+	await placePreOrderButton.dispatchEvent( 'click' );
+	await waitForOrderReceivedPage( page );
 } );

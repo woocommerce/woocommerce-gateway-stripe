@@ -2,6 +2,12 @@ includes:
 	- phpstan-baseline.neon
 	- vendor/szepeviktor/phpstan-wordpress/extension.neon
 
+services:
+	-
+		class: WooCommerce\Stripe\PHPStan\PaymentMethodGatewayForwardingExtension
+		tags:
+			- phpstan.broker.methodsClassReflectionExtension
+
 parameters:
 	tmpDir: phpstan-tmp
 	level: 8
@@ -12,11 +18,34 @@ parameters:
 	bootstrapFiles:
 		- vendor/autoload.php
 		- vendor/php-stubs/woocommerce-stubs/woocommerce-stubs.php
+		- vendor/php-stubs/woocommerce-stubs/woocommerce-packages-stubs.php
 	scanDirectories:
 		- phpstan-stubs
+		- tests/phpunit/helpers
 	treatPhpDocTypesAsCertain: false
 	parallel:
 		maximumNumberOfProcesses: 4
 	ignoreErrors:
 		-
 			identifier: missingType.iterableValue
+		# The WordPress stubs declare WP_REST_Request as generic over its parameter shape
+		# (@phpstan-template T of array), so PHPStan asks every type hint to spell out
+		# WP_REST_Request<T>. Our REST handlers treat request params as mixed (get_param()
+		# or untyped array access) and never depend on a per-route param shape, so
+		# specifying T on every handler adds noise without adding safety.
+		-
+			message: '#generic class WP_REST_Request (but )?does not specify its types#'
+			identifier: missingType.generics
+		# WCS_Retry / WCS_Retry_Manager are provided by the WooCommerce Subscriptions plugin,
+		# which is an optional runtime dependency. The phpstan-stubs/ and tests/phpunit/helpers/
+		# stand-ins declare these methods so PHPStan can resolve the calls, but the defensive
+		# method_exists() guards still have to run at runtime in case an older Subscriptions
+		# release is installed without the methods.
+		-
+			message: '#^Call to function method_exists\(\) with WCS_Retry and ''get_time'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			path: includes/compat/class-wc-stripe-email-failed-authentication-retry.php
+		-
+			message: '#^Call to function method_exists\(\) with ''WCS_Retry_Manager'' and ''(is_retry_enabled|store)'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			path: includes/compat/trait-wc-stripe-subscriptions.php

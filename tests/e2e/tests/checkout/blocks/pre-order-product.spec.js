@@ -4,8 +4,13 @@ import config from 'config';
 import { api, payments, products } from '../../../utils';
 import { isPluginInstalled } from '../../../utils/plugin-utils';
 
-const { setupBlocksCheckout, fillCreditCardDetails, clickAddToCartButton } =
-	payments;
+const {
+	setupBlocksCheckout,
+	fillCreditCardDetails,
+	addProductToCartFromProductPageById,
+	clickPlaceOrder,
+	waitForOrderReceivedPage,
+} = payments;
 
 let productId;
 
@@ -28,8 +33,11 @@ test.afterAll( async () => {
 test( 'customer can purchase a pre-order product @blocks @pre-orders', async ( {
 	page,
 } ) => {
-	await page.goto( `?p=${ productId }` );
-	await clickAddToCartButton( page, 'Pre-order now' );
+	await addProductToCartFromProductPageById(
+		page,
+		productId,
+		'Pre-order now'
+	);
 
 	const randomString = randomUUID();
 	// Subscriptions will create an account for this checkout, we need a random email.
@@ -44,10 +52,7 @@ test( 'customer can purchase a pre-order product @blocks @pre-orders', async ( {
 	await setupBlocksCheckout( page, customerData );
 	await fillCreditCardDetails( page, config.get( 'cards.no-3ds' ) );
 
-	await page.locator( 'text="Place pre-order now"' ).click();
-	await page.waitForURL( '**/checkout/order-received/**' );
+	await clickPlaceOrder( page, 'Place pre-order now' );
 
-	await expect( page.locator( 'h1.entry-title' ) ).toHaveText(
-		'Order received'
-	);
+	await waitForOrderReceivedPage( page );
 } );

@@ -10,11 +10,46 @@ if ( ! defined( 'ABSPATH' ) ) {
 class WC_Stripe {
 
 	/**
-	 * The option name for the Stripe gateway settings.
+	 * The option name that stores the main Stripe gateway settings array.
 	 *
-	 * @deprecated 8.7.0
+	 * @since 10.9.0
 	 */
-	const STRIPE_GATEWAY_SETTINGS_OPTION_NAME = 'woocommerce_stripe_settings';
+	public const SETTINGS_OPTION_NAME = 'woocommerce_stripe_settings';
+
+	/**
+	 * The gateway form fields that hold credentials. Their values must only reach the client masked.
+	 */
+	private const SECRET_FORM_FIELDS = [ 'secret_key', 'test_secret_key', 'webhook_secret', 'test_webhook_secret' ];
+
+	/**
+	 * Get the Stripe settings option. Always returns an array.
+	 *
+	 * @since 10.9.0
+	 *
+	 * @return array
+	 */
+	public function get_settings(): array {
+		$settings = get_option( self::SETTINGS_OPTION_NAME, [] );
+
+		return is_array( $settings ) ? $settings : [];
+	}
+
+	/**
+	 * Persists the main Stripe settings.
+	 *
+	 * @since 10.9.0
+	 *
+	 * @param array $settings The settings to persist.
+	 * @return bool Whether the option was actually written (matches `update_option`).
+	 */
+	public function update_settings( array $settings ): bool {
+		$updated = update_option( self::SETTINGS_OPTION_NAME, $settings );
+		// A later gateway save must not put the pre-sync settings back into the option.
+		if ( $this->stripe_gateway ) {
+			$this->stripe_gateway->init_settings();
+		}
+		return $updated;
+	}
 
 	/**
 	 * The *Singleton* instance of this class
@@ -50,9 +85,11 @@ class WC_Stripe {
 	public $connect;
 
 	/**
-	 * Stripe Payment Request configurations.
+	 * Stripe Payment Request configurations. Holds a WC_Stripe_Payment_Request_Compat no-op shim.
 	 *
-	 * @var WC_Stripe_Payment_Request
+	 * @var WC_Stripe_Payment_Request_Compat
+	 *
+	 * @deprecated 10.4.0 Use express_checkout_configuration instead. This will be removed in a future release.
 	 */
 	public $payment_request_configuration;
 
@@ -69,6 +106,15 @@ class WC_Stripe {
 	 * @var WC_Stripe_Account
 	 */
 	public $account;
+
+	/**
+	 * Webhook settings.
+	 *
+	 * @since x.x.x
+	 *
+	 * @var WC_Stripe_Webhook_Settings
+	 */
+	public $webhook_settings;
 
 	/**
 	 * The main Stripe gateway instance. Use get_main_stripe_gateway() to access it.
@@ -98,11 +144,18 @@ class WC_Stripe {
 	 * *Singleton* via the `new` operator from outside of this class.
 	 */
 	public function __construct() {
-		add_action( 'admin_init', [ $this, 'install' ] );
+		if ( ! self::$instance ) {
+			self::$instance = $this;
+
+			add_action( 'admin_init', [ $this, 'install' ] );
+			add_action( 'admin_init', [ $this, 'maybe_redirect_to_stripe_settings' ], 15 );
+		}
 
 		$this->init();
 
-		add_action( 'rest_api_init', [ $this, 'register_routes' ] );
+		if ( self::$instance === $this ) {
+			add_action( 'rest_api_init', [ $this, 'register_routes' ] );
+		}
 	}
 
 	/**
@@ -112,21 +165,21 @@ class WC_Stripe {
 	 * @version 5.0.0
 	 */
 	public function init() {
-		if ( is_admin() ) {
+
+		if ( is_admin() && self::$instance === $this ) {
 			require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-stripe-privacy.php';
+			new WC_Stripe_Privacy();
 		}
 
 		if ( file_exists( WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-feature-flags.php' ) ) {
 			require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-feature-flags.php';
 		}
 
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-upe-compatibility.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-co-branded-cc-compatibility.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-exception.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-logger.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-helper.php';
 		include_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-order-helper.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-database-cache.php';
+		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-checkout-session-context.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-payment-method-configurations.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-database-cache-prefetch.php';
 		include_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-api.php';
@@ -138,28 +191,25 @@ class WC_Stripe {
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/compat/class-wc-stripe-subscriptions-legacy-sepa-token-update.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/abstracts/abstract-wc-stripe-payment-gateway.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/abstracts/abstract-wc-stripe-payment-gateway-voucher.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-action-scheduler-service.php';
+		if ( self::$instance === $this ) {
+			( new WC_Stripe_Remote_Config_Scheduler() )->init_hooks();
+		}
+
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-webhook-state.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-webhook-handler.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-tokens/trait-wc-stripe-fingerprint.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-tokens/interface-wc-stripe-payment-method-comparison.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-tokens/class-wc-stripe-cc-payment-token.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-tokens/class-wc-stripe-ach-payment-token.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-tokens/class-wc-stripe-acss-payment-token.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-tokens/class-wc-stripe-sepa-payment-token.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-tokens/class-wc-stripe-link-payment-token.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-tokens/class-wc-stripe-cash-app-payment-token.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-tokens/class-wc-stripe-bacs-payment-token.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-tokens/class-wc-stripe-becs-debit-payment-token.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-tokens/class-wc-stripe-amazon-pay-payment-token.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-tokens/class-wc-stripe-klarna-payment-token.php';
+
+		$webhook_handler = null;
+		if ( self::$instance === $this ) {
+			$webhook_handler = new WC_Stripe_Webhook_Handler();
+			$webhook_handler->register_hooks();
+			WC_Stripe_Event_Post_Store::get_instance()->init();
+			( new WC_Stripe_Event_Reconciler() )->init();
+		}
+
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-apple-pay-registration.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-status.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-gateway-stripe.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/constants/class-wc-stripe-currency-code.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/constants/class-wc-stripe-payment-methods.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/constants/class-wc-stripe-intent-status.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-methods/class-wc-stripe-upe-payment-gateway.php';
+		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-gateway-stripe.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-methods/class-wc-stripe-upe-payment-method.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-methods/class-wc-stripe-upe-payment-method-cc.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-methods/class-wc-stripe-upe-payment-method-ach.php';
@@ -186,111 +236,193 @@ class WC_Stripe {
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-methods/class-wc-stripe-upe-payment-method-acss.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-methods/class-wc-stripe-upe-payment-method-amazon-pay.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-methods/class-wc-stripe-upe-payment-method-oc.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-methods/class-wc-stripe-payment-request.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-methods/class-wc-stripe-express-checkout-element.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-methods/class-wc-stripe-express-checkout-helper.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-methods/class-wc-stripe-express-checkout-ajax-handler.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-methods/class-wc-stripe-express-checkout-custom-fields.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/compat/class-wc-stripe-woo-compat-utils.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/connect/class-wc-stripe-connect.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/connect/class-wc-stripe-connect-api.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-order-handler.php';
+
+		if ( self::$instance === $this && $webhook_handler instanceof WC_Stripe_Webhook_Handler ) {
+			$order_handler = new WC_Stripe_Order_Handler();
+			$order_handler->register_hooks();
+
+			$order_reconciliation = new WC_Stripe_Order_Reconciliation( $order_handler, $webhook_handler );
+			$order_reconciliation->register_hooks();
+
+			if ( is_admin() && WC_Stripe_Feature_Flags::is_order_reconciliation_enabled() ) {
+				( new WC_Stripe_Order_Reconciliation_Admin( $order_reconciliation ) )->register_hooks();
+			}
+		}
+
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-tokens/class-wc-stripe-payment-tokens.php';
+		if ( self::$instance === $this ) {
+			( new WC_Stripe_Payment_Tokens() )->register_hooks();
+			( new WC_Stripe_REST_Gateway_Settings_Protection() )->register_hooks();
+		}
+
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-customer.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-intent-controller.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-stripe-inbox-notes.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-stripe-upe-compatibility-controller.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/migrations/class-allowed-payment-request-button-types-update.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/migrations/class-sepa-tokens-for-other-methods-settings-update.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/migrations/class-migrate-payment-request-data-to-express-checkout-data.php';
+		if ( self::$instance === $this ) {
+			new WC_Stripe_Inbox_Notes();
+		}
+
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-account.php';
+		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-webhook-settings.php';
 
-		new Allowed_Payment_Request_Button_Types_Update();
-		new Migrate_Payment_Request_Data_To_Express_Checkout_Data();
-		new Sepa_Tokens_For_Other_Methods_Settings_Update();
+		$this->api              = new WC_Stripe_Connect_API();
+		$this->connect          = new WC_Stripe_Connect( $this->api );
+		$this->account          = new WC_Stripe_Account( $this->connect, 'WC_Stripe_API' );
+		$this->webhook_settings = new WC_Stripe_Webhook_Settings( 'WC_Stripe_API' );
 
-		$this->api                           = new WC_Stripe_Connect_API();
-		$this->connect                       = new WC_Stripe_Connect( $this->api );
-		$this->payment_request_configuration = new WC_Stripe_Payment_Request();
-		$this->account                       = new WC_Stripe_Account( $this->connect, 'WC_Stripe_API' );
+		// Guarded unlike the assignment above: the property must exist on every
+		// instance, but only the first may register the connection hooks.
+		if ( self::$instance === $this ) {
+			$this->connect->register_hooks();
+		}
 
-		// Initialize Express Checkout after translations are loaded
-		add_action( 'init', [ $this, 'init_express_checkout' ], 11 );
+		// No-op shim so third parties that register the removed WC_Stripe_Payment_Request methods as
+		// hook callbacks via this property don't fatal on a null callback. See the compat class.
+		$this->payment_request_configuration = new WC_Stripe_Payment_Request_Compat();
 
-		$intent_controller = new WC_Stripe_Intent_Controller();
-		$intent_controller->init_hooks();
+		if ( self::$instance === $this ) {
+			// Initialize Express Checkout after translations are loaded
+			add_action( 'init', [ $this, 'init_express_checkout' ], 11 );
+		}
+
+		if ( self::$instance === $this ) {
+			$intent_controller = new WC_Stripe_Intent_Controller();
+			$intent_controller->init_hooks();
+
+			$checkout_sessions_ajax_handler = new WC_Stripe_Checkout_Sessions_Ajax_Handler();
+			$checkout_sessions_ajax_handler->init_hooks();
+
+			$checkout_session_lifecycle = new WC_Stripe_Checkout_Session_Lifecycle();
+			$checkout_session_lifecycle->init_classic_hooks();
+			WC_Stripe_Checkout_Session_Context::init_hooks();
+		}
 
 		if ( is_admin() ) {
 			require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-stripe-admin-notices.php';
+			if ( self::$instance === $this ) {
+				new WC_Stripe_Admin_Notices();
+			}
+
 			require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-stripe-settings-controller.php';
 
-			if ( isset( $_GET['area'] ) && in_array( $_GET['area'], [ 'express_checkout', 'payment_requests' ], true ) ) {
+			$area = isset( $_GET['area'] ) ? sanitize_key( wp_unslash( $_GET['area'] ) ) : '';
+			if ( in_array( $area, [ 'express_checkout', 'payment_requests' ], true ) ) {
 				require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-stripe-express-checkout-controller.php';
-				new WC_Stripe_Express_Checkout_Controller();
-			} elseif ( isset( $_GET['area'] ) && 'amazon_pay' === $_GET['area'] && WC_Stripe_Feature_Flags::is_amazon_pay_available() ) {
+				if ( self::$instance === $this ) {
+					new WC_Stripe_Express_Checkout_Controller();
+				}
+			} elseif ( 'amazon_pay' === $area ) {
 				require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-stripe-amazon-pay-controller.php';
-				new WC_Stripe_Amazon_Pay_Controller();
-			} else {
+				if ( self::$instance === $this ) {
+					new WC_Stripe_Amazon_Pay_Controller();
+				}
+			} elseif ( 'link' === $area ) {
+				require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-stripe-link-controller.php';
+				if ( self::$instance === $this ) {
+					new WC_Stripe_Link_Controller();
+				}
+			} elseif ( self::$instance === $this ) {
 				new WC_Stripe_Settings_Controller( $this->account );
 			}
 
 			require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-stripe-payment-gateways-controller.php';
-			new WC_Stripe_Payment_Gateways_Controller();
+			if ( self::$instance === $this ) {
+				new WC_Stripe_Payment_Gateways_Controller( $this->account );
+			}
+
+			if ( self::$instance === $this ) {
+				new WC_Stripe_Plugins_Page_Controller( $this->account );
+			}
+
+			require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-stripe-command-palette-controller.php';
+			if ( self::$instance === $this ) {
+				new WC_Stripe_Command_Palette_Controller();
+			}
 
 			if ( WC_Stripe_Subscriptions_Helper::is_subscriptions_enabled() ) {
 				require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-stripe-subscription-detached-bulk-action.php';
-				new WC_Stripe_Subscription_Detached_Bulk_Action();
+
+				if ( self::$instance === $this ) {
+					new WC_Stripe_Subscription_Detached_Bulk_Action();
+				}
 			}
 		}
 
-		// REMOVE IN THE FUTURE.
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/deprecated/class-wc-stripe-apple-pay.php';
-
-		add_filter( 'woocommerce_payment_gateways', [ $this, 'add_gateways' ] );
-		add_filter( 'pre_update_option_woocommerce_stripe_settings', [ $this, 'gateway_settings_update' ], 10, 2 );
-		add_filter( 'plugin_action_links_' . plugin_basename( WC_STRIPE_MAIN_FILE ), [ $this, 'plugin_action_links' ] );
-		add_filter( 'plugin_row_meta', [ $this, 'plugin_row_meta' ], 10, 2 );
+		if ( self::$instance === $this ) {
+			add_filter( 'woocommerce_payment_gateways', [ $this, 'add_gateways' ] );
+			add_filter( 'pre_update_option_' . self::SETTINGS_OPTION_NAME, [ $this, 'gateway_settings_update' ], 10, 2 );
+			add_filter( 'woocommerce_rest_prepare_payment_gateway', [ $this, 'mask_secrets_in_payment_gateway_response' ], 10, 2 );
+			add_filter( 'rest_request_before_callbacks', [ $this, 'restrict_settings_option_rest_access' ], 10, 3 );
+			add_filter( 'plugin_action_links_' . plugin_basename( WC_STRIPE_MAIN_FILE ), [ $this, 'plugin_action_links' ] );
+			add_filter( 'plugin_row_meta', [ $this, 'plugin_row_meta' ], 10, 2 );
+			add_action( 'update_option_woocommerce_gateway_order', [ $this, 'set_stripe_gateways_in_list' ] );
+			add_action( 'update_option_' . self::SETTINGS_OPTION_NAME, [ $this, 'maybe_mark_adaptive_pricing_migration_complete' ], 10, 2 );
+		}
 
 		// Update the email field position.
-		if ( ! is_admin() ) {
+		if ( ! is_admin() && self::$instance === $this ) {
 			add_filter( 'woocommerce_billing_fields', [ $this, 'checkout_update_email_field_priority' ], 50 );
 		}
 
 		// Modify emails emails.
-		add_filter( 'woocommerce_email_classes', [ $this, 'add_emails' ], 20 );
+		if ( self::$instance === $this ) {
+			add_filter( 'woocommerce_email_classes', [ $this, 'add_emails' ], 20 );
+		}
 
-		if ( version_compare( WC_VERSION, '3.4', '<' ) ) {
+		if ( version_compare( WC_VERSION, '3.4', '<' ) && self::$instance === $this ) {
 			add_filter( 'woocommerce_get_sections_checkout', [ $this, 'filter_gateway_order_admin' ] );
 		}
 
-		new WC_Stripe_UPE_Compatibility_Controller();
+		if ( self::$instance === $this ) {
+			new WC_Stripe_UPE_Compatibility_Controller();
+		}
 
-		// Initialize the class for updating subscriptions' Legacy SEPA payment methods.
-		add_action( 'init', [ $this, 'initialize_subscriptions_updater' ] );
-		add_action( 'init', [ $this, 'load_plugin_textdomain' ] );
+		if ( self::$instance === $this ) {
+			// Initialize the class for updating subscriptions' Legacy SEPA payment methods.
+			add_action( 'init', [ $this, 'initialize_subscriptions_updater' ] );
+			add_action( 'init', [ $this, 'load_plugin_textdomain' ] );
 
-		// Initialize the class for handling the status page.
-		add_action( 'init', [ $this, 'initialize_status_page' ], 15 );
+			// Initialize the class for handling the status page.
+			add_action( 'init', [ $this, 'initialize_status_page' ], 15 );
 
-		add_action( 'init', [ $this, 'initialize_apple_pay_registration' ] );
+			add_action( 'init', [ $this, 'initialize_apple_pay_registration' ] );
 
-		// Check for payment methods that should be toggled, e.g. unreleased,
-		// BNPLs when official plugins are active,
-		// cards when the Optimized Checkout is enabled, etc.
-		add_action( 'wc_payment_gateways_initialized', [ $this, 'maybe_toggle_payment_methods' ] );
+			// Initialize Agentic Commerce integration.
+			add_action( 'woocommerce_init', [ $this, 'initialize_agentic_commerce' ] );
 
-		add_action( WC_Stripe_Database_Cache::ASYNC_CLEANUP_ACTION, [ WC_Stripe_Database_Cache::class, 'delete_all_stale_entries_async' ], 10, 2 );
-		add_action( 'action_scheduler_run_recurring_actions_schedule_hook', [ WC_Stripe_Database_Cache::class, 'maybe_schedule_daily_async_cleanup' ], 10, 0 );
+			// Check for payment methods that should be toggled, e.g. unreleased,
+			// BNPLs when official plugins are active,
+			// cards when the Optimized Checkout is enabled, etc.
+			add_action( 'wc_payment_gateways_initialized', [ $this, 'maybe_toggle_payment_methods' ] );
 
-		// Handle the async cache prefetch action.
-		add_action( WC_Stripe_Database_Cache_Prefetch::ASYNC_PREFETCH_ACTION, [ WC_Stripe_Database_Cache_Prefetch::get_instance(), 'handle_prefetch_action' ], 10, 1 );
+			// Reconfigure webhooks when Adaptive Pricing is enabled in the settings.
+			add_action( 'update_option_' . self::SETTINGS_OPTION_NAME, [ $this, 'maybe_reconfigure_webhooks_after_adaptive_pricing_enabled' ], 10, 2 );
+
+			add_action( WC_Stripe_Database_Cache::ASYNC_CLEANUP_ACTION, [ WC_Stripe_Database_Cache::class, 'delete_all_stale_entries_async' ], 10, 2 );
+			add_action( WC_Stripe_Express_Checkout_Password_Cleanup::BATCH_HOOK, [ new WC_Stripe_Express_Checkout_Password_Cleanup(), 'process_batch' ] );
+			add_action( 'action_scheduler_ensure_recurring_actions', [ WC_Stripe_Database_Cache::class, 'maybe_schedule_daily_async_cleanup' ], 10, 0 );
+			add_action( WC_Stripe_Option_Lock::CLEANUP_ACTION, [ WC_Stripe_Option_Lock::class, 'cleanup_stale_locks' ], 10, 0 );
+			add_action( 'action_scheduler_ensure_recurring_actions', [ WC_Stripe_Option_Lock::class, 'maybe_schedule_daily_cleanup' ], 10, 0 );
+
+			// Handle the async cache prefetch action.
+			add_action( WC_Stripe_Database_Cache_Prefetch::ASYNC_PREFETCH_ACTION, [ WC_Stripe_Database_Cache_Prefetch::get_instance(), 'handle_prefetch_action' ], 10, 1 );
+
+			// Register Stripe abilities with the WordPress Abilities API.
+			WC_Stripe_Abilities_Registrar::init();
+		}
 	}
 
 	/**
 	 * Initialize the class for handling the Apple Pay registration.
 	 */
 	public function initialize_apple_pay_registration() {
-		new WC_Stripe_Apple_Pay_Registration();
+		( new WC_Stripe_Apple_Pay_Registration() )->register_hooks();
 	}
 
 	/**
@@ -326,51 +458,140 @@ class WC_Stripe {
 			return;
 		}
 
-		if ( ! defined( 'IFRAME_REQUEST' ) && ( WC_STRIPE_VERSION !== get_option( 'wc_stripe_version' ) ) ) {
-			do_action( 'woocommerce_stripe_updated' );
+		if ( defined( 'IFRAME_REQUEST' ) ) {
+			return;
+		}
 
-			if ( ! defined( 'WC_STRIPE_INSTALLING' ) ) {
-				define( 'WC_STRIPE_INSTALLING', true );
-			}
+		$previous_version = get_option( 'wc_stripe_version' );
 
-			// Mark optimized checkout as default on for new installs.
-			if ( false === get_option( 'wc_stripe_version' ) && false === get_option( 'wc_stripe_optimized_checkout_default_on' ) ) {
-				update_option( 'wc_stripe_optimized_checkout_default_on', true );
-			}
+		if ( WC_STRIPE_VERSION === $previous_version ) {
+			return;
+		}
 
-			add_woocommerce_inbox_variant();
-			$this->update_plugin_version();
+		WC_Stripe_Update_Manager::run_update_checks( $previous_version );
 
-			// Add webhook reconfiguration
-			$account = self::get_instance()->account;
-			$account->maybe_reconfigure_webhooks_on_update();
+		if ( ! defined( 'WC_STRIPE_INSTALLING' ) ) {
+			define( 'WC_STRIPE_INSTALLING', true );
+		}
 
-			// TODO: Remove this when we're reasonably sure most merchants have had their
-			// settings updated like this. ~80% of merchants is a good threshold.
-			// - @reykjalin
-			$this->update_prb_location_settings();
+		$is_new_install = false === $previous_version;
 
-			// Migrate to the new checkout experience.
-			$this->migrate_to_new_checkout_experience();
+		if ( $is_new_install ) {
+			update_option( 'wc_stripe_amazon_pay_default_on', 'yes' );
+			update_option( 'wc_stripe_optimized_checkout_default_on', 'yes' );
+		}
 
-			// Check for subscriptions using legacy SEPA tokens on upgrade.
-			// Handled by WC_Stripe_Subscriptions_Legacy_SEPA_Token_Update.
-			delete_option( 'woocommerce_stripe_subscriptions_legacy_sepa_tokens_updated' );
+		// Seed the "What's new" note baseline here: this upgrade routine is the
+		// reliable place to detect the bump for auto-updaters.
+		WC_Stripe_Whats_New_Note::record_install_version( $previous_version );
 
-			// TODO: Remove this call when all the merchants have moved to the new checkout experience.
-			// We are calling this function here to make sure that the Stripe methods are added to the `woocommerce_gateway_order` option.
-			WC_Stripe_Helper::add_stripe_methods_in_woocommerce_gateway_order();
+		add_woocommerce_inbox_variant();
+		$this->update_plugin_version();
 
-			// Try to schedule the daily async cleanup of the Stripe database cache.
-			WC_Stripe_Database_Cache::maybe_schedule_daily_async_cleanup();
+		$this->maybe_autoconfigure_webhooks();
 
-			// If we have previously disabled settings synchronization, remove the flag after the upgrade,
-			// just to make sure we are still ineligible for settings synchronization.
-			$stripe_settings = WC_Stripe_Helper::get_stripe_settings();
-			if ( isset( $stripe_settings['pmc_enabled'] ) && 'no' === $stripe_settings['pmc_enabled'] ) {
-				unset( $stripe_settings['pmc_enabled'] );
-				WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
-				WC_Stripe_Logger::warning( 'Settings synchronization eligibility will be re-checked after upgrade' );
+		// TODO: Remove this when we're reasonably sure most merchants have had their
+		// settings updated like this. ~80% of merchants is a good threshold.
+		// - @reykjalin
+		$this->update_prb_location_settings();
+
+		// Migrate to the new checkout experience.
+		$this->migrate_to_new_checkout_experience();
+
+		// Check for subscriptions using legacy SEPA tokens on upgrade.
+		// Handled by WC_Stripe_Subscriptions_Legacy_SEPA_Token_Update.
+		delete_option( 'woocommerce_stripe_subscriptions_legacy_sepa_tokens_updated' );
+
+		// TODO: Remove this call when all the merchants have moved to the new checkout experience.
+		// We are calling this function here to make sure that the Stripe methods are added to the `woocommerce_gateway_order` option.
+		WC_Stripe_Helper::add_stripe_methods_in_woocommerce_gateway_order();
+
+		// Try to schedule the daily async cleanup of the Stripe database cache.
+		WC_Stripe_Database_Cache::maybe_schedule_daily_async_cleanup();
+
+		( new WC_Stripe_Event_Reconciler() )->maybe_schedule_reconciliation();
+
+		// Remove lock rows left behind by requests that died while holding a lock.
+		WC_Stripe_Option_Lock::maybe_schedule_daily_cleanup();
+
+		// If we have previously disabled settings synchronization, remove the flag after the upgrade,
+		// just to make sure we are still ineligible for settings synchronization.
+		$stripe_settings = $this->get_settings();
+		if ( isset( $stripe_settings['pmc_enabled'] ) && 'no' === $stripe_settings['pmc_enabled'] ) {
+			unset( $stripe_settings['pmc_enabled'] );
+			$stripe_settings['skip_pmc_express_checkout_defaults'] = 'yes';
+			$this->update_settings( $stripe_settings );
+			WC_Stripe_Logger::error( 'Settings synchronization eligibility will be re-checked after upgrade' );
+		}
+
+		if ( ! $is_new_install ) {
+			$this->record_plugin_updated_tracks_event( $previous_version );
+		}
+	}
+
+	/**
+	 * Records a Tracks event for a change of the installed plugin version, including downgrades.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param mixed $previous_version The previously stored `wc_stripe_version` option value.
+	 * @return void
+	 */
+	private function record_plugin_updated_tracks_event( $previous_version ): void {
+		// NB: we already check if tracking is enabled in record_direct_event_without_shopper_details(),
+		// but this early check avoids the account_id lookup when not necessary.
+		if ( ! WC_Stripe_Tracks::is_tracking_enabled() ) {
+			return;
+		}
+
+		$event_props = [
+			'previous_version' => is_string( $previous_version ) ? $previous_version : '',
+		];
+
+		$account_data = $this->account->get_cached_account_data();
+		if ( is_string( $account_data['id'] ?? null ) ) {
+			$event_props['account_id'] = $account_data['id'];
+		}
+
+		// install() runs on admin_init, which also fires for logged-out admin-ajax.php requests, so the
+		// first request after an update can be a shopper's. In this case, we don't want to record
+		// any details associated with the shopper.
+		WC_Stripe_Tracks::record_direct_event_without_shopper_details(
+			'wcstripe_plugin_updated',
+			WC_Stripe_Tracks::add_default_event_properties( $event_props )
+		);
+	}
+
+	/**
+	 * Sets the Stripe gateways in the 'woocommerce_gateway_order' option which contains the list of all the gateways.
+	 * This function is called when the 'woocommerce_gateway_order' option is updated.
+	 * Adding the Stripe gateway to the option is needed to display them in the checkout page.
+	 *
+	 * @param array $ordering The current ordering of the gateways.
+	 * @return void
+	 */
+	public function set_stripe_gateways_in_list( $ordering ) {
+		// Prevent unnecessary recursion, 'add_stripe_methods_in_woocommerce_gateway_order' saves the same option that triggers this callback.
+		remove_action( 'update_option_woocommerce_gateway_order', [ $this, 'set_stripe_gateways_in_list' ] );
+
+		WC_Stripe_Helper::add_stripe_methods_in_woocommerce_gateway_order();
+
+		add_action( 'update_option_woocommerce_gateway_order', [ $this, 'set_stripe_gateways_in_list' ] );
+	}
+
+	/**
+	 * Redirects to the Stripe settings page upon plugin activation if the transient is set,
+	 * and if not activating multiple plugins at once.
+	 *
+	 * @return void
+	 */
+	public function maybe_redirect_to_stripe_settings(): void {
+		if ( get_transient( 'wc_stripe_redirect_to_settings' ) ) {
+			delete_transient( 'wc_stripe_redirect_to_settings' );
+
+			if ( isset( $_GET['activate'] ) ) {
+				wp_safe_redirect( admin_url( 'admin.php?page=wc-settings&tab=checkout&section=stripe' ) );
+				exit;
 			}
 		}
 	}
@@ -382,15 +603,16 @@ class WC_Stripe {
 	 * @version 9.6.0
 	 */
 	public function migrate_to_new_checkout_experience() {
-		$stripe_settings = WC_Stripe_Helper::get_stripe_settings();
+		$stripe_settings = $this->get_settings();
 		// If the flag is not set or not set to yes (set to no/disabled), it means the site was using the legacy checkout experience.
 		if ( empty( $stripe_settings[ WC_Stripe_Feature_Flags::UPE_CHECKOUT_FEATURE_ATTRIBUTE_NAME ] ) || 'yes' !== $stripe_settings[ WC_Stripe_Feature_Flags::UPE_CHECKOUT_FEATURE_ATTRIBUTE_NAME ] ) {
 			$stripe_settings[ WC_Stripe_Feature_Flags::UPE_CHECKOUT_FEATURE_ATTRIBUTE_NAME ] = 'yes';
-			WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+			$this->update_settings( $stripe_settings );
 
-			if ( class_exists( 'WC_Tracks' ) ) {
-				WC_Tracks::record_event( 'wcstripe_migrated_to_new_checkout_experience' );
-			}
+			WC_Stripe_Tracks::record_direct_event(
+				'wcstripe_migrated_to_new_checkout_experience',
+				WC_Stripe_Tracks::add_default_event_properties( [] )
+			);
 		}
 	}
 
@@ -405,24 +627,39 @@ class WC_Stripe {
 	 * @version 5.5.0
 	 */
 	public function update_prb_location_settings() {
-		$stripe_settings = WC_Stripe_Helper::get_stripe_settings();
-		$prb_locations   = isset( $stripe_settings['express_checkout_button_locations'] )
-			? $stripe_settings['express_checkout_button_locations']
-			: [];
-		if ( ! empty( $stripe_settings ) && empty( $prb_locations ) ) {
+		$stripe_settings = $this->get_settings();
+		// An explicitly empty selection hides the buttons and must survive upgrades.
+		if ( ! empty( $stripe_settings ) && ! array_key_exists( 'express_checkout_button_locations', $stripe_settings ) ) {
 			// Use existing payment_request_button_locations if it exists.
 			if ( array_key_exists( 'payment_request_button_locations', $stripe_settings ) ) {
 				$stripe_settings['express_checkout_button_locations'] = $stripe_settings['payment_request_button_locations'];
 				unset( $stripe_settings['payment_request_button_locations'] );
-				WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+				$this->update_settings( $stripe_settings );
 				return;
 			}
 
 			// Fall back to filter defaults only if no existing setting.
 			global $post;
 
-			$should_show_on_product_page  = ! apply_filters( 'wc_stripe_hide_payment_request_on_product_page', false, $post );
-			$should_show_on_cart_page     = apply_filters( 'wc_stripe_show_payment_request_on_cart', true );
+			/**
+			 * Filters whether payment request buttons should be hidden on product pages.
+			 *
+			 * @param bool         $hide Whether to hide payment request buttons.
+			 * @param WP_Post|null $post Current post object, if available.
+			 */
+			$should_show_on_product_page = ! apply_filters( 'wc_stripe_hide_payment_request_on_product_page', false, $post );
+			/**
+			 * Filters whether payment request buttons should be shown on the cart page.
+			 *
+			 * @param bool $show Whether to show payment request buttons.
+			 */
+			$should_show_on_cart_page = apply_filters( 'wc_stripe_show_payment_request_on_cart', true );
+			/**
+			 * Filters whether payment request buttons should be shown on the checkout page.
+			 *
+			 * @param bool         $show Whether to show payment request buttons.
+			 * @param WP_Post|null $post Current post object, if available.
+			 */
 			$should_show_on_checkout_page = apply_filters( 'wc_stripe_show_payment_request_on_checkout', false, $post );
 
 			$new_prb_locations = [];
@@ -440,7 +677,7 @@ class WC_Stripe {
 			}
 
 			$stripe_settings['express_checkout_button_locations'] = $new_prb_locations;
-			WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+			$this->update_settings( $stripe_settings );
 		}
 	}
 
@@ -485,6 +722,8 @@ class WC_Stripe {
 	public function add_gateways( $methods ) {
 		$main_gateway = $this->get_main_stripe_gateway();
 		$methods[]    = $main_gateway;
+		// Use the type of the gateway instance to determine whether OCS is enabled.
+		$is_oc_enabled = $main_gateway instanceof WC_Stripe_OCS_Payment_Gateway;
 
 		// The $main_gateway represents the card gateway so we don't want to include it in the list of UPE gateways.
 		$upe_payment_methods = $main_gateway->payment_methods;
@@ -492,17 +731,66 @@ class WC_Stripe {
 
 		$methods = array_merge( $methods, $upe_payment_methods );
 
-		// Don't include Link as an enabled method if we're in the admin so it doesn't show up in the checkout editor page.
-		if ( is_admin() ) {
+		// When editing a post that hosts the Cart or Checkout block in the editor,
+		// 1. Filter out Link and Amazon Pay, as they are only available as express checkout methods,
+		// and including them in the list results in warnings about block support
+		// when viewing the Express Checkout block in the editor for the cart and checkout pages.
+		// 2. Filter out Optimized Checkout payment methods, as they are only available as one payment element under the Stripe payment method block,
+		// and including them in the list results in warnings about block support
+		// when viewing the Optimized Checkout block in the editor for the cart and checkout pages.
+		// 3. Filter out UPE payment methods that are not enabled at checkout, as they are not available in the checkout block
+		// and including them in the list results in warnings about block support
+		// when viewing the payment methods block in the editor for the cart and checkout pages.
+		if ( is_admin() && $this->is_editing_cart_or_checkout_block() ) {
 			$methods = array_filter(
 				$methods,
-				function ( $method ) {
-					return ! is_a( $method, WC_Stripe_UPE_Payment_Method_Link::class );
+				function ( $method ) use ( $is_oc_enabled ) {
+					if ( $method instanceof WC_Stripe_UPE_Payment_Method_Link || $method instanceof WC_Stripe_UPE_Payment_Method_Amazon_Pay ) {
+						return false;
+					}
+
+					if ( $method instanceof WC_Stripe_UPE_Payment_Method ) {
+						if ( $is_oc_enabled ) {
+							return false;
+						}
+
+						if ( ! $method->is_enabled_at_checkout() ) {
+							return false;
+						}
+					}
+
+					return true;
 				}
 			);
 		}
 
 		return $methods;
+	}
+
+	/**
+	 * Whether the request is editing a post that hosts the Cart or Checkout block.
+	 *
+	 * ECE and OCS render as inner blocks of those, so either parent's presence on the edited post is
+	 * what {@see add_gateways()} keys on to suppress block-support warnings. The OC Blocks config
+	 * builder keys on the same check so the gateway list and registered Blocks methods stay in lockstep.
+	 *
+	 * The post ID is read from the request rather than the global $post because this filter runs
+	 * during the editor page load before $post is populated.
+	 *
+	 * @return bool
+	 */
+	public function is_editing_cart_or_checkout_block(): bool {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only check, no state change.
+		$post_id = isset( $_GET['post'] ) ? absint( wp_unslash( $_GET['post'] ) ) : 0;
+
+		if ( ! $post_id ) {
+			return false;
+		}
+
+		$post = get_post( $post_id );
+
+		return $post instanceof WP_Post
+			&& ( has_block( 'woocommerce/checkout', $post ) || has_block( 'woocommerce/cart', $post ) );
 	}
 
 	/**
@@ -515,7 +803,6 @@ class WC_Stripe {
 		unset( $sections['stripe'] );
 		unset( $sections['stripe_bancontact'] );
 		unset( $sections['stripe_sofort'] );
-		unset( $sections['stripe_giropay'] );
 		unset( $sections['stripe_eps'] );
 		unset( $sections['stripe_ideal'] );
 		unset( $sections['stripe_p24'] );
@@ -528,7 +815,6 @@ class WC_Stripe {
 
 		$sections['stripe_bancontact'] = __( 'Stripe Bancontact', 'woocommerce-gateway-stripe' );
 		$sections['stripe_sofort']     = __( 'Stripe Sofort', 'woocommerce-gateway-stripe' );
-		$sections['stripe_giropay']    = __( 'Stripe giropay', 'woocommerce-gateway-stripe' );
 		$sections['stripe_eps']        = __( 'Stripe EPS', 'woocommerce-gateway-stripe' );
 		$sections['stripe_ideal']      = __( 'Stripe iDEAL', 'woocommerce-gateway-stripe' );
 		$sections['stripe_p24']        = __( 'Stripe P24', 'woocommerce-gateway-stripe' );
@@ -557,10 +843,157 @@ class WC_Stripe {
 			$settings     = array_merge( $old_settings, $settings );
 		}
 
+		// Clients only ever see the masked secrets, so a mask that comes back means "unchanged".
+		foreach ( self::SECRET_FORM_FIELDS as $key ) {
+			$old_value = $old_settings[ $key ] ?? '';
+			if ( is_string( $old_value ) && '' !== $old_value && isset( $settings[ $key ] ) && WC_Stripe_Helper::mask_key_value( $old_value ) === $settings[ $key ] ) {
+				$settings[ $key ] = $old_value;
+			}
+		}
+
 		// Note that we need to run these checks before we call toggle_upe() below.
 		$this->maybe_reset_stripe_in_memory_key( $settings, $old_settings );
 
 		return $this->toggle_upe( $settings, $old_settings );
+	}
+
+	/**
+	 * Masks the secret keys and webhook secrets in WooCommerce's `payment_gateways` REST responses,
+	 * the same way the `wc_stripe/account_keys` route does.
+	 *
+	 * WooCommerce returns the stored value of every gateway form field, whatever its type.
+	 *
+	 * @param WP_REST_Response   $response The response object.
+	 * @param WC_Payment_Gateway $gateway  The payment gateway the response describes.
+	 * @return WP_REST_Response
+	 */
+	public function mask_secrets_in_payment_gateway_response( $response, $gateway ) {
+		// A filter value is not guaranteed: an earlier callback may return a non-response, and
+		// third-party code can pass an unexpected gateway. Only act on the shapes we rely on.
+		if ( ! $response instanceof WP_REST_Response || ! $gateway instanceof WC_Payment_Gateway || WC_Stripe_UPE_Payment_Gateway::ID !== $gateway->id ) {
+			return $response;
+		}
+
+		$data = $response->get_data();
+		foreach ( self::SECRET_FORM_FIELDS as $key ) {
+			$value = $data['settings'][ $key ]['value'] ?? '';
+			if ( ! empty( $value ) ) {
+				// A value that is not a string cannot be masked, so send nothing rather than send it as stored.
+				$data['settings'][ $key ]['value'] = is_string( $value ) ? WC_Stripe_Helper::mask_key_value( $value ) : '';
+			}
+		}
+		$response->set_data( $data );
+
+		return $response;
+	}
+
+	/**
+	 * Blocks reads and writes of the Stripe settings option through WooCommerce's deprecated `wc-admin/options` REST route.
+	 *
+	 * @param WP_REST_Response|WP_HTTP_Response|WP_Error|mixed $response The result to send to the client, if any.
+	 * @param array                                            $handler  The route handler used for the request.
+	 * @param WP_REST_Request                                  $request  The request.
+	 * @return WP_REST_Response|WP_HTTP_Response|WP_Error|mixed
+	 */
+	public function restrict_settings_option_rest_access( $response, $handler, $request ) {
+		// Check the handler instead of the route, which WordPress matches case-insensitively.
+		$controller = is_array( $handler['callback'] ?? null ) ? $handler['callback'][0] : null;
+		if ( ! $controller instanceof \Automattic\WooCommerce\Admin\API\Options ) {
+			return $response;
+		}
+
+		// Reads name the options in the `options` parameter; writes send them as the keys of the JSON body.
+		$options = is_string( $request['options'] ) ? explode( ',', $request['options'] ) : [];
+		$body    = $request->get_json_params();
+		if ( is_array( $body ) ) {
+			$options = array_merge( $options, array_map( 'strval', array_keys( $body ) ) );
+		}
+
+		// get_option() and update_option() trim the name, and the options table compares names case-insensitively.
+		$options = array_map( 'strtolower', array_map( 'trim', $options ) );
+		if ( in_array( self::SETTINGS_OPTION_NAME, $options, true ) ) {
+			return new WP_Error( 'woocommerce_rest_cannot_view', __( 'Sorry, you cannot view or change these options.', 'woocommerce-gateway-stripe' ), [ 'status' => rest_authorization_required_code() ] );
+		}
+
+		return $response;
+	}
+
+
+	/**
+	 * When the Adaptive Pricing amount mismatch migration is incomplete and
+	 * the merchant toggles the Adaptive Pricing setting, we need to mark the
+	 * amount mismatch migration as complete.
+	 *
+	 * @param array|false $old_settings Previous settings; false if no previous settings existed.
+	 * @param array       $settings     New settings that were saved.
+	 * @return void
+	 */
+	public function maybe_mark_adaptive_pricing_migration_complete( $old_settings, $settings ): void {
+		// Note that we tackle all in-memory checks first so we only check options when we are making relevant changes.
+		if ( ! is_array( $old_settings ) || ! is_array( $settings ) || ! isset( $settings['adaptive_pricing'] ) ) {
+			return;
+		}
+
+		$old_adaptive_pricing = $old_settings['adaptive_pricing'] ?? null;
+		$new_adaptive_pricing = $settings['adaptive_pricing'] ?? null;
+
+		if ( $old_adaptive_pricing === $new_adaptive_pricing ) {
+			return;
+		}
+
+		if ( ! WC_Stripe_Restore_Adaptive_Pricing_After_Amount_Mismatch_Update::is_migration_needed() ) {
+			return;
+		}
+
+		if ( WC_Stripe_Restore_Adaptive_Pricing_After_Amount_Mismatch_Update::delete_amount_mismatch_option() ) {
+			WC_Stripe_Restore_Adaptive_Pricing_After_Amount_Mismatch_Update::mark_migration_complete();
+		}
+	}
+
+	/**
+	 * Runs after Stripe gateway settings option is updated. Reconfigures webhooks only when Adaptive Pricing becomes enabled.
+	 * Adaptive Pricing and Optimized Checkout both must be enabled in the new value for webhooks to be reconfigured.
+	 *
+	 * @param array|false $old_value Previous option value.
+	 * @param array       $value     New option value.
+	 * @return void
+	 */
+	public function maybe_reconfigure_webhooks_after_adaptive_pricing_enabled( $old_value, $value ) {
+		if ( ! $this->account ) {
+			return;
+		}
+
+		if ( ! is_array( $value ) ) {
+			return;
+		}
+
+		$is_oc_enabled = 'yes' === ( $value['optimized_checkout_element'] ?? '' );
+		$is_ap_enabled = 'yes' === ( $value['adaptive_pricing'] ?? '' );
+
+		// If Adaptive Pricing or Optimized Checkout is disabled in the new value, do nothing.
+		if ( ! $is_ap_enabled || ! $is_oc_enabled ) {
+			return;
+		}
+
+		$was_oc_enabled = is_array( $old_value ) && 'yes' === ( $old_value['optimized_checkout_element'] ?? '' );
+		$was_ap_enabled = is_array( $old_value ) && 'yes' === ( $old_value['adaptive_pricing'] ?? '' );
+
+		// If Adaptive Pricing and Optimized Checkout were both enabled before, do nothing.
+		if ( $was_ap_enabled && $was_oc_enabled ) {
+			return;
+		}
+
+		$this->maybe_autoconfigure_webhooks();
+	}
+
+	private function maybe_autoconfigure_webhooks(): void {
+		foreach ( [ 'live', 'test' ] as $mode ) {
+			try {
+				$this->webhook_settings->maybe_autoconfigure_webhooks( $mode );
+			} catch ( Exception $e ) {
+				WC_Stripe_Logger::error( "Failed to check/reconfigure webhooks for {$mode} mode", [ 'error_message' => $e->getMessage() ] );
+			}
+		}
 	}
 
 	/**
@@ -598,7 +1031,8 @@ class WC_Stripe {
 	/**
 	 * Enable or disable UPE.
 	 *
-	 * When enabling UPE: For each currently enabled Stripe LPM, the corresponding UPE method is enabled.
+	 * When enabling UPE: the saved payment method selection is kept, including an empty list.
+	 * Card and Link are used only when the setting key is absent.
 	 *
 	 * When disabling UPE: For each currently enabled UPE method, the corresponding LPM is enabled.
 	 *
@@ -622,13 +1056,9 @@ class WC_Stripe {
 	}
 
 	protected function enable_upe( $settings ) {
-		$settings['upe_checkout_experience_accepted_payments'] = [];
-
-		if ( empty( $settings['upe_checkout_experience_accepted_payments'] ) ) {
+		// Switching checkout engines must preserve saved selections, including an empty list.
+		if ( ! array_key_exists( 'upe_checkout_experience_accepted_payments', $settings ) ) {
 			$settings['upe_checkout_experience_accepted_payments'] = [ 'card', 'link' ];
-		} else {
-			// The 'stripe' gateway must be enabled for UPE if any LPMs were enabled.
-			$settings['enabled'] = 'yes';
 		}
 
 		return $settings;
@@ -655,9 +1085,11 @@ class WC_Stripe {
 	 * @return WC_Email[]
 	 */
 	public function add_emails( $email_classes ) {
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/compat/class-wc-stripe-email-failed-authentication.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/compat/class-wc-stripe-email-failed-renewal-authentication.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/compat/class-wc-stripe-email-failed-preorder-authentication.php';
+		if ( ! class_exists( 'WC_Email', false ) ) {
+			WC_Stripe_Logger::debug( 'WC_Email class not found, skipping email class addition' );
+			return $email_classes;
+		}
+
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/compat/class-wc-stripe-email-failed-authentication-retry.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/compat/class-wc-stripe-email-failed-refund.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/compat/class-wc-stripe-email-admin-failed-refund.php';
@@ -701,7 +1133,6 @@ class WC_Stripe {
 		$stripe_account_controller->register_routes();
 
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-rest-stripe-settings-controller.php';
-		require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-stripe-rest-upe-flag-toggle-controller.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-rest-stripe-account-keys-controller.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-stripe-rest-oc-setting-toggle-controller.php';
 
@@ -716,19 +1147,51 @@ class WC_Stripe {
 
 		$oc_setting_toggle_controller = new WC_Stripe_REST_OC_Setting_Toggle_Controller( $this->get_main_stripe_gateway() );
 		$oc_setting_toggle_controller->register_routes();
+
+		$exit_survey_controller = new WC_REST_Stripe_Exit_Survey_Controller();
+		$exit_survey_controller->register_routes();
+
+		if ( WC_Stripe_Feature_Flags::is_agentic_commerce_enabled() ) {
+			$agentic_commerce_controller = new WC_REST_Stripe_Agentic_Commerce_Controller();
+			$agentic_commerce_controller->register_routes();
+		}
 	}
 
 	/**
 	 * Returns the main Stripe payment gateway class instance.
 	 *
-	 * @return WC_Stripe_Payment_Gateway
+	 * Returns a {@see WC_Stripe_OCS_Payment_Gateway} when Optimized Checkout is enabled,
+	 * otherwise the classic {@see WC_Stripe_UPE_Payment_Gateway}.
+	 *
+	 * @return WC_Stripe_UPE_Payment_Gateway
 	 */
 	public function get_main_stripe_gateway() {
 		if ( ! $this->stripe_gateway ) {
-			$this->stripe_gateway = new WC_Stripe_UPE_Payment_Gateway();
+			$this->stripe_gateway = $this->is_optimized_checkout_enabled()
+				? new WC_Stripe_OCS_Payment_Gateway()
+				: new WC_Stripe_UPE_Payment_Gateway();
 		}
 
 		return $this->stripe_gateway;
+	}
+
+	/**
+	 * Whether the Optimized Checkout feature is enabled for this store.
+	 *
+	 * Checks the feature flag and the `optimized_checkout_element` gateway setting without
+	 * requiring a gateway instance to already exist — used by {@see self::get_main_stripe_gateway()}
+	 * to pick which gateway class to instantiate.
+	 *
+	 * @return bool
+	 */
+	protected function is_optimized_checkout_enabled(): bool {
+		// is_oc_offered() (not is_oc_available()) so a remote disable of Optimized
+		// Checkout reverts stores to the classic UPE gateway.
+		if ( ! WC_Stripe_Feature_Flags::is_oc_offered() ) {
+			return false;
+		}
+		$settings = WC_Stripe_Helper::get_stripe_settings();
+		return isset( $settings['optimized_checkout_element'] ) && 'yes' === $settings['optimized_checkout_element'];
 	}
 
 	/**
@@ -787,6 +1250,87 @@ class WC_Stripe {
 	}
 
 	/**
+	 * Initialize Agentic Commerce product feed integration.
+	 *
+	 * Registers the integration with WooCommerce product feed system and
+	 * sets up Action Scheduler for automated sync.
+	 *
+	 * @since 10.5.0
+	 * @return void
+	 */
+	public function initialize_agentic_commerce() {
+		// Check if required WooCommerce interfaces exist before loading our integration class
+		// (which implements IntegrationInterface at the class level and will fatal if it's missing).
+		if ( ! interface_exists( \Automattic\WooCommerce\Internal\ProductFeed\Integrations\IntegrationInterface::class ) ) {
+			return;
+		}
+
+		// Check if required classes exist.
+		if ( ! class_exists( 'WC_Stripe_Agentic_Commerce_Integration' ) ) {
+			return;
+		}
+
+		// Check if feature is enabled.
+		if ( ! WC_Stripe_Feature_Flags::is_agentic_commerce_enabled() ) {
+			return;
+		}
+
+		// Create integration instance.
+		$integration = new WC_Stripe_Agentic_Commerce_Integration();
+
+		try {
+			$product_feed = wc_get_container()->get( \Automattic\WooCommerce\Internal\ProductFeed\ProductFeed::class );
+			$product_feed->register_integration( $integration );
+		} catch ( \Exception $e ) {
+			WC_Stripe_Logger::error(
+				'Agentic Commerce: Failed to register integration with WooCommerce product feed',
+				[ 'error' => $e->getMessage() ]
+			);
+			return;
+		}
+
+		// Register hooks for scheduled actions.
+		$integration->register_hooks();
+
+		// Schedule recurring sync if not already scheduled.
+		if ( 'yes' !== get_option( WC_Stripe_Agentic_Commerce_Integration::SCHEDULED_OPTION ) ) {
+			$integration->activate();
+		}
+
+		if ( defined( 'WP_CLI' ) && WP_CLI ) {
+			WP_CLI::add_command( 'stripe agentic-commerce', 'WC_Stripe_Agentic_Commerce_CLI' );
+		}
+
+		// Per-product exclude toggle. The exclusion storage registers the feed
+		// filter in every context; the meta box is the admin-only editor UI on top
+		// of it.
+		if ( class_exists( 'WC_Stripe_Agentic_Commerce_Product_Exclusion' ) ) {
+			( new WC_Stripe_Agentic_Commerce_Product_Exclusion() )->init();
+		}
+		if ( class_exists( 'WC_Stripe_Agentic_Commerce_Product_Meta_Box' ) ) {
+			( new WC_Stripe_Agentic_Commerce_Product_Meta_Box() )->init();
+		}
+		if ( class_exists( 'WC_Stripe_Agentic_Commerce_Product_List_Table' ) ) {
+			( new WC_Stripe_Agentic_Commerce_Product_List_Table() )->init();
+		}
+
+		// Converges Stripe's catalog when a product crosses the sync-eligibility
+		// boundary. Not admin-gated like the meta box: the properties it watches
+		// are editable from Quick Edit, REST, and CLI too.
+		if ( class_exists( 'WC_Stripe_Agentic_Commerce_Product_Visibility' ) ) {
+			( new WC_Stripe_Agentic_Commerce_Product_Visibility() )->init();
+		}
+
+		/**
+		 * Fires after Agentic Commerce integration is initialized.
+		 *
+		 * @since 10.5.0
+		 * @param WC_Stripe_Agentic_Commerce_Integration $integration The integration instance.
+		 */
+		do_action( 'wc_stripe_agentic_commerce_initialized', $integration );
+	}
+
+	/**
 	 * Toggle payment methods that should be enabled/disabled, e.g. unreleased,
 	 * BNPLs when other official plugins are active, etc.
 	 *
@@ -809,19 +1353,19 @@ class WC_Stripe {
 			$this->maybe_deactivate_bnpls( $gateways->payment_gateways, $enabled_payment_methods )
 		);
 
-		// Check if Amazon Pay should be deactivated.
-		$payment_method_ids_to_disable = array_merge(
-			$payment_method_ids_to_disable,
-			$this->maybe_deactivate_amazon_pay( $enabled_payment_methods )
-		);
-
 		if ( [] === $payment_method_ids_to_disable ) {
 			return;
 		}
 
-		$gateway->update_enabled_payment_methods(
+		$result = $gateway->update_enabled_payment_methods(
 			array_diff( $enabled_payment_methods, $payment_method_ids_to_disable )
 		);
+		if ( is_wp_error( $result ) ) {
+			WC_Stripe_Logger::error(
+				'Failed to disable Stripe payment methods that should only be offered via other active plugins',
+				[ 'error' => $result->get_error_message() ]
+			);
+		}
 	}
 
 	/**
@@ -854,29 +1398,5 @@ class WC_Stripe {
 		}
 
 		return $payment_method_ids_to_disable;
-	}
-
-	/**
-	 * Deactivate Amazon Pay if it's not available, i.e. unreleased.
-	 *
-	 * TODO: Remove this method once Amazon Pay is released.
-	 *
-	 * @param array $enabled_payment_methods The enabled payment methods.
-	 * @return array Amazon Pay payment method ID, if it should be disabled.
-	 */
-	private function maybe_deactivate_amazon_pay( $enabled_payment_methods ) {
-		// Safety guard only. Ideally, we will remove this method once Amazon Pay is released.
-		if ( WC_Stripe_Feature_Flags::is_amazon_pay_available() ) {
-			// Nothing to do if Amazon Pay is already released.
-			return [];
-		}
-
-		if ( ! in_array( WC_Stripe_Payment_Methods::AMAZON_PAY, $enabled_payment_methods, true ) ) {
-			// Nothing to do if Amazon Pay is not enabled.
-			return [];
-		}
-
-		// Disable Amazon Pay.
-		return [ WC_Stripe_Payment_Methods::AMAZON_PAY ];
 	}
 }

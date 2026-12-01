@@ -1,4 +1,4 @@
-/* global Stripe */
+import { navigateTo } from 'wcstripe/utils/navigation';
 import { __ } from '@wordpress/i18n';
 import apiFetch from '@wordpress/api-fetch';
 import { applyFilters } from '@wordpress/hooks';
@@ -7,7 +7,10 @@ import {
 	getExpressCheckoutData,
 	getExpressCheckoutAjaxURL,
 } from 'wcstripe/express-checkout/utils';
-import { getStripeServerData } from 'wcstripe/stripe-utils';
+import { getStripeDevWidgetOptions } from 'wcstripe/stripe-utils/get-stripe-dev-widget-options';
+import { getStripeServerData } from 'wcstripe/stripe-utils/get-stripe-server-data';
+import { getSharedStripeInstance } from 'wcstripe/stripe-utils/shared-stripe-instance';
+import { normalizeReturnUrl } from 'wcstripe/stripe-utils/normalize-return-url';
 import {
 	PAYMENT_INTENT_STATUS_REQUIRES_ACTION,
 	PAYMENT_METHOD_CASHAPP,
@@ -24,9 +27,9 @@ export default class WCStripeAPI {
 	 * @param {Function} request A function to use for AJAX requests.
 	 */
 	constructor( options, request ) {
-		this.stripe = null;
 		this.options = options;
 		this.request = request;
+		this.expressCheckoutNoncesPromise = null;
 	}
 
 	/**
@@ -42,6 +45,12 @@ export default class WCStripeAPI {
 			?.replace( '%%endpoint%%', prefix + endpoint );
 	}
 
+	/**
+	 * Returns a user-friendly error message for a jQuery XHR error object.
+	 *
+	 * @param {Object} error A jQuery XHR error object with a statusText property.
+	 * @return {string} A user-friendly error message.
+	 */
 	getFriendlyErrorMessage( error ) {
 		// error is a jqXHR and statusText is one of "timeout", "error", "abort", and "parsererror".
 		switch ( error.statusText ) {
@@ -65,29 +74,36 @@ export default class WCStripeAPI {
 	}
 
 	/**
-	 * Generates a new instance of Stripe.
+	 * Returns the page's shared Stripe instance.
 	 *
 	 * @return {Object} The Stripe Object.
 	 */
 	getStripe() {
 		const { key, locale } = this.options;
-		if ( ! this.stripe ) {
-			this.stripe = this.createStripe( key, locale );
-		}
-		return this.stripe;
+
+		return this.createStripe( key, locale );
 	}
 
+	/**
+	 * Returns the page's Stripe instance for the given key and locale, shared
+	 * across every WooCommerce Stripe bundle rather than created per API object.
+	 *
+	 * @param {string}   key    The Stripe publishable API key.
+	 * @param {string}   locale The locale to use for Stripe UI elements.
+	 * @param {string[]} betas  Optional list of Stripe beta features to enable.
+	 * @return {Object} The Stripe instance.
+	 */
 	createStripe( key, locale, betas = [] ) {
 		const options = {
 			locale,
-			apiVersion: this.options.apiVersion,
+			...getStripeDevWidgetOptions(),
 		};
 
 		if ( betas.length ) {
 			options.betas = betas;
 		}
 
-		return new Stripe( key, options );
+		return getSharedStripeInstance( key, options );
 	}
 
 	/**
@@ -142,13 +158,15 @@ export default class WCStripeAPI {
 	 *
 	 * @param {number|null} orderId           The id of the order if creating the intent on Order Pay page.
 	 * @param {string|null} paymentMethodType The type of payment method.
+	 * @param {string|null} orderKey          The key of the order if creating the intent on Order Pay page.
 	 *
 	 * @return {Promise} The final promise for the request to the server.
 	 */
-	createIntent( orderId = null, paymentMethodType = null ) {
+	createIntent( orderId = null, paymentMethodType = null, orderKey = null ) {
 		return this.request( this.getAjaxUrl( 'create_payment_intent' ), {
 			stripe_order_id: orderId,
 			payment_method_type: paymentMethodType,
+			order_key: orderKey,
 			_ajax_nonce: this.options?.createPaymentIntentNonce,
 		} )
 			.then( ( response ) => {
@@ -199,8 +217,7 @@ export default class WCStripeAPI {
 					PAYMENT_INTENT_STATUS_REQUIRES_ACTION &&
 				response.data.next_action.type === 'redirect_to_url'
 			) {
-				window.location.href =
-					response.data.next_action.redirect_to_url.url;
+				navigateTo( response.data.next_action.redirect_to_url.url );
 
 				return response.data.next_action.type;
 			}
@@ -222,7 +239,7 @@ export default class WCStripeAPI {
 						}
 
 						if ( setupIntent.status === 'succeeded' ) {
-							window.location.href = returnURL;
+							navigateTo( returnURL );
 							return 'redirect_to_url';
 						}
 
@@ -300,10 +317,11 @@ export default class WCStripeAPI {
 	 *
 	 * @param {string} redirectUrl         The redirect URL, returned from the server.
 	 * @param {string} paymentMethodToSave The ID of a Payment Method if it should be saved (optional).
+	 * @param {string} returnUrl           The URL Stripe returns the shopper to if the confirm redirects (optional).
 	 * @return {Object|true} An object containing the redirect URL on success and a flag indicating
 	 *   if the page is the Pay for order page, or `true` if no confirmation is needed.
 	 */
-	confirmIntent( redirectUrl, paymentMethodToSave ) {
+	confirmIntent( redirectUrl, paymentMethodToSave, returnUrl = null ) {
 		const partials = redirectUrl.match(
 			/#wc-stripe-confirm-(pi|si):(.+):(.+):(.+)$/
 		);
@@ -334,6 +352,12 @@ export default class WCStripeAPI {
 			clientSecret,
 			redirect: 'if_required',
 		};
+
+		// Stripe needs a return_url when the confirm redirects. Only a same-origin URL is sent, to avoid an open redirect.
+		const safeReturnUrl = normalizeReturnUrl( returnUrl );
+		if ( safeReturnUrl ) {
+			confirmArgs.confirmParams = { return_url: safeReturnUrl };
+		}
 
 		const confirmAction = isSetupIntent
 			? this.getStripe().confirmSetup( confirmArgs )
@@ -429,33 +453,42 @@ export default class WCStripeAPI {
 	}
 
 	/**
-	 * Saves the Stripe Payment Elements appearance settings in a transient on server.
+	 * Fetches the express checkout wc-ajax nonce bundle, once per page.
 	 *
-	 * @param {Object} appearance      The appearance settings.
-	 * @param {string} isBlockCheckout Whether the request is from the block checkout.
+	 * Only success is memoized: a failed fetch clears the cached promise and
+	 * rejects, so the next lookup (e.g. the actual wallet interaction after a
+	 * transient failure during warm-up) retries instead of being stuck with
+	 * an empty bundle for the page's lifetime.
 	 *
-	 * @return {Promise} The final promise for the request to the server.
+	 * @return {Promise<Object>} Promise resolving to the nonce map.
 	 */
-	saveAppearance( appearance, isBlockCheckout = 'false' ) {
-		return this.request( this.getAjaxUrl( 'save_appearance' ), {
-			appearance: JSON.stringify( appearance ),
-			is_block_checkout: isBlockCheckout,
-			theme_name: this.options?.theme_name,
-			_ajax_nonce: this.options?.saveAppearanceNonce,
-		} )
-			.then( ( response ) => {
-				return response.success;
-			} )
-			.catch( ( error ) => {
-				if ( error.message ) {
+	expressCheckoutFetchNonces() {
+		if ( ! this.expressCheckoutNoncesPromise ) {
+			this.expressCheckoutNoncesPromise = this.request(
+				getExpressCheckoutAjaxURL( 'get_express_checkout_nonces' ),
+				{}
+			)
+				.then( ( response ) => response?.data ?? {} )
+				.catch( ( error ) => {
+					this.expressCheckoutNoncesPromise = null;
 					throw error;
-				} else {
-					// Covers the case of error on the Ajax request.
-					throw new Error(
-						this.getFriendlyErrorMessage( error.statusText )
-					);
-				}
-			} );
+				} );
+		}
+		return this.expressCheckoutNoncesPromise;
+	}
+
+	/**
+	 * Resolves a single express checkout wc-ajax nonce.
+	 *
+	 * Rejects when the bundle fetch fails, like any other wc-ajax request in
+	 * this client; the fetch memo is cleared so a later call retries.
+	 *
+	 * @param {string} key Nonce key.
+	 * @return {Promise<string|undefined>} Promise resolving to the nonce value.
+	 */
+	async expressCheckoutGetNonce( key ) {
+		const nonces = await this.expressCheckoutFetchNonces();
+		return nonces[ key ];
 	}
 
 	/**
@@ -465,11 +498,11 @@ export default class WCStripeAPI {
 	 * @param {Object} shippingAddress Shipping details.
 	 * @return {Promise} Promise for the request to the server.
 	 */
-	expressCheckoutECECalculateShippingOptions( shippingAddress ) {
+	async expressCheckoutECECalculateShippingOptions( shippingAddress ) {
 		return this.request(
 			getExpressCheckoutAjaxURL( 'get_shipping_options' ),
 			{
-				security: getExpressCheckoutData( 'nonce' )?.shipping,
+				security: await this.expressCheckoutGetNonce( 'shipping' ),
 				is_product_page: getExpressCheckoutData( 'is_product_page' ),
 				...shippingAddress,
 			}
@@ -482,11 +515,12 @@ export default class WCStripeAPI {
 	 * @param {Object} shippingOption Shipping option.
 	 * @return {Promise} Promise for the request to the server.
 	 */
-	expressCheckoutUpdateShippingDetails( shippingOption ) {
+	async expressCheckoutUpdateShippingDetails( shippingOption ) {
 		return this.request(
 			getExpressCheckoutAjaxURL( 'update_shipping_method' ),
 			{
-				security: getExpressCheckoutData( 'nonce' )?.update_shipping,
+				security:
+					await this.expressCheckoutGetNonce( 'update_shipping' ),
 				shipping_method: [ shippingOption.id ],
 				is_product_page: getExpressCheckoutData( 'is_product_page' ),
 			}
@@ -500,9 +534,9 @@ export default class WCStripeAPI {
 	 * @param {Object} shippingAddress Shipping address.
 	 * @return {Promise} Promise for the request to the server.
 	 */
-	expressCheckoutNormalizeAddress( billingAddress, shippingAddress ) {
+	async expressCheckoutNormalizeAddress( billingAddress, shippingAddress ) {
 		return this.request( getExpressCheckoutAjaxURL( 'normalize_address' ), {
-			security: getExpressCheckoutData( 'nonce' )?.normalize_address,
+			security: await this.expressCheckoutGetNonce( 'normalize_address' ),
 			data: {
 				billing_address: billingAddress,
 				shipping_address: shippingAddress,
@@ -530,9 +564,9 @@ export default class WCStripeAPI {
 	 *
 	 * @return {Promise} Promise for the request to the server.
 	 */
-	expressCheckoutGetCartDetailsLegacy() {
+	async expressCheckoutGetCartDetailsLegacy() {
 		return this.request( getExpressCheckoutAjaxURL( 'get_cart_details' ), {
-			security: getExpressCheckoutData( 'nonce' )?.get_cart_details,
+			security: await this.expressCheckoutGetNonce( 'get_cart_details' ),
 		} );
 	}
 
@@ -546,29 +580,31 @@ export default class WCStripeAPI {
 		// Rename qty to quantity to match StoreAPI expected parameter.
 		const { qty, ...rest } = productData;
 		const quantity = qty ?? 1;
-		const blocksApiProductData = {
+		const storeApiProductData = {
 			...rest,
 			quantity,
 		};
 
 		const data = applyFilters(
 			'wcstripe.express-checkout.cart-add-item',
-			blocksApiProductData
+			storeApiProductData
 		);
-		return this.postToBlocksAPI( '/wc/store/v1/cart/add-item', data );
+		return this.postToStoreApi( '/wc/store/v1/cart/add-item', data );
 	}
 
 	/**
 	 * Add product to cart from product page (legacy version, non-StoreAPI).
 	 *
-	 * @todo Remove this once WC 9.7.0 is the min. required version.
+	 * Fallback for booking products that can't be expressed as a Store API
+	 * `booking_configuration` (persons / customer-defined duration); the
+	 * representable ones go through `expressCheckoutAddToCart`.
 	 *
 	 * @param {Object} productData Product data.
 	 * @return {Promise} Promise for the request to the server.
 	 */
-	expressCheckoutAddToCartLegacy( productData ) {
+	async expressCheckoutAddToCartLegacy( productData ) {
 		return this.request( getExpressCheckoutAjaxURL( 'add_to_cart' ), {
-			security: getExpressCheckoutData( 'nonce' )?.add_to_cart,
+			security: await this.expressCheckoutGetNonce( 'add_to_cart' ),
 			...productData,
 		} );
 	}
@@ -589,7 +625,7 @@ export default class WCStripeAPI {
 				},
 			} );
 			const removeItemsPromises = cartData.items.map( ( item ) => {
-				return this.postToBlocksAPI( '/wc/store/v1/cart/remove-item', {
+				return this.postToStoreApi( '/wc/store/v1/cart/remove-item', {
 					key: item.key,
 					booking_id: bookingId,
 				} );
@@ -608,9 +644,9 @@ export default class WCStripeAPI {
 	 * @param {number} params.bookingId Booking ID.
 	 * @return {Promise} Promise for the request to the server.
 	 */
-	expressCheckoutEmptyCartLegacy( { bookingId = null } ) {
+	async expressCheckoutEmptyCartLegacy( { bookingId = null } ) {
 		return this.request( getExpressCheckoutAjaxURL( 'clear_cart' ), {
-			security: getExpressCheckoutData( 'nonce' )?.clear_cart,
+			security: await this.expressCheckoutGetNonce( 'clear_cart' ),
 			...( bookingId ? { booking_id: bookingId } : {} ),
 		} );
 	}
@@ -622,7 +658,7 @@ export default class WCStripeAPI {
 	 * @return {Promise} Promise for the request to the server.
 	 */
 	expressCheckoutECECreateOrder( orderData ) {
-		return this.postToBlocksAPI(
+		return this.postToStoreApi(
 			'/wc/store/v1/checkout',
 			{
 				...orderData,
@@ -646,23 +682,48 @@ export default class WCStripeAPI {
 	 * @return {Promise} Promise for the request to the server.
 	 */
 	expressCheckoutECEPayForOrder( order, orderDetails, paymentData ) {
-		paymentData.shipping_address = orderDetails.shippingAddress;
+		const withPhoneFallback = ( address, phone ) =>
+			address && ! address.phone && phone
+				? { ...address, phone }
+				: address;
+
+		// The order-pay route replaces the saved addresses before validating them, so
+		// an empty wallet phone erases the saved one; fall back to the billing phone.
+		const billingAddress = withPhoneFallback(
+			paymentData.billing_address,
+			orderDetails.billingPhone
+		);
+		const hasSavedShippingAddress = Object.values(
+			orderDetails.shippingAddress ?? {}
+		).some( Boolean );
+
+		const payload = {
+			...paymentData,
+			billing_address: billingAddress,
+			shipping_address:
+				orderDetails.needsShipping && hasSavedShippingAddress
+					? withPhoneFallback(
+							orderDetails.shippingAddress,
+							billingAddress?.phone
+					  )
+					: orderDetails.shippingAddress,
+		};
 
 		const billingEmail = orderDetails.billingEmail ?? '';
 		const key = orderDetails.orderKey ?? '';
 		const url = `/wc/store/v1/checkout/${ order }?key=${ key }&billing_email=${ billingEmail }`;
-		return this.postToBlocksAPI( url, paymentData );
+		return this.postToStoreApi( url, payload );
 	}
 
 	/**
-	 * Posts data to the Blocks API.
+	 * Posts data to the Store API.
 	 *
 	 * @param {string} path    The path to post to.
 	 * @param {Object} data    The data to post.
 	 * @param {Object} headers The headers for the request.
 	 * @return {Promise} The promise for the request to the server.
 	 */
-	postToBlocksAPI( path, data, headers = {} ) {
+	postToStoreApi( path, data, headers = {} ) {
 		return apiFetch( {
 			method: 'POST',
 			path,
@@ -680,15 +741,49 @@ export default class WCStripeAPI {
 	 * @param {Object} productData Product data.
 	 * @return {Promise} Promise for the request to the server.
 	 */
-	expressCheckoutGetSelectedProductData( productData ) {
+	async expressCheckoutGetSelectedProductData( productData ) {
 		return this.request(
 			getExpressCheckoutAjaxURL( 'get_selected_product_data' ),
 			{
-				security:
-					getExpressCheckoutData( 'nonce' )
-						?.get_selected_product_data,
+				security: await this.expressCheckoutGetNonce(
+					'get_selected_product_data'
+				),
 				...productData,
 			}
 		);
+	}
+
+	/**
+	 * Creates a new checkout session.
+	 *
+	 * @return {Promise} Promise for the request to the server.
+	 */
+	checkoutSessionsCreateSession() {
+		return this.request( this.getAjaxUrl( 'create_checkout_session' ), {
+			security: this.options?.createCheckoutSessionNonce,
+		} );
+	}
+
+	/**
+	 * Update a Stripe Checkout Session.
+	 *
+	 * @param {string} sessionId The ID of the checkout session to update.
+	 * @return {Promise} Promise for the request to the server.
+	 * @throws {Error} When the server responds with an application-level error.
+	 */
+	async checkoutSessionsUpdateSession( sessionId ) {
+		const response = await this.request(
+			this.getAjaxUrl( 'update_checkout_session' ),
+			{
+				security: this.options?.updateCheckoutSessionNonce,
+				checkout_session_id: sessionId,
+			}
+		);
+
+		if ( response && response.success === false ) {
+			throw new Error( response.data?.message );
+		}
+
+		return response;
 	}
 }

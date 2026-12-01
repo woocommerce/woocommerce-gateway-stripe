@@ -1,9 +1,17 @@
-import { test, expect } from '@playwright/test';
+import { test } from '@playwright/test';
 import { randomUUID } from 'crypto';
 import config from 'config';
 import { payments, api } from '../../../../utils';
 
-const { emptyCart, setupCart, setupBlocksCheckout, fillBLIKDetails } = payments;
+const {
+	clickPlaceOrder,
+	emptyCart,
+	setupCart,
+	setupBlocksCheckout,
+	selectBlocksPaymentMethod,
+	fillBLIKDetails,
+	waitForOrderReceivedPage,
+} = payments;
 
 test.describe( 'BLIK payment tests @blocks @blik', () => {
 	let username, userEmail;
@@ -36,12 +44,9 @@ test.describe( 'BLIK payment tests @blocks @blik', () => {
 			page,
 			config.get( 'addresses.customer_poland.billing' )
 		);
-		await page.getByLabel( /blik/i ).check();
+		await selectBlocksPaymentMethod( page, 'stripe_blik', 'BLIK' );
 		await fillBLIKDetails( page );
-		await page.locator( 'text=Place order' ).click();
-		await page.waitForURL( '**/checkout/order-received/**' );
-		await expect( page.locator( 'h1.entry-title' ) ).toHaveText(
-			'Order received'
-		);
+		await clickPlaceOrder( page );
+		await waitForOrderReceivedPage( page );
 	} );
 } );

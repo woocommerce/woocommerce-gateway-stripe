@@ -15,16 +15,45 @@ class WC_Stripe_Express_Checkout_Helper {
 	use WC_Stripe_Pre_Orders_Trait;
 
 	/**
+	 * Express checkout methods in canonical display order.
+	 *
+	 * @var string[]
+	 */
+	protected const EXPRESS_CHECKOUT_METHODS = [ 'amazon_pay', 'link', 'apple_pay_google_pay' ];
+
+	/**
+	 * Placement every express checkout method gets until the merchant saves its locations.
+	 *
+	 * @var string[]
+	 */
+	private const DEFAULT_BUTTON_LOCATIONS = [ 'product', 'cart' ];
+
+	/**
+	 * Option key holding each express checkout method's locations.
+	 *
+	 * The settings UI edits the locations as one map, but these per-method options stay
+	 * the persisted form so a rollback to a version that reads them directly keeps the
+	 * merchant's choices. Read externally through get_button_location_option_keys().
+	 *
+	 * @var array<string, string>
+	 */
+	protected const BUTTON_LOCATION_OPTION_KEYS = [
+		'apple_pay_google_pay' => 'express_checkout_button_locations',
+		'link'                 => 'link_button_locations',
+		'amazon_pay'           => 'amazon_pay_button_locations',
+	];
+
+	/**
 	 * Stripe settings.
 	 *
-	 * @var
+	 * @var array
 	 */
 	public $stripe_settings;
 
 	/**
 	 * Total label
 	 *
-	 * @var
+	 * @var string
 	 */
 	public $total_label;
 
@@ -38,9 +67,19 @@ class WC_Stripe_Express_Checkout_Helper {
 	/**
 	 * Gateway.
 	 *
-	 * @var WC_Gateway_Stripe
+	 * @var WC_Stripe_UPE_Payment_Gateway
 	 */
 	private $gateway;
+
+	/**
+	 * Request-scoped cache for `should_show_express_checkout_button()`.
+	 *
+	 * Keys in the array capture specific contexts that may apply within a request.
+	 * Once such case is for handling One Page Checkout, which can affect when we are in checkout via runtime hooks.
+	 *
+	 * @var array<string, bool>
+	 */
+	private $should_show_cache = [];
 
 	/**
 	 * Constructor.
@@ -51,6 +90,11 @@ class WC_Stripe_Express_Checkout_Helper {
 		$this->testmode        = WC_Stripe_Mode::is_test();
 		$this->total_label     = ! empty( $this->stripe_settings['statement_descriptor'] ) ? WC_Stripe_Helper::clean_statement_descriptor( $this->stripe_settings['statement_descriptor'] ) : '';
 
+		/**
+		 * Filters the suffix appended to the Express Checkout total label.
+		 *
+		 * @param string $suffix Total label suffix.
+		 */
 		$this->total_label = str_replace( "'", '', $this->total_label ) . apply_filters( 'wc_stripe_payment_request_total_label_suffix', ' (via WooCommerce)' );
 	}
 
@@ -60,11 +104,52 @@ class WC_Stripe_Express_Checkout_Helper {
 	 * @return string
 	 */
 	public static function get_payment_method_title_suffix() {
+		/**
+		 * Filters the suffix used for Express Checkout payment method titles.
+		 *
+		 * @param string $suffix Payment method title suffix.
+		 */
 		$suffix = apply_filters( 'wc_stripe_payment_request_payment_method_title_suffix', 'Stripe' );
 		if ( ! empty( $suffix ) ) {
 			$suffix = " ($suffix)";
 		}
 		return $suffix;
+	}
+
+	/**
+	 * Replaces the subscription's saved payment tokens with the WC token that
+	 * matches the given Stripe payment method ID. The change-payment flow
+	 * updates `_stripe_source_id` / `_payment_method` but not `_payment_tokens`,
+	 * so without this My Account keeps rendering the previously saved card.
+	 *
+	 * @param WC_Order $subscription      The subscription being updated.
+	 * @param string   $payment_method_id The Stripe payment method ID just attached to the subscription.
+	 * @return bool                       Whether a matching token was attached.
+	 */
+	public static function replace_subscription_payment_token( $subscription, $payment_method_id ) {
+		if ( ! $subscription instanceof WC_Order || empty( $payment_method_id ) ) {
+			return false;
+		}
+
+		$user_id = $subscription->get_user_id();
+		if ( ! $user_id ) {
+			return false;
+		}
+
+		$tokens = WC_Payment_Tokens::get_customer_tokens( $user_id, WC_Stripe_UPE_Payment_Gateway::ID );
+		foreach ( $tokens as $token ) {
+			if ( $token->get_token() === $payment_method_id ) {
+				// `_payment_tokens` is in WC's internal-meta-keys list, so
+				// `delete_meta_data()` is a no-op on it; `add_payment_token()`
+				// then appends rather than replaces, leaving the stale token
+				// alongside the new one. The data-store API rewrites the list
+				// in one call (and works under both CPT and HPOS).
+				$subscription->get_data_store()->update_payment_token_ids( $subscription, [ $token->get_id() ] ); // @phpstan-ignore-line method.notFound (PHPStan can't follow the generic get_data_store() return type to the order data store that implements update_payment_token_ids().)
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -136,6 +221,29 @@ class WC_Stripe_Express_Checkout_Helper {
 		}
 
 		return '48';
+	}
+
+	/**
+	 * Gets the Link button height.
+	 *
+	 * All express checkout methods share one button size; kept as a named method
+	 * for the values localized to JS.
+	 *
+	 * @return string
+	 */
+	public function get_link_button_height() {
+		return $this->get_button_height();
+	}
+
+	/**
+	 * Gets the Amazon Pay button height.
+	 *
+	 * Shares the single express checkout button size.
+	 *
+	 * @return string
+	 */
+	public function get_amazon_pay_button_height() {
+		return $this->get_button_height();
 	}
 
 	/**
@@ -235,11 +343,15 @@ class WC_Stripe_Express_Checkout_Helper {
 			foreach ( $variation_attributes as $attribute_name => $attribute_values ) {
 				$attribute_key = 'attribute_' . sanitize_title( $attribute_name );
 
+				// Global attribute terms are matched by slug, and a product URL carries the slug or the term name.
+				// sanitize_title() keeps a slug and converts a term name to its slug; wc_clean() would empty an encoded slug.
+				$is_global_attribute = taxonomy_exists( $attribute_name );
+
 				// Passed value via GET takes precedence, then POST, otherwise get the default value for given attribute
 				if ( isset( $_GET[ $attribute_key ] ) ) {
-					$attributes[ $attribute_key ] = wc_clean( wp_unslash( $_GET[ $attribute_key ] ) );
+					$attributes[ $attribute_key ] = $is_global_attribute ? map_deep( wp_unslash( $_GET[ $attribute_key ] ), 'sanitize_title' ) : wc_clean( wp_unslash( $_GET[ $attribute_key ] ) );
 				} elseif ( isset( $_POST[ $attribute_key ] ) ) {
-					$attributes[ $attribute_key ] = wc_clean( wp_unslash( $_POST[ $attribute_key ] ) );
+					$attributes[ $attribute_key ] = $is_global_attribute ? map_deep( wp_unslash( $_POST[ $attribute_key ] ), 'sanitize_title' ) : wc_clean( wp_unslash( $_POST[ $attribute_key ] ) );
 				} else {
 					$attributes[ $attribute_key ] = $product->get_variation_default_attribute( $attribute_name );
 				}
@@ -250,6 +362,9 @@ class WC_Stripe_Express_Checkout_Helper {
 
 			if ( ! empty( $variation_id ) ) {
 				$product = wc_get_product( $variation_id );
+				if ( ! ( $product instanceof WC_Product ) ) {
+					return false;
+				}
 			}
 		}
 
@@ -257,16 +372,23 @@ class WC_Stripe_Express_Checkout_Helper {
 		$items     = [];
 		$price     = $this->get_product_price( $product );
 		$currency  = get_woocommerce_currency();
-		$total_tax = 0;
+		$taxes     = $this->get_taxes_like_cart( $product, $price );
+		$total_tax = array_sum( $taxes );
+
+		// The total is the largest amount below, so one check covers every line item. A price
+		// Stripe cannot charge must not take the product page down; the button simply does not render.
+		try {
+			$total_amount = WC_Stripe_Helper::get_stripe_amount( $price + $total_tax, $currency );
+		} catch ( WC_Stripe_Exception $e ) {
+			return false;
+		}
 
 		$items[] = [
 			'label'  => $product->get_name(),
 			'amount' => WC_Stripe_Helper::get_stripe_amount( $price ),
 		];
 
-		foreach ( $this->get_taxes_like_cart( $product, $price ) as $tax ) {
-			$total_tax += $tax;
-
+		foreach ( $taxes as $tax ) {
 			$items[] = [
 				'label'   => __( 'Tax', 'woocommerce-gateway-stripe' ),
 				'amount'  => WC_Stripe_Helper::get_stripe_amount( $tax, $currency ),
@@ -286,8 +408,13 @@ class WC_Stripe_Express_Checkout_Helper {
 
 		$data['displayItems'] = $items;
 		$data['total']        = [
+			/**
+			 * Filters the Express Checkout total label.
+			 *
+			 * @param string $label Total label.
+			 */
 			'label'   => apply_filters( 'wc_stripe_payment_request_total_label', $this->total_label ),
-			'amount'  => WC_Stripe_Helper::get_stripe_amount( $price + $total_tax, $currency ),
+			'amount'  => $total_amount,
 			'pending' => true,
 		];
 
@@ -298,7 +425,59 @@ class WC_Stripe_Express_Checkout_Helper {
 		// On product page load, if there's a variation already selected, check if it's supported.
 		$data['validVariationSelected'] = ! empty( $variation_id ) ? $this->is_product_supported( $product ) : true;
 
+		/**
+		 * Filters product data passed to Express Checkout.
+		 *
+		 * @param array      $data    Express Checkout product data.
+		 * @param WC_Product $product Product object.
+		 */
 		return apply_filters( 'wc_stripe_payment_request_product_data', $data, $product );
+	}
+
+	/**
+	 * Render-time cart snapshot that lets the cart/checkout Express Checkout button
+	 * paint without the initial `GET /wc/store/v1/cart` fetch. Built from the same
+	 * helpers the AJAX path uses, so it matches what the fetch would return. Returns
+	 * null when the button must not render (wrong page, empty cart, or zero total
+	 * without a free trial); the client then falls back to its AJAX path.
+	 *
+	 * @return array|null
+	 */
+	public function get_cart_render_data() {
+		if ( ! $this->is_cart() && ! $this->is_checkout() ) {
+			return null;
+		}
+
+		if ( is_null( WC()->cart ) || WC()->cart->is_empty() ) {
+			return null;
+		}
+
+		try {
+			$display_items = $this->build_display_items();
+		} catch ( WC_Stripe_Exception $e ) {
+			// Oversized totals must not break the page; the client falls back to the Store API cart.
+			return null;
+		}
+
+		// Round before casting: the total passes through the `wc_stripe_calculated_total`
+		// filter, which can hand back a non-integer minor-unit value. A bare (int) cast
+		// would truncate it and drop a minor unit from the first-paint total.
+		$total = (int) round( (float) $display_items['total']['amount'] );
+
+		// Mirror the client's zero-total hide; free trials still render.
+		if ( 0 === $total && ! $this->has_free_trial() ) {
+			return null;
+		}
+
+		$checkout = $this->get_checkout_data();
+
+		return [
+			'total'           => $total,
+			'currency'        => $checkout['currency_code'],
+			'requestShipping' => 'yes' === $checkout['needs_shipping'],
+			'requestPhone'    => (bool) $checkout['needs_payer_phone'],
+			'displayItems'    => $display_items['displayItems'],
+		];
 	}
 
 	/**
@@ -323,20 +502,13 @@ class WC_Stripe_Express_Checkout_Helper {
 	 * @return int
 	 */
 	public static function get_stripe_currency_decimals() {
-		$currency = strtolower( get_woocommerce_currency() );
-		if ( in_array( $currency, WC_Stripe_Helper::no_decimal_currencies(), true ) ) {
-			return 0;
-		} elseif ( in_array( $currency, WC_Stripe_Helper::three_decimal_currencies(), true ) ) {
-			return 3;
-		}
-
-		return 2;
+		return WC_Stripe_Helper::get_currency_decimals( get_woocommerce_currency() );
 	}
 
 	/**
 	 * JS params data used by cart and checkout pages.
 	 *
-	 * @param array $data
+	 * @return array The checkout data.
 	 */
 	public function get_checkout_data() {
 		$data = [
@@ -347,6 +519,7 @@ class WC_Stripe_Express_Checkout_Helper {
 			'needs_shipping'          => 'no',
 			'needs_payer_phone'       => 'required' === get_option( 'woocommerce_checkout_phone_field', 'required' ),
 			'default_shipping_option' => $this->get_default_shipping_option(),
+			'display_prices_with_tax' => 'incl' === get_option( 'woocommerce_tax_display_cart' ),
 		];
 
 		if ( ! is_null( WC()->cart ) && WC()->cart->needs_shipping() ) {
@@ -377,42 +550,27 @@ class WC_Stripe_Express_Checkout_Helper {
 	 * Normalizes postal code in case of redacted data from Apple Pay.
 	 *
 	 * @param string $postcode Postal code.
-	 * @param string $country Country.
+	 * @param string $country  Country.
+	 *
+	 * @return string The normalized postal code.
 	 */
 	public function get_normalized_postal_code( $postcode, $country ) {
-		/**
-		 * Currently, Apple Pay truncates the UK and Canadian postal codes to the first 4 and 3 characters respectively
-		 * Apple Pay also truncates Canadian postal codes to the first 4 characters.
-		 * when passing it back from the shippingcontactselected object. This causes WC to invalidate
-		 * the postal code and not calculate shipping zones correctly.
-		 */
-		if ( 'GB' === $country ) {
-			// UK Postcodes returned from Apple Pay can be alpha numeric 2 chars, 3 chars, or 4 chars long will optionally have a trailing space,
-			// depending on whether the customer put a space in their postcode between the outcode and incode part.
-			// See https://assets.publishing.service.gov.uk/media/5a7b997d40f0b62826a049e0/ILRSpecification2013_14Appendix_C_Dec2012_v1.pdf for more details.
-
-			// Here is a table showing the functionality by example:
-			//  Original  | Apple Pay |  Normalized
-			// 'LN10 1AA' |  'LN10 '  |  'LN10 ***'
-			// 'LN101AA'  |  'LN10'   |  'LN10 ***'
-			// 'W10 2AA'  |  'W10 '   |  'W10 ***'
-			// 'W102AA'   |  'W10'    |  'W10 ***'
-			// 'N2 3AA    |  'N2 '    |  'N2 ***'
-			// 'N23AA     |  'N2'     |  'N2 ***'
-
+		// Apple Pay truncates UK/CA postcodes (e.g. `E2L` for `E2L 3C4`), which fails WC validation
+		// and breaks shipping zones. Pad with `0` so it stays valid-looking; `*` would be rejected by
+		// WC_Validation::is_postcode() before the `woocommerce_validate_postcode` bypass can run.
+		if ( WC_Stripe_Country_Code::UNITED_KINGDOM === $country ) {
 			$spaceless_postcode = preg_replace( '/\s+/', '', $postcode );
 
 			if ( strlen( $spaceless_postcode ) < 5 ) {
-				// Always reintroduce the space so that Shipping Zones regex like 'N1 *' work to match N1 postcodes like N1 1AA, but don't match N10 postcodes like N10 1AA
-				return $spaceless_postcode . ' ***';
+				// Keep the space so Shipping Zone patterns like 'N1 *' match N1 1AA but not N10 1AA.
+				return $spaceless_postcode . ' 000';
 			}
 
-			return $postcode; // 5 or more chars means it probably wasn't redacted and will likely validate unchanged.
+			return $postcode; // 5+ chars: probably not redacted.
 		}
 
-		if ( 'CA' === $country ) {
-			// Replaces a redacted string with something like L4Y***.
-			return str_pad( preg_replace( '/\s+/', '', $postcode ), 6, '*' );
+		if ( WC_Stripe_Country_Code::CANADA === $country ) {
+			return str_pad( preg_replace( '/\s+/', '', $postcode ), 6, '0' ); // e.g. L4Y000.
 		}
 
 		return $postcode;
@@ -424,6 +582,11 @@ class WC_Stripe_Express_Checkout_Helper {
 	 * @return  array
 	 */
 	public function supported_product_types() {
+		/**
+		 * Filters product types supported by Express Checkout.
+		 *
+		 * @param string[] $supported_types Supported product types.
+		 */
 		return apply_filters(
 			'wc_stripe_payment_request_supported_types',
 			[
@@ -504,7 +667,7 @@ class WC_Stripe_Express_Checkout_Helper {
 		$is_invalid = true;
 
 		if ( $product->get_type() === 'variable-subscription' ) {
-			$products = $product->get_available_variations( 'object' );
+			$products = $product->get_available_variations( 'objects' );
 		} else {
 			$products = [ $product ];
 		}
@@ -513,7 +676,6 @@ class WC_Stripe_Express_Checkout_Helper {
 			$needs_shipping     = $product->needs_shipping();
 			$is_synced          = WC_Subscriptions_Synchroniser::is_product_synced( $product );
 			$is_payment_upfront = WC_Subscriptions_Synchroniser::is_payment_upfront( $product );
-			$has_trial_period   = WC_Subscriptions_Product::get_trial_length( $product ) > 0;
 
 			if ( $is_product_page_request && $is_synced && ! $is_payment_upfront && ! $needs_shipping ) {
 				/**
@@ -528,8 +690,6 @@ class WC_Stripe_Express_Checkout_Helper {
 				 */
 				continue;
 			} elseif ( $is_synced && ! $is_payment_upfront && $needs_shipping ) {
-				continue;
-			} elseif ( $has_trial_period && $needs_shipping ) {
 				continue;
 			} else {
 				// If we made it this far, the product is valid. Break out of the foreach and return early as we only care about invalid cases.
@@ -588,7 +748,7 @@ class WC_Stripe_Express_Checkout_Helper {
 				return true;
 			}
 		} elseif ( WC_Stripe_Helper::has_cart_or_checkout_on_current_page() ) {
-			if ( class_exists( 'WC_Subscriptions_Cart' ) && WC_Subscriptions_Cart::cart_contains_free_trial() ) {
+			if ( $this->cart_contains_free_trial() ) {
 				return true;
 			}
 		}
@@ -637,7 +797,77 @@ class WC_Stripe_Express_Checkout_Helper {
 	public function is_page_supported() {
 		return $this->is_product()
 				|| WC_Stripe_Helper::has_cart_or_checkout_on_current_page()
-				|| is_wc_endpoint_url( 'order-pay' );
+				|| is_wc_endpoint_url( 'order-pay' )
+				|| $this->is_change_payment_method_page();
+	}
+
+	/**
+	 * Returns true if the current page is a subscription change payment method page.
+	 *
+	 * @return boolean
+	 */
+	public function is_change_payment_method_page() {
+		return isset( $_GET['change_payment_method'] ) // phpcs:ignore WordPress.Security.NonceVerification
+			&& function_exists( 'wcs_is_subscription' )
+			&& wcs_is_subscription( absint( $_GET['change_payment_method'] ) ); // phpcs:ignore WordPress.Security.NonceVerification
+	}
+
+	/**
+	 * Returns true if ECE should be shown on the subscription change payment method page.
+	 *
+	 * Performs only the basic checks needed (account connected, SSL, gateway available,
+	 * ECE enabled) without cart-dependent validations which don't apply to this flow.
+	 * The location toggle (`change_payment_method`) lets merchants opt out independently
+	 * of the checkout-page setting.
+	 *
+	 * @return boolean
+	 */
+	private function should_show_ece_on_change_payment_method_page() {
+		if ( ! WC_Stripe::get_instance()->connect->is_connected() ) {
+			return false;
+		}
+
+		if ( ! $this->testmode && ! is_ssl() ) {
+			return false;
+		}
+
+		$available_gateways = WC()->payment_gateways()->get_available_payment_gateways();
+		if ( ! isset( $available_gateways['stripe'] ) ) {
+			return false;
+		}
+
+		if ( ! $this->is_express_checkout_enabled() ) {
+			return false;
+		}
+
+		if ( ! $this->should_show_ece_on_change_payment_method_location() ) {
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * Returns true if any express checkout buttons are enabled for the subscription
+	 * change payment method location, false otherwise.
+	 *
+	 * @since 10.8.0
+	 * @return boolean
+	 */
+	public function should_show_ece_on_change_payment_method_location() {
+		$should_show = $this->should_show_ece_on_location( 'change_payment_method' );
+
+		/**
+		 * Filters whether Express Checkout buttons should appear on the
+		 * WooCommerce Subscriptions "Change payment method" page.
+		 *
+		 * @since 10.8.0
+		 * @param bool $should_show Whether the buttons should be shown.
+		 */
+		return apply_filters(
+			'wc_stripe_show_express_checkout_on_change_payment_method',
+			$should_show
+		);
 	}
 
 	/**
@@ -647,27 +877,64 @@ class WC_Stripe_Express_Checkout_Helper {
 	 * @return  boolean  True if express checkout elements are supported on current page, false otherwise
 	 */
 	public function should_show_express_checkout_button() {
+		// One Page Checkout can make a page act as a checkout page via runtime hooks.
+		// We need a separate cache key for that case to ensure we enable express checkout.
+		$cache_key = doing_action( 'woocommerce_after_add_to_cart_form' ) ? 'after_add_to_cart' : 'default';
+
+		if ( array_key_exists( $cache_key, $this->should_show_cache ) ) {
+			return $this->should_show_cache[ $cache_key ];
+		}
+
+		$this->should_show_cache[ $cache_key ] = $this->compute_should_show_express_checkout_button();
+		return $this->should_show_cache[ $cache_key ];
+	}
+
+	/**
+	 * Evaluate every guard for showing the Express Checkout button. Do not call directly;
+	 * go through `should_show_express_checkout_button()` so the result is cached.
+	 *
+	 * @return boolean
+	 */
+	protected function compute_should_show_express_checkout_button() {
+		// For subscription change payment method, only check basic requirements.
+		if ( $this->is_change_payment_method_page() ) {
+			return $this->should_show_ece_on_change_payment_method_page();
+		}
+
 		// Bail if account is not connected.
 		if ( ! WC_Stripe::get_instance()->connect->is_connected() ) {
-			WC_Stripe_Logger::log( 'Account is not connected.' );
+			if ( WC_Stripe_Helper::is_verbose_debug_mode_enabled() ) {
+				WC_Stripe_Logger::debug( 'Account is not connected.' );
+			}
 			return false;
 		}
 
 		// If no SSL bail.
 		if ( ! $this->testmode && ! is_ssl() ) {
-			$server_details = [
-				'url'   => get_permalink(),
-				'https' => isset( $_SERVER['HTTPS'] ) ? wp_unslash( $_SERVER['HTTPS'] ) : '', // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-				'port'  => isset( $_SERVER['SERVER_PORT'] ) ? wp_unslash( $_SERVER['SERVER_PORT'] ) : '', // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-			];
-			// phpcs:ignore WordPress.PHP.DevelopmentFunctions
-			WC_Stripe_Logger::debug( 'Stripe Express Checkout live mode requires SSL', [ 'server_details' => $server_details ] );
+			if ( WC_Stripe_Helper::is_verbose_debug_mode_enabled() ) {
+				$server_details = [
+					'url'   => get_permalink(),
+					'https' => isset( $_SERVER['HTTPS'] ) ? wp_unslash( $_SERVER['HTTPS'] ) : '', // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+					'port'  => isset( $_SERVER['SERVER_PORT'] ) ? wp_unslash( $_SERVER['SERVER_PORT'] ) : '', // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+				];
+				WC_Stripe_Logger::debug( 'Stripe Express Checkout live mode requires SSL', [ 'server_details' => $server_details ] );
+			}
 			return false;
 		}
 
 		$available_gateways = WC()->payment_gateways->get_available_payment_gateways();
 		if ( ! isset( $available_gateways['stripe'] ) ) {
-			WC_Stripe_Logger::log( 'Stripe Express Checkout requires the Stripe gateway to be enabled.' );
+			if ( WC_Stripe_Helper::is_verbose_debug_mode_enabled() ) {
+				WC_Stripe_Logger::debug( 'Stripe Express Checkout requires the Stripe gateway to be enabled.' );
+			}
+			return false;
+		}
+
+		// Note that is_express_checkout_enabled() checks locations as well as the necessary express checkout methods being available.
+		if ( ! $this->is_express_checkout_enabled() ) {
+			if ( WC_Stripe_Helper::is_verbose_debug_mode_enabled() ) {
+				WC_Stripe_Logger::debug( 'No Stripe Express Checkout options are enabled in the current context.' );
+			}
 			return false;
 		}
 
@@ -677,13 +944,17 @@ class WC_Stripe_Express_Checkout_Helper {
 			WC_Stripe_Helper::has_cart_or_checkout_on_current_page()
 			&& ! $this->allowed_items_in_cart()
 		) {
-			WC_Stripe_Logger::log( 'Some items in cart are not compatible with Stripe Express Checkout. ' );
+			if ( WC_Stripe_Helper::is_verbose_debug_mode_enabled() ) {
+				WC_Stripe_Logger::debug( 'Some items in cart are not compatible with Stripe Express Checkout.' );
+			}
 			return false;
 		}
 
 		// Don't show on cart if disabled.
 		if ( $this->is_cart() && ! $this->should_show_ece_on_cart_page() ) {
-			WC_Stripe_Logger::log( 'Stripe Express Checkout buttons display on cart is disabled. ' );
+			if ( WC_Stripe_Helper::is_verbose_debug_mode_enabled() ) {
+				WC_Stripe_Logger::debug( 'Stripe Express Checkout buttons display on cart is disabled.' );
+			}
 			return false;
 		}
 
@@ -691,7 +962,9 @@ class WC_Stripe_Express_Checkout_Helper {
 		$is_one_page_checkout = $this->is_one_page_checkout();
 
 		if ( ( $this->is_checkout() || $is_one_page_checkout ) && ! $this->should_show_ece_on_checkout_page() ) {
-			WC_Stripe_Logger::log( 'Stripe Express Checkout buttons display on checkout is disabled. ' );
+			if ( WC_Stripe_Helper::is_verbose_debug_mode_enabled() ) {
+				WC_Stripe_Logger::debug( 'Stripe Express Checkout buttons display on checkout is disabled.' );
+			}
 			return false;
 		}
 
@@ -700,68 +973,112 @@ class WC_Stripe_Express_Checkout_Helper {
 		// Don't show if product page ECE is disabled.
 		// Skip this check for One Page Checkout pages since they should be treated as checkout pages, not product pages.
 		if ( $is_product && ! $is_one_page_checkout && ! $this->should_show_ece_on_product_pages() ) {
-			WC_Stripe_Logger::log( 'Stripe Express Checkout buttons display on product pages is disabled. ' );
+			if ( WC_Stripe_Helper::is_verbose_debug_mode_enabled() ) {
+				WC_Stripe_Logger::debug( 'Stripe Express Checkout buttons display on product pages is disabled.' );
+			}
 			return false;
 		}
 
 		// On One Page Checkout pages, if we're in the product section and checkout buttons are enabled,
 		// skip rendering here because the button will render in the checkout section instead.
 		if ( $is_one_page_checkout && $is_product && doing_action( 'woocommerce_after_add_to_cart_form' ) && $this->should_show_ece_on_checkout_page() ) {
-			WC_Stripe_Logger::log( 'Stripe Express Checkout buttons on One Page Checkout will be displayed in checkout section, not product section.' );
+			if ( WC_Stripe_Helper::is_verbose_debug_mode_enabled() ) {
+				WC_Stripe_Logger::debug( 'Stripe Express Checkout buttons on One Page Checkout will be displayed in checkout section, not product section.' );
+			}
 			return false;
 		}
 
 		$product = $this->get_product();
 
 		if ( $is_product && ! $product ) {
-			$request_uri = sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ?? '' ) );
-			WC_Stripe_Logger::log( 'Failed to identify product; not showing Stripe Express Checkout. Current URI: ' . $request_uri );
+			if ( WC_Stripe_Helper::is_verbose_debug_mode_enabled() ) {
+				$request_uri = sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ?? '' ) );
+				WC_Stripe_Logger::debug( 'Failed to identify product; not showing Stripe Express Checkout. Current URI: ' . $request_uri );
+			}
 			return false;
 		}
 
 		// Don't show if product on current page is not supported.
 		if ( $is_product && ! $this->is_product_supported( $product ) ) {
-			WC_Stripe_Logger::log( 'Product is not supported by Stripe Express Checkout. Product ID: ' . $product->get_id() );
+			if ( WC_Stripe_Helper::is_verbose_debug_mode_enabled() ) {
+				WC_Stripe_Logger::debug( 'Product is not supported by Stripe Express Checkout. Product ID: ' . $product->get_id() );
+			}
 			return false;
 		}
 
-		// Don't show in the product page if the product price is 0 and the product requires shipping.
-		if ( $is_product && $product && 0.0 === (float) $product->get_price() && $this->product_or_cart_needs_shipping() ) {
-			WC_Stripe_Logger::log( 'Stripe Express Checkout does not support free products that requires shipping.' );
-			return false;
-		}
+		// get_available_variations() is defined on WC_Product_Variable and WC_Product_Variable_Subscription, so should be available on both class types.
+		if ( $is_product && $product && in_array( $product->get_type(), [ ProductType::VARIABLE, 'variable-subscription' ], true ) && method_exists( $product, 'get_available_variations' ) ) {
+			// Request the variations as objects to avoid unnecessary render work.
+			$all_variations = $product->get_available_variations( 'objects' );
 
-		if ( $is_product && $product && in_array( $product->get_type(), [ ProductType::VARIABLE, 'variable-subscription' ], true ) ) {
-			$stock_availability = array_column( $product->get_available_variations(), 'is_in_stock' );
 			// Don't show if all product variations are out-of-stock.
-			if ( ! in_array( true, $stock_availability, true ) ) {
-				WC_Stripe_Logger::log( 'Stripe Express Checkout is hidden due to product variations being out of stock. Product ID: ' . $product->get_id() );
+			if ( ! $this->some_variation_has_stock( $all_variations ) ) {
+				if ( WC_Stripe_Helper::is_verbose_debug_mode_enabled() ) {
+					WC_Stripe_Logger::debug( 'Stripe Express Checkout is hidden due to product variations being out of stock. Product ID: ' . $product->get_id() );
+				}
 				return false;
 			}
 		}
 
 		// Check if Amazon Pay is the only enabled method, but not available due to the tax configuration.
 		if ( $this->is_amazon_pay_enabled() &&
-			! ( $this->is_payment_request_enabled() || $this->is_link_enabled() ) &&
+			! ( $this->is_apple_google_pay_enabled() || $this->is_link_enabled() ) &&
 			( wc_tax_enabled() && 'billing' === get_option( 'woocommerce_tax_based_on' ) )
 		) {
-			WC_Stripe_Logger::debug( 'Stripe Express Checkout is hidden due to Amazon Pay being the only enabled method, but not available due to taxes being based on billing address.' );
+			if ( WC_Stripe_Helper::is_verbose_debug_mode_enabled() ) {
+				WC_Stripe_Logger::debug( 'Stripe Express Checkout is hidden due to Amazon Pay being the only enabled method, but not available due to taxes being based on billing address.' );
+			}
 			return false;
 		}
 
 		// Hide if cart/product doesn't require shipping and tax is based on billing or shipping address.
-		$hide_based_on_tax          = $this->should_hide_ece_based_on_tax_setup();
+		$hide_based_on_tax = $this->should_hide_ece_based_on_tax_setup();
+		/**
+		 * Filters whether Express Checkout should be hidden based on the store tax setup.
+		 *
+		 * @param bool $hide Whether Express Checkout should be hidden.
+		 */
 		$hide_based_on_tax_filtered = apply_filters( 'wc_stripe_should_hide_express_checkout_button_based_on_tax_setup', $hide_based_on_tax );
 		if ( $hide_based_on_tax_filtered ) {
-			if ( $hide_based_on_tax !== $hide_based_on_tax_filtered ) {
-				WC_Stripe_Logger::log( 'Stripe Express Checkout is hidden due to the tax setup being overridden by the filter.' );
-			} else {
-				WC_Stripe_Logger::log( 'Stripe Express Checkout is hidden due to product/cart not requiring shipping and tax being based on customer\'s billing or shipping address.' );
+			if ( WC_Stripe_Helper::is_verbose_debug_mode_enabled() ) {
+				if ( $hide_based_on_tax !== $hide_based_on_tax_filtered ) {
+					WC_Stripe_Logger::debug( 'Stripe Express Checkout is hidden due to the tax setup being overridden by the filter.' );
+				} else {
+					WC_Stripe_Logger::debug( "Stripe Express Checkout is hidden due to product/cart not requiring shipping and tax being based on customer's billing or shipping address." );
+				}
 			}
 			return false;
 		}
 
 		return true;
+	}
+
+	/**
+	 * Returns true if one of the variations has stock, false otherwise.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param array $variations The variations to check.
+	 * @return bool True if one of the variations has stock, false otherwise.
+	 */
+	private function some_variation_has_stock( $variations ): bool {
+		if ( ! is_array( $variations ) ) {
+			return false;
+		}
+
+		foreach ( $variations as $variation ) {
+			// We expect get_available_variations() to return WC_Product_Variation objects, but we may
+			// get an array on older WooCommerce versions or from other variation implementations.
+			if ( is_object( $variation ) && method_exists( $variation, 'is_in_stock' ) && $variation->is_in_stock() ) {
+				return true;
+			}
+
+			if ( is_array( $variation ) && array_key_exists( 'is_in_stock', $variation ) && $variation['is_in_stock'] ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -874,6 +1191,7 @@ class WC_Stripe_Express_Checkout_Helper {
 	public function should_show_ece_on_cart_page() {
 		$should_show_on_cart_page = $this->should_show_ece_on_location( 'cart' );
 
+		/** This filter is documented in includes/class-wc-stripe.php. */
 		return apply_filters(
 			'wc_stripe_show_payment_request_on_cart',
 			$should_show_on_cart_page
@@ -891,6 +1209,7 @@ class WC_Stripe_Express_Checkout_Helper {
 
 		$should_show_on_checkout_page = $this->should_show_ece_on_location( 'checkout' );
 
+		/** This filter is documented in includes/class-wc-stripe.php. */
 		return apply_filters(
 			'wc_stripe_show_payment_request_on_checkout',
 			$should_show_on_checkout_page,
@@ -919,6 +1238,7 @@ class WC_Stripe_Express_Checkout_Helper {
 		$should_show_on_product_page = $this->should_show_ece_on_location( 'product' );
 
 		// Note the negation because if the filter returns `true` that means we should hide the PRB.
+		/** This filter is documented in includes/class-wc-stripe.php. */
 		return ! apply_filters(
 			'wc_stripe_hide_payment_request_on_product_page',
 			! $should_show_on_product_page,
@@ -935,16 +1255,17 @@ class WC_Stripe_Express_Checkout_Helper {
 	 * @return boolean True if any express checkout buttons are enabled on the given page, false otherwise.
 	 */
 	private function should_show_ece_on_location( string $location ): bool {
-		return $this->is_enabled_for_location( 'payment_request', $location ) ||
-				$this->is_enabled_for_location( 'amazon_pay', $location );
+		return $this->is_enabled_for_location( 'apple_pay_google_pay', $location ) ||
+				$this->is_enabled_for_location( 'amazon_pay', $location ) ||
+				$this->is_enabled_for_location( 'link', $location );
 	}
 
 	/**
 	 * Returns true if the provided product is supported, false otherwise.
 	 *
-	 * @param WC_Product $param  The product that's being checked for support.
+	 * @param WC_Product|null|bool $product The product to check if it is supported.
 	 *
-	 * @return boolean  True if the provided product is supported, false otherwise.
+	 * @return bool True if the provided product is supported, false otherwise.
 	 */
 	public function is_product_supported( $product ) {
 		if ( ! is_object( $product ) || ! in_array( $product->get_type(), $this->supported_product_types() ) ) {
@@ -982,6 +1303,10 @@ class WC_Stripe_Express_Checkout_Helper {
 	/**
 	 * Gets shipping options available for specified shipping address
 	 *
+	 * Since 11.0.0, this method no longer defines the WOOCOMMERCE_CART constant;
+	 * callers are responsible for defining it when they need this to run in a
+	 * WooCommerce cart context.
+	 *
 	 * @param array   $shipping_address       Shipping address.
 	 * @param boolean $itemized_display_items Indicates whether to show subtotals or itemized views.
 	 *
@@ -996,6 +1321,11 @@ class WC_Stripe_Express_Checkout_Helper {
 
 			// Remember current shipping method before resetting.
 			$chosen_shipping_methods = WC()->session->get( 'chosen_shipping_methods', [] );
+			/**
+			 * Filters the posted shipping address values used for Express Checkout shipping calculations.
+			 *
+			 * @param array $shipping_address Shipping address values.
+			 */
 			$this->calculate_shipping( apply_filters( 'wc_stripe_payment_request_shipping_posted_values', $shipping_address ) );
 
 			$packages          = WC()->shipping->get_packages();
@@ -1064,9 +1394,11 @@ class WC_Stripe_Express_Checkout_Helper {
 	}
 
 	/**
-	 * Updates shipping method in WC session
+	 * Updates shipping method in WC session.
 	 *
 	 * @param array $shipping_methods Array of selected shipping methods ids.
+	 *
+	 * @return void
 	 */
 	public function update_shipping_method( $shipping_methods ) {
 		$chosen_shipping_methods = WC()->session->get( 'chosen_shipping_methods' );
@@ -1111,9 +1443,7 @@ class WC_Stripe_Express_Checkout_Helper {
 		//
 		// @reykjalin: This HK specific sanitazation *should be removed* once Apple Pay fix
 		// the address bug. More info on that in pc4etw-bY-p2.
-		if ( 'HK' === $billing_country ) {
-			include_once WC_STRIPE_PLUGIN_PATH . '/includes/constants/class-wc-stripe-hong-kong-states.php';
-
+		if ( WC_Stripe_Country_Code::HONG_KONG === $billing_country ) {
 			if ( ! WC_Stripe_Hong_Kong_States::is_valid_state( strtolower( $billing_state ) ) ) {
 				$billing_postcode = ! empty( $data['billing_address']['postcode'] ) ? wc_clean( wp_unslash( $data['billing_address']['postcode'] ) ) : '';
 				if ( WC_Stripe_Hong_Kong_States::is_valid_state( strtolower( $billing_postcode ) ) ) {
@@ -1121,9 +1451,7 @@ class WC_Stripe_Express_Checkout_Helper {
 				}
 			}
 		}
-		if ( 'HK' === $shipping_country ) {
-			include_once WC_STRIPE_PLUGIN_PATH . '/includes/constants/class-wc-stripe-hong-kong-states.php';
-
+		if ( WC_Stripe_Country_Code::HONG_KONG === $shipping_country ) {
 			if ( ! WC_Stripe_Hong_Kong_States::is_valid_state( strtolower( $shipping_state ) ) ) {
 				$shipping_postcode = ! empty( $data['shipping_address']['postcode'] ) ? wc_clean( wp_unslash( $data['shipping_address']['postcode'] ) ) : '';
 				if ( WC_Stripe_Hong_Kong_States::is_valid_state( strtolower( $shipping_postcode ) ) ) {
@@ -1168,6 +1496,11 @@ class WC_Stripe_Express_Checkout_Helper {
 	 * @return string The sanitized string.
 	 */
 	public function sanitize_string( $string ) {
+		// Remap apostrophe variants to U+0027 APOSTROPHE so the comparison is insensitive to
+		// which glyph the customer's keyboard produced.
+		// See https://www.unicode.org/Public/security/latest/confusables.txt.
+		$string = str_replace( [ "\u{2019}", "\u{2018}", "\u{02BC}", "\u{FF07}", "\u{00B4}", '`' ], "'", $string );
+
 		return trim( wc_strtolower( remove_accents( $string ) ) );
 	}
 
@@ -1181,15 +1514,14 @@ class WC_Stripe_Express_Checkout_Helper {
 	 */
 	public function get_normalized_state_from_pr_states( $state, $country ) {
 		// Include Payment Request API State list for compatibility with WC countries/states.
-		include_once WC_STRIPE_PLUGIN_PATH . '/includes/constants/class-wc-stripe-payment-request-button-states.php';
 		$pr_states = WC_Stripe_Payment_Request_Button_States::STATES;
 
 		if ( ! isset( $pr_states[ $country ] ) ) {
 			return $state;
 		}
 
+		$sanitized_state_string = $this->sanitize_string( $state );
 		foreach ( $pr_states[ $country ] as $wc_state_abbr => $pr_state ) {
-			$sanitized_state_string = $this->sanitize_string( $state );
 			// Checks if input state matches with Payment Request state code (0), name (1) or localName (2).
 			if (
 				( ! empty( $pr_state[0] ) && $sanitized_state_string === $this->sanitize_string( $pr_state[0] ) ) ||
@@ -1259,6 +1591,8 @@ class WC_Stripe_Express_Checkout_Helper {
 	 * The express checkout API provides its own validation for the address form.
 	 * For some countries, it might not provide a state field, so we need to return a more descriptive
 	 * error message, indicating that the express checkout button is not supported for that country.
+	 *
+	 * @return void
 	 */
 	public function validate_state() {
 		$wc_checkout     = WC_Checkout::instance();
@@ -1302,7 +1636,7 @@ class WC_Stripe_Express_Checkout_Helper {
 
 		// For UAE, Google Pay stores the emirate in "region", which gets mapped to the "state" field,
 		// but WooCommerce expects it in the "city" field.
-		if ( 'AE' === $billing_country ) {
+		if ( WC_Stripe_Country_Code::UNITED_ARAB_EMIRATES === $billing_country ) {
 			$billing_state = ! empty( $data['billing_address']['state'] ) ? wc_clean( wp_unslash( $data['billing_address']['state'] ) ) : '';
 			$billing_city  = ! empty( $data['billing_address']['city'] ) ? wc_clean( wp_unslash( $data['billing_address']['city'] ) ) : '';
 
@@ -1313,7 +1647,7 @@ class WC_Stripe_Express_Checkout_Helper {
 			}
 		}
 
-		if ( 'AE' === $shipping_country ) {
+		if ( WC_Stripe_Country_Code::UNITED_ARAB_EMIRATES === $shipping_country ) {
 			$shipping_state = ! empty( $data['shipping_address']['state'] ) ? wc_clean( wp_unslash( $data['shipping_address']['state'] ) ) : '';
 			$shipping_city  = ! empty( $data['shipping_address']['city'] ) ? wc_clean( wp_unslash( $data['shipping_address']['city'] ) ) : '';
 
@@ -1336,18 +1670,18 @@ class WC_Stripe_Express_Checkout_Helper {
 
 		// Puerto Rico: Apple Pay send PR as a US state (country=US, state=PR),
 		// but WooCommerce expects it as a separate country. Convert to country code.
-		if ( 'US' === $billing_country ) {
+		if ( WC_Stripe_Country_Code::UNITED_STATES === $billing_country ) {
 			$billing_state = ! empty( $data['billing_address']['state'] ) ? wc_clean( wp_unslash( $data['billing_address']['state'] ) ) : '';
-			if ( 'PR' === $billing_state ) {
-				$data['billing_address']['country'] = 'PR';
+			if ( WC_Stripe_Country_Code::PUERTO_RICO === $billing_state ) {
+				$data['billing_address']['country'] = WC_Stripe_Country_Code::PUERTO_RICO;
 				$data['billing_address']['state']   = '';
 			}
 		}
 
-		if ( 'US' === $shipping_country ) {
+		if ( WC_Stripe_Country_Code::UNITED_STATES === $shipping_country ) {
 			$shipping_state = ! empty( $data['shipping_address']['state'] ) ? wc_clean( wp_unslash( $data['shipping_address']['state'] ) ) : '';
-			if ( 'PR' === $shipping_state ) {
-				$data['shipping_address']['country'] = 'PR';
+			if ( WC_Stripe_Country_Code::PUERTO_RICO === $shipping_state ) {
+				$data['shipping_address']['country'] = WC_Stripe_Country_Code::PUERTO_RICO;
 				$data['shipping_address']['state']   = '';
 			}
 		}
@@ -1359,6 +1693,8 @@ class WC_Stripe_Express_Checkout_Helper {
 	 * Calculate and set shipping method.
 	 *
 	 * @param array $address Shipping address.
+	 *
+	 * @return void
 	 */
 	protected function calculate_shipping( $address = [] ) {
 		$country   = $address['country'];
@@ -1412,7 +1748,22 @@ class WC_Stripe_Express_Checkout_Helper {
 			}
 		}
 
-		$packages = apply_filters( 'woocommerce_cart_shipping_packages', $packages );
+		// Remove subscription shipping package filter if there is free trial in the cart to allow the calculation of shipping costs.
+		// TODO: revisit this when WC Subscriptions adds support for free trials with shipping.
+		$has_free_trial = $this->cart_contains_free_trial();
+
+		if ( $has_free_trial ) {
+			remove_filter( 'woocommerce_cart_shipping_packages', 'WC_Subscriptions_Cart::set_cart_shipping_packages', -10 );
+		}
+
+		try {
+			$packages = apply_filters( 'woocommerce_cart_shipping_packages', $packages );
+		} finally {
+			// Add the subscription shipping package filter back after calculating shipping packages to avoid affecting other parts of the checkout process.
+			if ( $has_free_trial ) {
+				add_filter( 'woocommerce_cart_shipping_packages', 'WC_Subscriptions_Cart::set_cart_shipping_packages', -10 );
+			}
+		}
 
 		WC()->shipping->calculate_shipping( $packages );
 	}
@@ -1430,6 +1781,11 @@ class WC_Stripe_Express_Checkout_Helper {
 			'height' => $this->get_button_height(),
 			'radius' => $this->get_button_radius(),
 			// Default format is en_US.
+			/**
+			 * Filters the Express Checkout button locale.
+			 *
+			 * @param string $locale Two-letter locale code.
+			 */
 			'locale' => apply_filters( 'wc_stripe_payment_request_button_locale', substr( get_locale(), 0, 2 ) ),
 		];
 	}
@@ -1463,6 +1819,10 @@ class WC_Stripe_Express_Checkout_Helper {
 
 	/**
 	 * Builds the shipping methods to pass to express checkout elements.
+	 *
+	 * @param array $shipping_methods The shipping methods data.
+	 *
+	 * @return array The formatted shipping methods for express checkout.
 	 */
 	protected function build_shipping_methods( $shipping_methods ) {
 		if ( empty( $shipping_methods ) ) {
@@ -1485,97 +1845,63 @@ class WC_Stripe_Express_Checkout_Helper {
 
 	/**
 	 * Builds the line items to pass to express checkout elements.
+	 *
+	 * Since 11.0.0, this method no longer defines the WOOCOMMERCE_CART constant;
+	 * callers are responsible for defining it when they need this to run in a
+	 * WooCommerce cart context.
+	 *
+	 * @param bool $itemized_display_items Whether to include itemized display items.
+	 *
+	 * @return array {
+	 *     The display items and total for express checkout.
+	 *
+	 *     @type array $displayItems The display items.
+	 *     @type array $total {
+	 *         The total for express checkout.
+	 *
+	 *         @type string    $label   The label for the total.
+	 *         @type float|int $amount  The amount for the total.
+	 *         @type bool      $pending Whether the total is pending.
+	 *     }
+	 * }
 	 */
 	public function build_display_items( $itemized_display_items = false ) {
-		if ( ! defined( 'WOOCOMMERCE_CART' ) ) {
-			define( 'WOOCOMMERCE_CART', true );
-		}
+		// Don't define WOOCOMMERCE_CART here: this also runs on full checkout page
+		// renders, where the constant would flip is_cart() to true. The ECE AJAX
+		// entry points define it themselves.
 
-		$items         = [];
-		$lines         = [];
-		$subtotal      = 0;
-		$discounts     = 0;
-		$display_items = ! apply_filters( 'wc_stripe_payment_request_hide_itemization', true ) || $itemized_display_items;
-		$has_deposits  = false;
-
-		if ( $display_items ) {
-			foreach ( WC()->cart->get_cart() as $cart_item_key => $cart_item ) {
-				// Hide itemization/subtotals for Apple Pay and Google Pay when deposits are present.
-				if ( ! empty( $cart_item['is_deposit'] ) ) {
-					$has_deposits = true;
-					continue;
-				}
-
-				$subtotal      += $cart_item['line_subtotal'];
-				$amount         = $cart_item['line_subtotal'];
-				$quantity_label = 1 < $cart_item['quantity'] ? ' (x' . $cart_item['quantity'] . ')' : '';
-				$product_name   = $cart_item['data']->get_name();
-
-				$lines[] = [
-					'label'  => $product_name . $quantity_label,
-					'amount' => WC_Stripe_Helper::get_stripe_amount( $amount ),
-				];
-			}
-		} else {
-			$subtotal = WC()->cart->get_subtotal();
-		}
-
-		if ( $display_items && ! $has_deposits ) {
-			$items = array_merge( $items, $lines );
-		} elseif ( ! $has_deposits ) { // If the cart contains a deposit, the subtotal will be different to the cart total and will throw an error.
-			$items[] = [
-				'label'  => 'Subtotal',
-				'amount' => WC_Stripe_Helper::get_stripe_amount( $subtotal ),
-			];
-		}
-
-		$applied_coupons = array_values( WC()->cart->get_coupon_discount_totals() );
-
-		foreach ( $applied_coupons as $amount ) {
-			$discounts += (float) $amount;
-		}
-
-		$discounts   = wc_format_decimal( $discounts, WC()->cart->dp );
-		$tax         = wc_format_decimal( WC()->cart->tax_total + WC()->cart->shipping_tax_total, WC()->cart->dp );
-		$shipping    = wc_format_decimal( WC()->cart->shipping_total, WC()->cart->dp );
-		$items_total = wc_format_decimal( WC()->cart->cart_contents_total, WC()->cart->dp ) + $discounts;
-		$order_total = WC()->cart->get_total( false );
-
-		if ( wc_tax_enabled() ) {
-			$items[] = [
-				'label'  => esc_html( __( 'Tax', 'woocommerce-gateway-stripe' ) ),
-				'amount' => WC_Stripe_Helper::get_stripe_amount( $tax ),
-			];
-		}
-
-		if ( WC()->cart->needs_shipping() ) {
-			$items[] = [
-				'key'    => 'total_shipping',
-				'label'  => esc_html( __( 'Shipping', 'woocommerce-gateway-stripe' ) ),
-				'amount' => WC_Stripe_Helper::get_stripe_amount( $shipping ),
-			];
-		}
-
-		if ( WC()->cart->has_discount() ) {
-			$items[] = [
-				'key'    => 'total_discount',
-				'label'  => esc_html( __( 'Discount', 'woocommerce-gateway-stripe' ) ),
-				'amount' => WC_Stripe_Helper::get_stripe_amount( $discounts ),
-			];
-		}
-
-		$cart_fees = WC()->cart->get_fees();
-
-		// Include fees and taxes as display items.
-		foreach ( $cart_fees as $key => $fee ) {
-			$items[] = [
-				'label'  => $fee->name,
-				'amount' => WC_Stripe_Helper::get_stripe_amount( $fee->amount ),
-			];
-		}
+		/**
+		 * Filters whether Express Checkout itemization should be hidden.
+		 * Deprecated in favor of wc_stripe_express_checkout_hide_itemization.
+		 *
+		 * @deprecated 10.6.0
+		 * @param bool $hide_itemization Whether itemization should be hidden.
+		 */
+		$hide_itemization = apply_filters_deprecated(
+			'wc_stripe_payment_request_hide_itemization',
+			[ true ],
+			'10.6.0',
+			'wc_stripe_express_checkout_hide_itemization'
+		);
+		/**
+		 * Filters whether Express Checkout itemization should be hidden.
+		 *
+		 * @param bool $hide_itemization Whether itemization should be hidden.
+		 */
+		$hide_itemization = apply_filters( 'wc_stripe_express_checkout_hide_itemization', $hide_itemization );
+		$display_items    = ! $hide_itemization || $itemized_display_items;
+		$order_total      = WC()->cart->get_total( false );
 
 		$calculated_total = WC_Stripe_Helper::get_stripe_amount( $order_total );
-
+		/**
+		 * Filters the calculated total for the order.
+		 * Deprecated in favor of wc_stripe_calculated_total.
+		 *
+		 * @deprecated 9.6.0
+		 * @param float   $calculated_total The calculated total.
+		 * @param float   $order_total      The order total.
+		 * @param WC_Cart $cart             The cart object.
+		 */
 		$calculated_total = apply_filters_deprecated(
 			'woocommerce_stripe_calculated_total',
 			[ $calculated_total, $order_total, WC()->cart ],
@@ -1596,7 +1922,7 @@ class WC_Stripe_Express_Checkout_Helper {
 		$calculated_total = apply_filters( 'wc_stripe_calculated_total', $calculated_total, $order_total, WC()->cart );
 
 		return [
-			'displayItems' => $items,
+			'displayItems' => WC_Stripe_Helper::build_line_items( $display_items ),
 			'total'        => [
 				'label'   => $this->total_label,
 				'amount'  => max( 0, $calculated_total ),
@@ -1632,36 +1958,67 @@ class WC_Stripe_Express_Checkout_Helper {
 	}
 
 	/**
-	 * Pages where the express checkout buttons should be displayed.
+	 * Reads one method's locations from the settings, in stored order.
+	 *
+	 * A missing option means the method was never configured and keeps the default
+	 * placement. A non-array value means every location was unchecked (WooCommerce
+	 * stores an emptied multiselect as ""), so the method is disabled everywhere.
+	 *
+	 * @param array  $settings The main Stripe settings.
+	 * @param string $method   Canonical express checkout method key.
+	 * @return string[]
+	 */
+	private static function get_method_locations_from_settings( array $settings, string $method ): array {
+		$key = self::BUTTON_LOCATION_OPTION_KEYS[ $method ];
+		if ( ! isset( $settings[ $key ] ) ) {
+			return self::DEFAULT_BUTTON_LOCATIONS;
+		}
+		if ( ! is_array( $settings[ $key ] ) ) {
+			return [];
+		}
+
+		$locations = [];
+		foreach ( $settings[ $key ] as $location ) {
+			// Values come from stored options or REST input: only non-empty string
+			// locations are usable, and repeats must not duplicate a location.
+			if ( is_string( $location ) && '' !== $location && ! in_array( $location, $locations, true ) ) {
+				$locations[] = $location;
+			}
+		}
+
+		return $locations;
+	}
+
+	/**
+	 * Express checkout methods in canonical display order — buttons render in this order.
+	 *
+	 * @return string[]
+	 */
+	public static function get_express_checkout_methods(): array {
+		return self::EXPRESS_CHECKOUT_METHODS;
+	}
+
+	/**
+	 * The per-method location option keys, keyed by express checkout method.
+	 *
+	 * @return array<string, string>
+	 */
+	public static function get_button_location_option_keys(): array {
+		return self::BUTTON_LOCATION_OPTION_KEYS;
+	}
+
+	/**
+	 * Pages where the express checkout buttons should be displayed for a method.
+	 * Without a type, returns the Apple Pay / Google Pay locations — preserving the
+	 * pre-unification no-argument behavior for external callers.
 	 *
 	 * @param string|null $express_checkout_type The type of express checkout.
 	 * @return array
 	 */
 	public function get_button_locations( ?string $express_checkout_type = null ): array {
-		switch ( $express_checkout_type ) {
-			case 'amazon_pay':
-				$key = 'amazon_pay_button_locations';
-				break;
-			case 'payment_request':
-			case 'link': // Link does not yet have its own Customize page. It shares the same location settings as Apple Pay and Google Pay.
-			default:
-				$key = 'express_checkout_button_locations';
-				break;
-		}
+		$method = self::normalize_express_checkout_method( $express_checkout_type );
 
-		if ( ! isset( $this->stripe_settings[ $key ] ) ) {
-			// If the locations have not been set/modified, return the default setting.
-			return [ 'product', 'cart' ];
-		}
-
-		if ( ! is_array( $this->stripe_settings[ $key ] ) ) {
-			// If all locations are removed through the settings UI the location config will be set to
-			// an empty string "". If that's the case (and if the settings are not an array for any
-			// other reason) we should return an empty array.
-			return [];
-		}
-
-		return $this->stripe_settings[ $key ];
+		return self::get_method_locations_from_settings( $this->stripe_settings, $method );
 	}
 
 	/**
@@ -1672,10 +2029,23 @@ class WC_Stripe_Express_Checkout_Helper {
 	 *
 	 * @return boolean
 	 */
-	public function is_enabled_for_location( string $express_checkout_type = 'payment_request', string $location = '' ): bool {
-		$enabled_locations = $this->get_button_locations( $express_checkout_type );
+	public function is_enabled_for_location( string $express_checkout_type = 'apple_pay_google_pay', string $location = '' ): bool {
+		return in_array( $location, $this->get_button_locations( $express_checkout_type ), true );
+	}
 
-		return in_array( $location, $enabled_locations, true );
+	/**
+	 * Normalizes an express checkout type to its canonical map key; anything that
+	 * is not Link or Amazon Pay maps to `apple_pay_google_pay`.
+	 *
+	 * @param string $express_checkout_type The type of express checkout.
+	 * @return string
+	 */
+	private static function normalize_express_checkout_method( ?string $express_checkout_type ): string {
+		if ( in_array( $express_checkout_type, [ 'link', 'amazon_pay' ], true ) ) {
+			return $express_checkout_type;
+		}
+
+		return 'apple_pay_google_pay';
 	}
 
 	/**
@@ -1684,7 +2054,7 @@ class WC_Stripe_Express_Checkout_Helper {
 	 * @return boolean
 	 */
 	public function is_express_checkout_enabled() {
-		return $this->is_payment_request_enabled() ||
+		return $this->is_apple_google_pay_enabled() ||
 				$this->is_amazon_pay_enabled() ||
 				$this->is_link_enabled();
 	}
@@ -1697,6 +2067,19 @@ class WC_Stripe_Express_Checkout_Helper {
 	 * @return boolean
 	 */
 	private function is_enabled_for_current_context( string $express_checkout_type ): bool {
+		// Subscription change payment method has its own dedicated location toggle so
+		// merchants can opt out independently of the checkout-page setting.
+		if ( $this->is_change_payment_method_page() ) {
+			return $this->is_enabled_for_location( $express_checkout_type, 'change_payment_method' );
+		}
+
+		// One Page Checkout plugin creates checkout functionality on product pages, so we need to check for it and treat it as a checkout page.
+		$is_one_page_checkout = $this->is_one_page_checkout();
+
+		if ( $this->is_checkout() || $is_one_page_checkout ) {
+			return $this->is_enabled_for_location( $express_checkout_type, 'checkout' );
+		}
+
 		if ( $this->is_product() ) {
 			return $this->is_enabled_for_location( $express_checkout_type, 'product' );
 		}
@@ -1705,22 +2088,30 @@ class WC_Stripe_Express_Checkout_Helper {
 			return $this->is_enabled_for_location( $express_checkout_type, 'cart' );
 		}
 
-		if ( $this->is_checkout() ) {
-			return $this->is_enabled_for_location( $express_checkout_type, 'checkout' );
-		}
-
 		return true;
 	}
 
 	/**
 	 * Checks if Apple Pay and Google Pay buttons are enabled.
 	 *
+	 * @deprecated 10.6.0 Use is_apple_google_pay_enabled() instead.
 	 * @return boolean
 	 */
 	public function is_payment_request_enabled() {
-		$is_enabled = $this->gateway->is_payment_request_enabled();
+		wc_deprecated_function( __METHOD__, '10.6.0', 'WC_Stripe_Express_Checkout_Helper::is_apple_google_pay_enabled' );
+		return $this->is_apple_google_pay_enabled();
+	}
 
-		return $is_enabled && $this->is_enabled_for_current_context( 'payment_request' );
+	/**
+	 * Checks if Apple Pay and Google Pay buttons are enabled.
+	 *
+	 * @since 10.6.0
+	 * @return boolean
+	 */
+	public function is_apple_google_pay_enabled() {
+		$is_enabled = $this->gateway->is_express_checkout_enabled();
+
+		return $is_enabled && $this->is_enabled_for_current_context( 'express_checkout' );
 	}
 
 	/**
@@ -1757,18 +2148,6 @@ class WC_Stripe_Express_Checkout_Helper {
 	}
 
 	/**
-	 * Returns whether Stripe express checkout element should use the Blocks API.
-	 *
-	 * @return boolean
-	 *
-	 * @deprecated 9.2.0 Feature flag enable by default.
-	 */
-	public function use_blocks_api() {
-		_deprecated_function( __METHOD__, '9.2.0' );
-		return isset( $this->stripe_settings['express_checkout_use_blocks_api'] ) && 'yes' === $this->stripe_settings['express_checkout_use_blocks_api'];
-	}
-
-	/**
 	 * Restores the shipping methods previously chosen for each recurring cart after shipping was reset and recalculated
 	 * during the express checkout get_shipping_options flow.
 	 *
@@ -1782,15 +2161,29 @@ class WC_Stripe_Express_Checkout_Helper {
 	 * This function needs to be called after `WC()->cart->calculate_totals()` is run, otherwise `WC()->cart->recurring_carts` won't exist yet.
 	 *
 	 * @param array $previous_chosen_methods The previously chosen shipping methods.
+	 *
+	 * @return void
 	 */
 	public function maybe_restore_recurring_chosen_shipping_methods( $previous_chosen_methods = [] ) {
-		if ( empty( WC()->cart->recurring_carts ) || ! method_exists( 'WC_Subscriptions_Cart', 'get_recurring_shipping_package_key' ) ) {
+		// If there are no recurring carts, or the `WC_Subscriptions_Cart::get_recurring_shipping_package_key` method doesn't exist, we skip this step.
+		// That's because this logic overrides the selected shipping method with the previously chosen shipping method.
+		if (
+			empty( WC()->cart->recurring_carts )
+			|| ! method_exists( 'WC_Subscriptions_Cart', 'get_recurring_shipping_package_key' )
+		) {
 			return;
 		}
 
 		$chosen_shipping_methods = WC()->session->get( 'chosen_shipping_methods', [] );
 
 		foreach ( WC()->cart->recurring_carts as $recurring_cart_key => $recurring_cart ) {
+			// Skip restoration for free-trial recurring carts — their shipping was intentionally
+			// calculated without the Subscriptions shipping package filter, so restoring a
+			// previously chosen method here would conflict with that.
+			if ( $this->recurring_cart_contains_free_trial( $recurring_cart ) ) {
+				continue;
+			}
+
 			foreach ( $recurring_cart->get_shipping_packages() as $recurring_cart_package_index => $recurring_cart_package ) {
 				if ( class_exists( 'WC_Subscriptions_Cart' ) ) {
 					$package_key = WC_Subscriptions_Cart::get_recurring_shipping_package_key( $recurring_cart_key, $recurring_cart_package_index );
@@ -1849,6 +2242,8 @@ class WC_Stripe_Express_Checkout_Helper {
 	 * @deprecated 9.8.0 Use `get_booking_ids_from_cart()` instead.
 	 */
 	public function get_booking_id_from_cart() {
+		wc_deprecated_function( __METHOD__, '9.8.0', 'WC_Stripe_Express_Checkout_Helper::get_booking_ids_from_cart()' );
+
 		$booking_ids = $this->get_booking_ids_from_cart();
 		if ( ! empty( $booking_ids ) ) {
 			return $booking_ids[0];
@@ -1911,6 +2306,48 @@ class WC_Stripe_Express_Checkout_Helper {
 		if ( empty( $GLOBALS['wp']->query_vars['rest_route'] ) ) {
 			return false;
 		}
-		return 0 === strpos( $GLOBALS['wp']->query_vars['rest_route'], '/wc/store/v1/checkout' );
+
+		$route = $GLOBALS['wp']->query_vars['rest_route'];
+		return 0 === strpos( $route, '/wc/store/v1/checkout' )
+			|| 0 === strpos( $route, '/wc/store/v1/cart' );
+	}
+
+	/**
+	 * Check if the cart contains a free trial subscription.
+	 *
+	 * @return bool
+	 */
+	private function cart_contains_free_trial(): bool {
+		return class_exists( 'WC_Subscriptions_Cart' ) && WC_Subscriptions_Cart::cart_contains_free_trial();
+	}
+
+	/**
+	 * Check if a specific recurring cart contains a free trial subscription.
+	 *
+	 * Unlike cart_contains_free_trial(), this operates on a single recurring cart object
+	 * so it can be used to make per-cart decisions inside loops over recurring_carts.
+	 *
+	 * @param WC_Cart $recurring_cart A recurring cart instance from WC()->cart->recurring_carts.
+	 *
+	 * @return bool
+	 */
+	private function recurring_cart_contains_free_trial( $recurring_cart ): bool {
+		if ( ! class_exists( 'WC_Subscriptions_Product' ) ) {
+			return false;
+		}
+
+		foreach ( $recurring_cart->get_cart() as $cart_item ) {
+			$product = isset( $cart_item['data'] ) ? $cart_item['data'] : null;
+
+			if (
+				$product
+				&& WC_Subscriptions_Product::is_subscription( $product )
+				&& WC_Subscriptions_Product::get_trial_length( $product ) > 0
+			) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 }

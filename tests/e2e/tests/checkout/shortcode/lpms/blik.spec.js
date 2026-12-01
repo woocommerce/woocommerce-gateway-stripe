@@ -1,9 +1,16 @@
-import { test, expect } from '@playwright/test';
+import { test } from '@playwright/test';
 import config from 'config';
 import { payments } from '../../../../utils';
 
-const { emptyCart, setupCart, setupShortcodeCheckout, fillBLIKDetails } =
-	payments;
+const {
+	clickPlaceOrder,
+	emptyCart,
+	setupCart,
+	setupShortcodeCheckout,
+	selectShortcodePaymentMethod,
+	fillBLIKDetails,
+	waitForOrderReceivedPage,
+} = payments;
 
 test.describe( 'BLIK payment tests @shortcode @blik', () => {
 	test( 'customer can pay with BLIK', async ( { page } ) => {
@@ -13,12 +20,9 @@ test.describe( 'BLIK payment tests @shortcode @blik', () => {
 			page,
 			config.get( 'addresses.customer_poland.billing' )
 		);
-		await page.getByText( 'BLIK', { exact: true } ).click();
+		await selectShortcodePaymentMethod( page, 'stripe_blik', 'BLIK' );
 		await fillBLIKDetails( page );
-		await page.locator( 'text=Place order' ).click();
-		await page.waitForURL( '**/checkout/order-received/**' );
-		await expect( page.locator( 'h1.entry-title' ) ).toHaveText(
-			'Order received'
-		);
+		await clickPlaceOrder( page );
+		await waitForOrderReceivedPage( page );
 	} );
 } );

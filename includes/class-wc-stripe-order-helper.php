@@ -1,5 +1,7 @@
 <?php
 
+use Automattic\WooCommerce\Enums\OrderStatus;
+
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -72,6 +74,41 @@ class WC_Stripe_Order_Helper {
 	private const META_STRIPE_SETUP_INTENT = '_stripe_setup_intent';
 
 	/**
+	 * Meta key for Stripe checkout session ID.
+	 *
+	 * @var string
+	 */
+	private const META_STRIPE_CHECKOUT_SESSION_ID = '_stripe_checkout_session_id';
+
+	/**
+	 * Meta key for whether the payment method should be saved to the store after checkout session payment.
+	 *
+	 * @var string
+	 */
+	private const META_STRIPE_SHOULD_SAVE_PAYMENT_METHOD = '_stripe_should_save_payment_method_to_store';
+
+	/**
+	 * Meta key for Stripe presentment currency.
+	 *
+	 * @var string
+	 */
+	private const META_STRIPE_PRESENTMENT_CURRENCY = '_stripe_presentment_currency';
+
+	/**
+	 * Meta key for Stripe presentment amount.
+	 *
+	 * @var string
+	 */
+	private const META_STRIPE_PRESENTMENT_AMOUNT = '_stripe_presentment_amount';
+
+	/**
+	 * Meta key flagging the amounts for which an Adaptive Pricing order note was added.
+	 *
+	 * @var string
+	 */
+	private const META_STRIPE_ADAPTIVE_PRICING_NOTE_AMOUNTS = '_stripe_adaptive_pricing_note_amounts';
+
+	/**
 	 * Meta key for Stripe customer ID.
 	 *
 	 * @var string
@@ -128,6 +165,13 @@ class WC_Stripe_Order_Helper {
 	private const META_STRIPE_STATUS_FINAL = '_stripe_status_final';
 
 	/**
+	 * Meta key for a cancelled order's returned payment.
+	 *
+	 * @var string
+	 */
+	private const META_STRIPE_REFUNDED_AFTER_CANCELLATION = '_stripe_refunded_after_cancellation';
+
+	/**
 	 * Meta key for Stripe refund failure reason.
 	 *
 	 * @var string
@@ -161,6 +205,30 @@ class WC_Stripe_Order_Helper {
 	 * @var string
 	 */
 	private const META_STRIPE_PAYMENT_AWAITING_ACTION = '_stripe_payment_awaiting_action';
+
+	/**
+	 * Meta key for lock payment to prevent multiple simultaneous payment attempts.
+	 *
+	 * @var string
+	 */
+	private const META_STRIPE_LOCK_PAYMENT = '_stripe_lock_payment';
+
+	/**
+	 * Meta key for lock refund to prevent multiple simultaneous refund attempts.
+	 *
+	 * @var string
+	 */
+	private const META_STRIPE_LOCK_REFUND = '_stripe_lock_refund';
+
+	/**
+	 * Meta key for the In-Person Payments channel.
+	 *
+	 * Stores the ipp_channel value from Stripe PaymentIntent metadata.
+	 * Used to identify POS terminal payments (e.g. 'mobile_pos', 'mobile_store_management').
+	 *
+	 * @var string
+	 */
+	private const META_STRIPE_IPP_CHANNEL = '_stripe_ipp_channel';
 
 	/**
 	 * Singleton instance of the class.
@@ -201,11 +269,7 @@ class WC_Stripe_Order_Helper {
 	 * @return string $currency
 	 */
 	public function get_stripe_currency( ?WC_Order $order = null ) {
-		if ( is_null( $order ) ) {
-			return false;
-		}
-
-		return $order->get_meta( self::META_STRIPE_CURRENCY, true );
+		return $this->get_order_meta( $order, self::META_STRIPE_CURRENCY );
 	}
 
 	/**
@@ -229,15 +293,11 @@ class WC_Stripe_Order_Helper {
 	 * @return string $amount
 	 */
 	public function get_stripe_fee( ?WC_Order $order = null ) {
-		if ( is_null( $order ) ) {
-			return false;
-		}
-
-		$amount = $order->get_meta( self::META_STRIPE_FEE, true );
+		$amount = $this->get_order_meta( $order, self::META_STRIPE_FEE );
 
 		// If not found let's check for legacy name.
 		if ( empty( $amount ) ) {
-			$amount = $order->get_meta( self::LEGACY_META_STRIPE_FEE, true );
+			$amount = $this->get_order_meta( $order, self::LEGACY_META_STRIPE_FEE );
 
 			// If found update to new name.
 			if ( $amount ) {
@@ -285,15 +345,11 @@ class WC_Stripe_Order_Helper {
 	 * @return string $amount
 	 */
 	public function get_stripe_net( ?WC_Order $order = null ) {
-		if ( is_null( $order ) ) {
-			return false;
-		}
-
-		$amount = $order->get_meta( self::META_STRIPE_NET, true );
+		$amount = $this->get_order_meta( $order, self::META_STRIPE_NET );
 
 		// If not found let's check for legacy name.
 		if ( empty( $amount ) ) {
-			$amount = $order->get_meta( self::LEGACY_META_STRIPE_NET, true );
+			$amount = $this->get_order_meta( $order, self::LEGACY_META_STRIPE_NET );
 
 			// If found update to new name.
 			if ( $amount ) {
@@ -341,11 +397,7 @@ class WC_Stripe_Order_Helper {
 	 * @return false|string|null
 	 */
 	public function get_stripe_source_id( ?WC_Order $order = null ) {
-		if ( is_null( $order ) ) {
-			return false;
-		}
-
-		return $order->get_meta( self::META_STRIPE_SOURCE_ID, true );
+		return $this->get_order_meta( $order, self::META_STRIPE_SOURCE_ID );
 	}
 
 	/**
@@ -382,11 +434,7 @@ class WC_Stripe_Order_Helper {
 	 * @return false|string|null
 	 */
 	public function get_stripe_refund_id( ?WC_Order $order = null ) {
-		if ( is_null( $order ) ) {
-			return false;
-		}
-
-		return $order->get_meta( self::META_STRIPE_REFUND_ID, true );
+		return $this->get_order_meta( $order, self::META_STRIPE_REFUND_ID );
 	}
 
 	/**
@@ -415,6 +463,98 @@ class WC_Stripe_Order_Helper {
 	}
 
 	/**
+	 * Gets the Stripe refund ID stored on a refund record.
+	 *
+	 * The parent order's `_stripe_refund_id` only tracks the most recent refund, so
+	 * per-refund reconciliation must read the ID from the refund record itself.
+	 *
+	 * @since 10.9.0
+	 *
+	 * @param WC_Order_Refund|null $refund
+	 * @return false|string|null
+	 */
+	public function get_stripe_refund_id_for_refund( ?WC_Order_Refund $refund = null ) {
+		if ( null === $refund ) {
+			return false;
+		}
+
+		return $refund->get_meta( self::META_STRIPE_REFUND_ID, true );
+	}
+
+	/**
+	 * Stores the Stripe refund ID on a refund record.
+	 *
+	 * Does not persist; callers must save the refund. `WC_Order_Refund` has no
+	 * `transaction_id` in WooCommerce core, so meta is the only portable storage.
+	 *
+	 * @since 10.9.0
+	 *
+	 * @param WC_Order_Refund|null $refund
+	 * @param string $refund_id
+	 * @return false|void
+	 */
+	public function update_stripe_refund_id_for_refund( ?WC_Order_Refund $refund = null, string $refund_id = '' ) {
+		if ( null === $refund ) {
+			return false;
+		}
+
+		$refund->update_meta_data( self::META_STRIPE_REFUND_ID, $refund_id );
+	}
+
+	/**
+	 * Deletes the Stripe refund ID from a refund record.
+	 *
+	 * Does not persist; callers must save the refund.
+	 *
+	 * @since 10.9.0
+	 *
+	 * @param WC_Order_Refund|null $refund
+	 * @return false|void
+	 */
+	public function delete_stripe_refund_id_for_refund( ?WC_Order_Refund $refund = null ) {
+		if ( null === $refund ) {
+			return false;
+		}
+
+		$refund->delete_meta_data( self::META_STRIPE_REFUND_ID );
+	}
+
+	/**
+	 * Returns the order's refund records that carry their own Stripe refund ID.
+	 *
+	 * @since 10.9.0
+	 *
+	 * @param WC_Order $order
+	 * @return WC_Order_Refund[]
+	 */
+	public function get_refunds_with_stripe_refund_ids( WC_Order $order ): array {
+		return array_filter(
+			$order->get_refunds(),
+			function ( $refund ) {
+				return ! empty( $this->get_stripe_refund_id_for_refund( $refund ) );
+			}
+		);
+	}
+
+	/**
+	 * Deletes the Stripe refund ID from each of the order's refund records.
+	 *
+	 * Unlike the single-record methods, this persists each deletion — as a bulk
+	 * operation over records it looked up itself, callers have nothing to save.
+	 *
+	 * @since 10.9.0
+	 *
+	 * @param WC_Order $order
+	 * @return void
+	 */
+	public function delete_stripe_refund_ids_from_refunds( WC_Order $order ): void {
+		foreach ( $this->get_refunds_with_stripe_refund_ids( $order ) as $refund ) {
+			$this->delete_stripe_refund_id_for_refund( $refund );
+			$refund->save_meta_data();
+		}
+	}
+
+	/**
 	 * Gets the Stripe intent for order.
 	 *
 	 * @since 10.0.0
@@ -423,11 +563,7 @@ class WC_Stripe_Order_Helper {
 	 * @return false|string|null
 	 */
 	public function get_stripe_intent_id( ?WC_Order $order = null ) {
-		if ( is_null( $order ) ) {
-			return false;
-		}
-
-		return $order->get_meta( self::META_STRIPE_INTENT_ID, true );
+		return $this->get_order_meta( $order, self::META_STRIPE_INTENT_ID );
 	}
 
 	/**
@@ -464,11 +600,7 @@ class WC_Stripe_Order_Helper {
 	 * @return false|string|null
 	 */
 	public function get_stripe_setup_intent_id( ?WC_Order $order = null ) {
-		if ( is_null( $order ) ) {
-			return false;
-		}
-
-		return $order->get_meta( self::META_STRIPE_SETUP_INTENT, true );
+		return $this->get_order_meta( $order, self::META_STRIPE_SETUP_INTENT );
 	}
 
 	/**
@@ -485,6 +617,194 @@ class WC_Stripe_Order_Helper {
 	}
 
 	/**
+	 * Deletes the Stripe setup intent for order.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order|null $order
+	 * @return false|void
+	 */
+	public function delete_stripe_setup_intent_id( ?WC_Order $order = null ) {
+		return $this->delete_order_meta( $order, self::META_STRIPE_SETUP_INTENT );
+	}
+
+	/**
+	 * Gets the Stripe checkout session ID for order.
+	 *
+	 * @since 10.5.0
+	 *
+	 * @param WC_Order|null $order
+	 * @return false|string|null
+	 */
+	public function get_stripe_checkout_session_id( ?WC_Order $order = null ) {
+		return $this->get_order_meta( $order, self::META_STRIPE_CHECKOUT_SESSION_ID );
+	}
+
+	/**
+	 * Updates the Stripe checkout session ID for order.
+	 *
+	 * @since 10.5.0
+	 *
+	 * @param WC_Order|null $order
+	 * @param string $checkout_session_id
+	 * @return false|void
+	 */
+	public function update_stripe_checkout_session_id( ?WC_Order $order = null, string $checkout_session_id = '' ) {
+		return $this->update_order_meta( $order, self::META_STRIPE_CHECKOUT_SESSION_ID, $checkout_session_id );
+	}
+
+	/**
+	 * Deletes the Stripe checkout session ID for an order.
+	 *
+	 * @since 11.1.0
+	 *
+	 * @param WC_Order|null $order
+	 * @return false|void
+	 */
+	public function delete_stripe_checkout_session_id( ?WC_Order $order = null ) {
+		return $this->delete_order_meta( $order, self::META_STRIPE_CHECKOUT_SESSION_ID );
+	}
+
+	/**
+	 * Gets whether the payment method should be saved to the store after a checkout session payment.
+	 *
+	 * @param WC_Order|null $order
+	 * @return bool
+	 */
+	public function get_should_save_stripe_payment_method( ?WC_Order $order = null ): bool {
+		return wc_string_to_bool( $this->get_order_meta( $order, self::META_STRIPE_SHOULD_SAVE_PAYMENT_METHOD ) );
+	}
+
+	/**
+	 * Sets the flag indicating the payment method should be saved to the store after a checkout session payment.
+	 *
+	 * @param WC_Order|null $order
+	 */
+	public function update_should_save_stripe_payment_method( ?WC_Order $order = null, bool $value = false ): void {
+		$this->update_order_meta( $order, self::META_STRIPE_SHOULD_SAVE_PAYMENT_METHOD, wc_bool_to_string( $value ) );
+	}
+
+	/**
+	 * Clears the flag indicating the payment method should be saved to the store after a checkout session payment.
+	 *
+	 * @param WC_Order|null $order
+	 */
+	public function delete_should_save_stripe_payment_method( ?WC_Order $order = null ): void {
+		$this->delete_order_meta( $order, self::META_STRIPE_SHOULD_SAVE_PAYMENT_METHOD );
+	}
+
+	/**
+	 * Gets the Stripe presentment currency for order.
+	 *
+	 * @since 10.5.0
+	 *
+	 * @param WC_Order|null $order
+	 * @return false|string|null
+	 */
+	public function get_stripe_presentment_currency( ?WC_Order $order = null ) {
+		return $this->get_order_meta( $order, self::META_STRIPE_PRESENTMENT_CURRENCY );
+	}
+
+	/**
+	 * Updates the Stripe presentment currency for order.
+	 *
+	 * @since 10.5.0
+	 *
+	 * @param WC_Order|null $order
+	 * @param string $presentment_currency
+	 * @return false|void
+	 */
+	public function update_stripe_presentment_currency( ?WC_Order $order = null, string $presentment_currency = '' ) {
+		return $this->update_order_meta( $order, self::META_STRIPE_PRESENTMENT_CURRENCY, strtolower( $presentment_currency ) );
+	}
+
+	/**
+	 * Gets the Stripe presentment amount for order.
+	 *
+	 * @since 10.5.0
+	 *
+	 * @param WC_Order|null $order
+	 * @return false|string|null
+	 */
+	public function get_stripe_presentment_amount( ?WC_Order $order = null ) {
+		return $this->get_order_meta( $order, self::META_STRIPE_PRESENTMENT_AMOUNT );
+	}
+
+	/**
+	 * Updates the Stripe presentment amount for order.
+	 *
+	 * @since 10.5.0
+	 *
+	 * @param WC_Order|null $order
+	 * @param int           $presentment_amount Stripe minor-unit integer (e.g. 7800 for $78.00)
+	 * @return false|void
+	 */
+	public function update_stripe_presentment_amount( ?WC_Order $order = null, int $presentment_amount = 0 ) {
+		return $this->update_order_meta( $order, self::META_STRIPE_PRESENTMENT_AMOUNT, $presentment_amount );
+	}
+
+	/**
+	 * Indicates whether an Adaptive Pricing order note was already added to the order for the specified presentment currency and amount.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order|null $order    The order to check.
+	 * @param string        $currency The presentment currency.
+	 * @param string        $amount   The presentment amount as a string.
+	 * @return bool
+	 */
+	public function is_stripe_adaptive_pricing_note_recorded( ?WC_Order $order, string $currency = '', string $amount = '' ): bool {
+		$expected_note = $this->normalize_adaptive_pricing_note_amount( $currency, $amount );
+		if ( null === $expected_note ) {
+			return false;
+		}
+
+		$notes = $this->get_order_meta_multi( $order, self::META_STRIPE_ADAPTIVE_PRICING_NOTE_AMOUNTS );
+
+		return in_array( $expected_note, $notes, true );
+	}
+
+	/**
+	 * Adds a record for an Adaptive Pricing order note for the specified presentment currency and amount.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order|null $order    The order to add the record to.
+	 * @param string        $currency The presentment currency.
+	 * @param string        $amount   The presentment amount as a string.
+	 * @return void
+	 */
+	public function add_stripe_adaptive_pricing_note_record( ?WC_Order $order = null, string $currency = '', string $amount = '' ): void {
+		$expected_note = $this->normalize_adaptive_pricing_note_amount( $currency, $amount );
+		if ( null === $expected_note ) {
+			return;
+		}
+
+		if ( $this->is_stripe_adaptive_pricing_note_recorded( $order, $currency, $amount ) ) {
+			return;
+		}
+
+		$this->add_order_meta_multi( $order, self::META_STRIPE_ADAPTIVE_PRICING_NOTE_AMOUNTS, $expected_note );
+	}
+
+	/**
+	 * Helper function to normalize an Adaptive Pricing note amount.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param string $currency The presentment currency.
+	 * @param string $amount   The presentment amount as a string.
+	 * @return ?string The normalized amount. The value will be `null` when the currency or amount is invalid.
+	*/
+	protected function normalize_adaptive_pricing_note_amount( string $currency, string $amount ): ?string {
+		if ( '' === $currency || '' === $amount ) {
+			return null;
+		}
+
+		return strtoupper( $currency ) . '::' . $amount;
+	}
+
+	/**
 	 * Gets the Stripe customer ID for an order.
 	 *
 	 * @since 10.0.0
@@ -493,11 +813,7 @@ class WC_Stripe_Order_Helper {
 	 * @return false|string|null
 	 */
 	public function get_stripe_customer_id( ?WC_Order $order = null ) {
-		if ( null === $order ) {
-			return false;
-		}
-
-		return $order->get_meta( self::META_STRIPE_CUSTOMER_ID, true );
+		return $this->get_order_meta( $order, self::META_STRIPE_CUSTOMER_ID );
 	}
 
 	/**
@@ -534,11 +850,7 @@ class WC_Stripe_Order_Helper {
 	 * @return false|string|null
 	 */
 	public function get_stripe_card_id( ?WC_Order $order = null ) {
-		if ( null === $order ) {
-			return false;
-		}
-
-		return $order->get_meta( self::META_STRIPE_CARD_ID, true );
+		return $this->get_order_meta( $order, self::META_STRIPE_CARD_ID );
 	}
 
 	/**
@@ -691,6 +1003,23 @@ class WC_Stripe_Order_Helper {
 	}
 
 	/**
+	 * Checks whether the order's charge was explicitly recorded as authorize-only ('no').
+	 *
+	 * Deliberately false when the flag was never recorded (''): capture and void flows act on
+	 * this state by moving or releasing money, so an unknown state must not qualify — only a
+	 * charge Stripe was seen to leave uncaptured. Contrast is_stripe_charge_captured(), which
+	 * folds missing into false.
+	 *
+	 * @since 10.9.0
+	 *
+	 * @param WC_Order|null $order The order to check.
+	 * @return bool
+	 */
+	public function is_stripe_charge_authorized_only( ?WC_Order $order = null ): bool {
+		return 'no' === $this->get_stripe_charge_captured( $order );
+	}
+
+	/**
 	 * Sets whether charge was captured for order.
 	 *
 	 * @since 10.1.0
@@ -702,6 +1031,38 @@ class WC_Stripe_Order_Helper {
 	 */
 	public function set_stripe_charge_captured( WC_Order $order, bool $captured = true ): void {
 		$this->update_order_meta( $order, self::META_STRIPE_CHARGE_CAPTURED, wc_bool_to_string( $captured ) );
+	}
+
+	/**
+	 * Records the captured state carried by a Stripe charge on the order.
+	 *
+	 * This is the single writer of the captured flag for every code path that receives a
+	 * charge object — a checkout response (process_response()), a webhook payload
+	 * (payment_intent.processing, charge.succeeded, charge.captured, charge.refunded), or
+	 * an on-demand API fetch (refund-time resolution, charge ID recovery). Refund and
+	 * capture flows read the flag to tell a refundable charge from a voidable
+	 * pre-authorization.
+	 *
+	 * Some payment methods create their charge only after checkout, so a webhook payload or
+	 * an API fetch may be the first — and only — chance to record the flag.
+	 *
+	 * Does not persist the order; callers decide when to save.
+	 *
+	 * @since 10.9.0
+	 *
+	 * @param WC_Order $order The order to record the captured state on.
+	 * @param object|string|null $charge The received Stripe charge (or charge-shaped webhook payload).
+	 * @return bool|null The recorded captured state, or null when the charge carries none.
+	 */
+	public function sync_stripe_charge_captured( WC_Order $order, $charge ): ?bool {
+		if ( ! is_object( $charge ) || ! isset( $charge->captured ) ) {
+			return null;
+		}
+
+		$captured = (bool) $charge->captured;
+		$this->set_stripe_charge_captured( $order, $captured );
+
+		return $captured;
 	}
 
 	/**
@@ -731,6 +1092,19 @@ class WC_Stripe_Order_Helper {
 	}
 
 	/**
+	 * A false refund marker must not block legitimate checkout callbacks.
+	 *
+	 * @since 11.1.2
+	 * @param WC_Order $order The order to check.
+	 * @return bool
+	 */
+	public function is_refunded_after_cancellation( WC_Order $order ): bool {
+		return wc_string_to_bool(
+			$this->get_order_meta( $order, self::META_STRIPE_REFUNDED_AFTER_CANCELLATION ) ?? ''
+		);
+	}
+
+	/**
 	 * Gets the Stripe UPE payment type for order.
 	 *
 	 * @since 10.0.0
@@ -739,11 +1113,7 @@ class WC_Stripe_Order_Helper {
 	 * @return false|string|null
 	 */
 	public function get_stripe_upe_payment_type( ?WC_Order $order = null ) {
-		if ( null === $order ) {
-			return false;
-		}
-
-		return $order->get_meta( self::META_STRIPE_UPE_PAYMENT_TYPE, true );
+		return $this->get_order_meta( $order, self::META_STRIPE_UPE_PAYMENT_TYPE );
 	}
 
 	/**
@@ -768,11 +1138,7 @@ class WC_Stripe_Order_Helper {
 	 * @return bool|null
 	 */
 	public function get_stripe_upe_waiting_for_redirect( ?WC_Order $order = null ) {
-		if ( null === $order ) {
-			return false;
-		}
-
-		return $order->get_meta( self::META_STRIPE_UPE_WAITING_FOR_REDIRECT, true );
+		return $this->get_order_meta( $order, self::META_STRIPE_UPE_WAITING_FOR_REDIRECT );
 	}
 
 	/**
@@ -809,11 +1175,21 @@ class WC_Stripe_Order_Helper {
 	 * @return bool|null
 	 */
 	public function get_stripe_upe_redirect_processed( ?WC_Order $order = null ) {
-		if ( null === $order ) {
-			return false;
-		}
+		return $this->get_order_meta( $order, self::META_STRIPE_UPE_REDIRECT_PROCESSED );
+	}
 
-		return $order->get_meta( self::META_STRIPE_UPE_REDIRECT_PROCESSED, true );
+	/**
+	 * Whether a settlement path has already finished with this order.
+	 *
+	 * A paid status covers the webhook and redirect paths; the redirect-processed flag
+	 * covers a confirmed intent whose status transition is still pending.
+	 *
+	 * @param WC_Order $order The order.
+	 * @return bool
+	 */
+	public function is_order_payment_settled( WC_Order $order ): bool {
+		return $order->has_status( [ OrderStatus::PROCESSING, OrderStatus::COMPLETED, OrderStatus::ON_HOLD ] )
+			|| (bool) $this->get_stripe_upe_redirect_processed( $order );
 	}
 
 	/**
@@ -827,6 +1203,31 @@ class WC_Stripe_Order_Helper {
 	 */
 	public function update_stripe_upe_redirect_processed( ?WC_Order $order = null, bool $redirect_processed = false ) {
 		return $this->update_order_meta( $order, self::META_STRIPE_UPE_REDIRECT_PROCESSED, $redirect_processed );
+	}
+
+	/**
+	 * Gets the In-Person Payments channel for the order.
+	 *
+	 * @since 10.6.0
+	 *
+	 * @param WC_Order|null $order
+	 * @return false|string|null
+	 */
+	public function get_stripe_ipp_channel( ?WC_Order $order = null ) {
+		return $this->get_order_meta( $order, self::META_STRIPE_IPP_CHANNEL );
+	}
+
+	/**
+	 * Updates the In-Person Payments channel for the order.
+	 *
+	 * @since 10.6.0
+	 *
+	 * @param WC_Order|null $order
+	 * @param string $channel The IPP channel value (e.g. 'mobile_pos', 'mobile_store_management').
+	 * @return false|void
+	 */
+	public function update_stripe_ipp_channel( ?WC_Order $order = null, string $channel = '' ) {
+		return $this->update_order_meta( $order, self::META_STRIPE_IPP_CHANNEL, $channel );
 	}
 
 	/**
@@ -962,6 +1363,7 @@ class WC_Stripe_Order_Helper {
 		$details['address']['postal_code'] = $order->get_billing_postcode();
 		$details['address']['country']     = $order->get_billing_country();
 
+		/** This filter is documented in includes/abstracts/abstract-wc-stripe-payment-gateway.php. */
 		return (object) apply_filters( 'wc_stripe_owner_details', $details, $order );
 	}
 
@@ -981,7 +1383,7 @@ class WC_Stripe_Order_Helper {
 	public function validate_intent_for_order( WC_Order $order, $intent, ?string $selected_payment_type = null ): void {
 		$intent_id = null;
 		if ( is_string( $intent ) ) {
-			$intent_id = $intent;
+			$intent_id       = $intent;
 			$is_setup_intent = substr( $intent_id, 0, 4 ) === 'seti';
 			if ( $is_setup_intent ) {
 				$intent = WC_Stripe_API::retrieve( 'setup_intents/' . $intent_id . '?expand[]=payment_method' );
@@ -991,7 +1393,7 @@ class WC_Stripe_Order_Helper {
 		}
 
 		if ( ! is_object( $intent ) ) {
-			throw new Exception( __( "We're not able to process this request. Please try again later.", 'woocommerce-gateway-stripe' ) );
+			throw new Exception( __( "We're not able to process this request. Please try again later.", 'woocommerce-gateway-stripe' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 		}
 
 		if ( null === $intent_id ) {
@@ -1007,7 +1409,7 @@ class WC_Stripe_Order_Helper {
 					'error'     => $intent->error,
 				]
 			);
-			throw new Exception( __( "We're not able to process this request. Please try again later.", 'woocommerce-gateway-stripe' ) );
+			throw new Exception( __( "We're not able to process this request. Please try again later.", 'woocommerce-gateway-stripe' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 		}
 
 		if ( null === $selected_payment_type ) {
@@ -1051,7 +1453,136 @@ class WC_Stripe_Order_Helper {
 			]
 		);
 
-		throw new Exception( __( "We're not able to process this request. Please try again later.", 'woocommerce-gateway-stripe' ) );
+		throw new Exception( __( "We're not able to process this request. Please try again later.", 'woocommerce-gateway-stripe' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+	}
+
+	/**
+	 * Holds an order for reconciliation when Stripe has taken a payment that no longer matches it.
+	 *
+	 * @since 11.1.2
+	 *
+	 * @param WC_Order $order  The order being settled.
+	 * @param object   $intent The successful PaymentIntent from Stripe.
+	 * @return bool Whether settlement may proceed.
+	 */
+	public function validate_successful_intent_or_hold_order( WC_Order $order, object $intent ): bool {
+		try {
+			$this->validate_intent_for_order( $order, $intent, '' );
+			return true;
+		} catch ( Exception $e ) {
+			$intent_amount = isset( $intent->amount, $intent->currency )
+				? strtoupper( $intent->currency ) . ' ' . WC_Stripe_Helper::get_woocommerce_amount_from_stripe_amount( $intent->amount, $intent->currency )
+				: __( 'unknown amount', 'woocommerce-gateway-stripe' );
+			$order->add_order_note(
+				sprintf(
+					/* translators: 1) PaymentIntent ID 2) payment amount and currency 3) order total and currency. */
+					__( 'Stripe PaymentIntent %1$s (%2$s) does not match this order (%3$s). The order is on hold for manual review.', 'woocommerce-gateway-stripe' ),
+					$intent->id ?? '',
+					$intent_amount,
+					$order->get_currency() . ' ' . $order->get_total()
+				)
+			);
+			// The payment needs manual reconciliation before the order can be fulfilled.
+			$order->update_status( OrderStatus::ON_HOLD );
+			return false;
+		}
+	}
+
+
+	/**
+	 * Whether the succeeded PaymentIntent settled for the order's amount.
+	 *
+	 * Returns true when there is no comparable amount to check: setup intents and intents that omit
+	 * the amount. A currency difference is only expected for an Adaptive Pricing checkout paid in a
+	 * presentment currency, which handle_checkout_session_success() validates against the order
+	 * instead; that case returns true, but any other currency mismatch is anomalous (a third-party
+	 * filter supplying the order id, or the order currency changing after the intent was created) and
+	 * returns false so the caller holds the order rather than settling it unchecked.
+	 *
+	 * @since 11.1.2
+	 *
+	 * @param WC_Order $order  The order being settled.
+	 * @param object   $intent The succeeded PaymentIntent.
+	 * @return bool
+	 */
+	public function intent_amount_matches_order( WC_Order $order, $intent ): bool {
+		// Only a PaymentIntent carries an amount to compare; other objects (setup intents) have none.
+		if ( 'payment_intent' !== ( $intent->object ?? '' ) || ! isset( $intent->amount ) ) {
+			return true;
+		}
+
+		$order_currency  = strtolower( $order->get_currency() );
+		$intent_currency = strtolower( (string) ( $intent->currency ?? '' ) );
+
+		if ( '' !== $intent_currency && $order_currency !== $intent_currency ) {
+			return $this->is_adaptive_pricing_intent( $intent );
+		}
+
+		return WC_Stripe_Helper::get_stripe_amount( $order->get_total(), $order->get_currency() ) === (int) $intent->amount;
+	}
+
+	/**
+	 * Whether the intent is an Adaptive Pricing checkout, settled in the buyer's presentment currency.
+	 *
+	 * @since 11.1.2
+	 *
+	 * @param object $intent The PaymentIntent.
+	 * @return bool
+	 */
+	private function is_adaptive_pricing_intent( $intent ): bool {
+		$checkout_type = $intent->metadata->checkout_type ?? '';
+		return WC_Stripe_Checkout_Sessions_Ajax_Handler::ADAPTIVE_PRICING_CHECKOUT_TYPE === $checkout_type;
+	}
+
+	/**
+	 * Logs, notes, and holds an order whose PaymentIntent settled for a different amount than its total.
+	 *
+	 * @since 11.1.2
+	 *
+	 * @param WC_Order $order  The order to hold.
+	 * @param object   $intent The succeeded PaymentIntent whose amount did not match.
+	 * @return void
+	 */
+	public function hold_order_for_amount_mismatch( WC_Order $order, $intent ): void {
+		$settled_amount   = isset( $intent->amount ) ? (int) $intent->amount : null;
+		$settled_currency = isset( $intent->currency ) ? strtolower( (string) $intent->currency ) : '';
+		$intent_id        = isset( $intent->id ) ? (string) $intent->id : '';
+		$order_display    = strtoupper( $order->get_currency() ) . ' ' . $order->get_total();
+
+		if ( null === $settled_amount ) {
+			$settled_display = __( 'unknown', 'woocommerce-gateway-stripe' );
+		} elseif ( '' === $settled_currency ) {
+			/* translators: 1) Stripe numeric amount, e.g. '1500'. */
+			$settled_display = sprintf( __( 'unknown currency; Stripe amount: %1$d', 'woocommerce-gateway-stripe' ), $settled_amount );
+		} else {
+			$settled_display = strtoupper( $settled_currency ) . ' ' . WC_Stripe_Helper::get_woocommerce_amount_from_stripe_amount( $settled_amount, $settled_currency );
+		}
+
+		WC_Stripe_Logger::error( sprintf( 'Order %1$d held for review: Stripe settled %2$s but the order total is %3$s. PaymentIntent: %4$s.', $order->get_id(), $settled_display, $order_display, $intent_id ) );
+
+		$reference = '';
+		if ( '' !== $intent_id ) {
+			$reference = ' ' . sprintf(
+				/* translators: 1) opening anchor tag linking to the Stripe dashboard, 2) Stripe PaymentIntent ID, 3) closing anchor tag */
+				__( 'PaymentIntent: %1$s%2$s%3$s.', 'woocommerce-gateway-stripe' ),
+				'<a href="' . esc_url( WC_Stripe_Helper::get_transaction_url_for_id( $intent_id, empty( $intent->livemode ) ) ) . '" target="_blank" rel="noopener noreferrer">',
+				esc_html( $intent_id ),
+				'</a>'
+			);
+		}
+
+		$order->add_order_note(
+			sprintf(
+				/* translators: 1) settled amount and currency 2) expected order total and currency */
+				__( 'Stripe payment was not marked complete: the settled amount (%1$s) does not match the order total (%2$s). The order was placed on hold for manual review.', 'woocommerce-gateway-stripe' ),
+				$settled_display,
+				$order_display
+			) . $reference
+		);
+
+		if ( ! $order->has_status( OrderStatus::ON_HOLD ) ) {
+			$order->update_status( OrderStatus::ON_HOLD );
+		}
 	}
 
 	/**
@@ -1076,7 +1607,7 @@ class WC_Stripe_Order_Helper {
 	public function validate_minimum_order_amount( WC_Order $order ): void {
 		if ( $order->get_total() * 100 < WC_Stripe_Helper::get_minimum_amount() ) {
 			/* translators: 1) amount (including currency symbol) */
-			throw new WC_Stripe_Exception( 'Did not meet minimum amount', sprintf( __( 'Sorry, the minimum allowed order total is %1$s to use this payment method.', 'woocommerce-gateway-stripe' ), wc_price( WC_Stripe_Helper::get_minimum_amount() / 100 ) ) );
+			throw new WC_Stripe_Exception( 'Did not meet minimum amount', sprintf( __( 'Sorry, the minimum allowed order total is %1$s to use this payment method.', 'woocommerce-gateway-stripe' ), wc_price( WC_Stripe_Helper::get_minimum_amount() / 100 ) ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 		}
 	}
 
@@ -1096,7 +1627,7 @@ class WC_Stripe_Order_Helper {
 
 		$new_lock = ( time() + 5 * MINUTE_IN_SECONDS );
 
-		$order->update_meta_data( '_stripe_lock_payment', $new_lock );
+		$order->update_meta_data( self::META_STRIPE_LOCK_PAYMENT, $new_lock );
 		$order->save_meta_data();
 
 		return false;
@@ -1110,7 +1641,7 @@ class WC_Stripe_Order_Helper {
 	 * @param WC_Order $order The order that is being unlocked.
 	 */
 	public function unlock_order_payment( WC_Order $order ): void {
-		$order->delete_meta_data( '_stripe_lock_payment' );
+		$order->delete_meta_data( self::META_STRIPE_LOCK_PAYMENT );
 		$order->save_meta_data();
 	}
 
@@ -1124,7 +1655,7 @@ class WC_Stripe_Order_Helper {
 	 */
 	public function get_order_existing_payment_lock( WC_Order $order ) {
 		$order->read_meta_data( true );
-		return $order->get_meta( '_stripe_lock_payment', true );
+		return $order->get_meta( self::META_STRIPE_LOCK_PAYMENT, true );
 	}
 
 	/**
@@ -1143,7 +1674,7 @@ class WC_Stripe_Order_Helper {
 
 		$new_lock = time() + 5 * MINUTE_IN_SECONDS;
 
-		$order->update_meta_data( '_stripe_lock_refund', $new_lock );
+		$order->update_meta_data( self::META_STRIPE_LOCK_REFUND, $new_lock );
 		$order->save_meta_data();
 
 		return false;
@@ -1159,7 +1690,7 @@ class WC_Stripe_Order_Helper {
 	 */
 	public function get_order_existing_refund_lock( WC_Order $order ) {
 		$order->read_meta_data( true );
-		return $order->get_meta( '_stripe_lock_refund', true );
+		return $order->get_meta( self::META_STRIPE_LOCK_REFUND, true );
 	}
 
 	/**
@@ -1170,7 +1701,7 @@ class WC_Stripe_Order_Helper {
 	 * @param WC_Order $order The order that is being unlocked.
 	 */
 	public function unlock_order_refund( WC_Order $order ): void {
-		$order->delete_meta_data( '_stripe_lock_refund' );
+		$order->delete_meta_data( self::META_STRIPE_LOCK_REFUND );
 		$order->save_meta_data();
 	}
 
@@ -1263,5 +1794,66 @@ class WC_Stripe_Order_Helper {
 		}
 
 		$order->delete_meta_data( $key );
+	}
+
+	/**
+	 * Helper function to get an array of order meta data that is intended to accumulate over time. The goal of the function is
+	 * to reduce boilerplate in the helper due to `null` checks everywhere.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order|null $order The order to get meta for.
+	 * @param string        $key   The meta key to get.
+	 * @return array An array of values. The array will be empty when the meta key is not set, or the value was filtered to be a non-array.
+	 */
+	protected function get_order_meta_multi( ?WC_Order $order, string $key ): array {
+		if ( null === $order ) {
+			return [];
+		}
+
+		$items = $order->get_meta( $key, false );
+		if ( ! is_array( $items ) || [] === $items ) {
+			return [];
+		}
+
+		// phpcs:ignore Generic.Commenting.DocComment.MissingShort
+		/** @var WC_Meta_Data[] $item_meta_values */
+		$item_meta_values = array_filter(
+			$items,
+			function ( $item ) {
+				return $item instanceof WC_Meta_Data;
+			}
+		);
+
+		// phpcs:ignore Generic.Commenting.DocComment.MissingShort
+		/** @var mixed[] $item_values */
+		$item_values = array_map(
+			function ( $item_meta_value ) {
+				// @phpstan-ignore property.notFound (Order meta items have a value property)
+				return $item_meta_value->value;
+			},
+			$item_meta_values
+		);
+
+		return array_values( $item_values );
+	}
+
+	/**
+	 * Helper function to add an item to an array of order meta data that is intended to accumulate over time. The goal of the function is
+	 * to reduce boilerplate in the helper due to `null` checks everywhere.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order|null $order The order to add meta for.
+	 * @param string        $key   The meta key to add a value to.
+	 * @param mixed         $value The meta value to add.
+	 * @return void
+	 */
+	protected function add_order_meta_multi( ?WC_Order $order, string $key, $value ): void {
+		if ( null === $order ) {
+			return;
+		}
+
+		$order->add_meta_data( $key, $value, false );
 	}
 }

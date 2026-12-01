@@ -45,6 +45,21 @@ abstract class WC_Stripe_Email_Failed_Refund extends WC_Email_Failed_Order {
 	}
 
 	/**
+	 * Get the default additional content.
+	 *
+	 * Overridden to return an empty string. Without this, these emails inherit
+	 * WC_Email_Failed_Order's default, which is written for merchants about failed
+	 * payments and would be shown to customers in a refund-failed email.
+	 *
+	 * @since 11.2.0
+	 *
+	 * @return string
+	 */
+	public function get_default_additional_content() {
+		return '';
+	}
+
+	/**
 	 * Get content html.
 	 *
 	 * @return string
@@ -75,8 +90,9 @@ abstract class WC_Stripe_Email_Failed_Refund extends WC_Email_Failed_Order {
 	/**
 	 * Trigger.
 	 *
-	 * @param int $order_id The order ID.
-	 * @param WC_Order|false $order Order object.
+	 * @param int            $order_id The order ID.
+	 * @param WC_Order|false $order    Order object.
+	 * @return void
 	 */
 	public function trigger( $order_id, $order = false ) {
 		$this->object = $order;
