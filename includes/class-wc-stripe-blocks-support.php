@@ -563,11 +563,11 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 	 * @return void
 	 */
 	public function maybe_update_stripe_checkout_type( PaymentContext $context ): void {
-		if ( ! $this->is_stripe_payment_method( (string) $context->payment_method ) ) { // @phpstan-ignore property.protected (The payment_method property is exposed via __get().)
+		if ( ! $this->is_stripe_payment_method( (string) $context->payment_method ) || ! $context->order instanceof WC_Order ) { // @phpstan-ignore property.protected, property.protected (The payment_method and order properties are exposed via __get().)
 			return;
 		}
 
-		woocommerce_gateway_stripe()->get_checkout_state()->set_store_api_checkout();
+		woocommerce_gateway_stripe()->get_checkout_state()->set_store_api_checkout( $context->order->get_id() ); // @phpstan-ignore property.protected (The order property is exposed via __get().)
 	}
 
 	/**
