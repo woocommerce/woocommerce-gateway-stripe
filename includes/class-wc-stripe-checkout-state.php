@@ -17,25 +17,6 @@ final class WC_Stripe_Checkout_State {
 	private string $checkout_type = self::CHECKOUT_TYPE_CLASSIC;
 
 	/**
-	 * The singleton instance.
-	 *
-	 * @var WC_Stripe_Checkout_State|null
-	 */
-	private static $instance = null;
-
-	/**
-	 * Get the singleton instance.
-	 *
-	 * @return WC_Stripe_Checkout_State
-	 */
-	public static function get_instance(): WC_Stripe_Checkout_State {
-		if ( null === self::$instance ) {
-			self::$instance = new self();
-		}
-		return self::$instance;
-	}
-
-	/**
 	 * Set the checkout type.
 	 *
 	 * @param string $checkout_type The checkout type.

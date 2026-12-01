@@ -567,7 +567,7 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 			return;
 		}
 
-		WC_Stripe_Checkout_State::get_instance()->set_store_api_checkout();
+		woocommerce_gateway_stripe()->get_checkout_state()->set_store_api_checkout();
 	}
 
 	/**
