@@ -23,6 +23,7 @@ const invalidNonceResponse = ( headers = {} ) =>
 describe( 'express checkout Store API client', () => {
 	let apiFetch;
 	let storeApi;
+	let fallbackNonceRefresher;
 
 	const sentHeaders = ( callIndex ) =>
 		apiFetch.mock.calls[ callIndex ][ 0 ].headers;
@@ -45,6 +46,9 @@ describe( 'express checkout Store API client', () => {
 
 		apiFetch = require( '@wordpress/api-fetch' ).default;
 		storeApi = require( '../store-api' );
+
+		fallbackNonceRefresher = jest.fn();
+		storeApi.setStoreApiNonceRefresher( fallbackNonceRefresher );
 	} );
 
 	const sendExpressCheckoutRequest = ( path = '/wc/store/v1/cart' ) =>
@@ -100,9 +104,9 @@ describe( 'express checkout Store API client', () => {
 	} );
 
 	it( 'blocks express checkout requests and logs one warning when no refresher is registered', async () => {
-		const errorSpy = jest
-			.spyOn( console, 'error' )
-			.mockImplementation( () => {} );
+		// Manually unset the refresher to test the fallback.
+		storeApi.setStoreApiNonceRefresher( undefined );
+
 		apiFetch.mockResolvedValue(
 			mockResponse( {}, { Nonce: 'renewed_store_api_nonce' } )
 		);
@@ -116,9 +120,9 @@ describe( 'express checkout Store API client', () => {
 		} );
 
 		expect( apiFetch ).toHaveBeenCalledTimes( 1 );
-		expect( errorSpy.mock.calls ).toEqual( [
-			[ expect.stringContaining( 'setStoreApiNonceRefresher()' ) ],
-		] );
+		expect( console ).toHaveErroredWith(
+			'WooCommerce Stripe: no nonce refresher is registered via setStoreApiNonceRefresher(), so express checkout requests will be blocked.'
+		);
 	} );
 
 	// Both nonces belong to the same session, so a renewed Store API nonce (e.g.

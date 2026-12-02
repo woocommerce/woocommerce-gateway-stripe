@@ -23,6 +23,8 @@ const mockResponse = ( body, headers = {} ) => ( {
 describe( 'ExpressCheckoutCartApi', () => {
 	let apiFetch;
 	let cartApi;
+	let storeApi;
+	let fallbackNonceRefresher;
 
 	beforeEach( () => {
 		// Refreshed nonces live at module scope, so load a fresh copy per test.
@@ -30,6 +32,9 @@ describe( 'ExpressCheckoutCartApi', () => {
 		apiFetch = require( '@wordpress/api-fetch' ).default;
 		const ExpressCheckoutCartApi = require( '../cart-api' ).default;
 		cartApi = new ExpressCheckoutCartApi();
+		storeApi = require( '../store-api' );
+		fallbackNonceRefresher = jest.fn();
+		storeApi.setStoreApiNonceRefresher( fallbackNonceRefresher );
 	} );
 
 	describe( '_request', () => {
