@@ -7922,10 +7922,15 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$product            = null;
 		$is_cart_filter     = null;
 		$is_checkout_filter = null;
+		$had_global_product = isset( $GLOBALS['product'] );
+		$global_product     = $GLOBALS['product'] ?? null;
+		$messaging_asset    = WC_STRIPE_PLUGIN_PATH . '/build/payment-method-messaging.asset.php';
+		$messaging_bundle   = WC_STRIPE_PLUGIN_PATH . '/build/payment-method-messaging.js';
 
 		if ( 'product' === $page_type ) {
 			$product = WC_Helper_Product::create_simple_product();
 			$this->go_to( get_permalink( $product->get_id() ) );
+			$GLOBALS['product'] = $product;
 		} elseif ( 'cart' === $page_type ) {
 			$is_cart_filter = function () {
 				return true;
@@ -7953,7 +7958,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			$gateway->enabled = 'yes';
 
 			$this->clean_up_scripts(
-				[ 'stripe', 'wc-stripe-upe-classic' ],
+				[ 'stripe', 'wc-stripe-upe-classic', 'wc-stripe-payment-method-messaging' ],
 				[ 'stripelink_styles', 'wc-stripe-upe-classic' ]
 			);
 
@@ -7961,16 +7966,26 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 			$this->assertSame( $expected_stripe, wp_script_is( 'stripe', 'enqueued' ), 'Unexpected enqueue state for stripe JS.' );
 			$this->assertSame( $expected_upe_classic, wp_script_is( 'wc-stripe-upe-classic', 'enqueued' ), 'Unexpected enqueue state for wc-stripe-upe-classic.' );
+			$this->assertSame(
+				'product' === $page_type && is_file( $messaging_asset ) && is_file( $messaging_bundle ),
+				wp_script_is( 'wc-stripe-payment-method-messaging', 'enqueued' ),
+				'Unexpected enqueue state for wc-stripe-payment-method-messaging.'
+			);
 		} finally {
 			WC_Stripe_Helper::update_main_stripe_settings( $original_settings );
 
 			$this->clean_up_scripts(
-				[ 'stripe', 'wc-stripe-upe-classic' ],
+				[ 'stripe', 'wc-stripe-upe-classic', 'wc-stripe-payment-method-messaging' ],
 				[ 'stripelink_styles', 'wc-stripe-upe-classic' ]
 			);
 
 			if ( $product ) {
 				$product->delete( true );
+			}
+			if ( $had_global_product ) {
+				$GLOBALS['product'] = $global_product;
+			} else {
+				unset( $GLOBALS['product'] );
 			}
 
 			if ( $is_checkout_filter ) {
