@@ -10,13 +10,27 @@
 class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 
 	/**
+	 * Order ID given to mock orders, so the checkout state can be keyed against it.
+	 */
+	private const MOCK_ORDER_ID = 4242;
+
+	public function tear_down(): void {
+		// The checkout state lives on the WC_Stripe singleton for the whole request, so drop it between tests.
+		$property = new \ReflectionProperty( \WC_Stripe::class, 'checkout_state' );
+		$property->setAccessible( true );
+		$property->setValue( woocommerce_gateway_stripe(), null );
+
+		parent::tear_down();
+	}
+
+	/**
 	 * Helper method to create a mock WC_Order with billing data.
 	 *
-	 * @param array  $billing_data Billing data array with keys: email, first_name, last_name, address_1, address_2, city, state, postcode, country.
-	 * @param string $created_via  How the order was created, e.g. 'checkout' (classic checkout) or 'store-api' (block and express checkout).
+	 * @param array $billing_data          Billing data array with keys: email, first_name, last_name, address_1, address_2, city, state, postcode, country.
+	 * @param bool  $is_store_api_checkout Whether the order is being paid through a Store API (block and express) checkout.
 	 * @return \PHPUnit\Framework\MockObject\MockObject Mock WC_Order instance.
 	 */
-	private function create_mock_order( array $billing_data = [], string $created_via = 'checkout' ) {
+	private function create_mock_order( array $billing_data = [], bool $is_store_api_checkout = false ) {
 		$default_billing_data = [
 			'email'      => 'test@example.com',
 			'first_name' => 'Test',
@@ -46,23 +60,39 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 					'get_billing_phone',
 					'get_billing_postcode',
 					'get_billing_state',
-					'get_created_via',
+					'get_id',
 				]
 			)
 			->getMock();
 
-		$mock_order->method( 'get_created_via' )->willReturn( $created_via );
+		$mock_order->method( 'get_id' )
+			->willReturn( self::MOCK_ORDER_ID );
 
-		$mock_order->method( 'get_billing_email' )->willReturn( $billing_data['email'] );
-		$mock_order->method( 'get_billing_first_name' )->willReturn( $billing_data['first_name'] );
-		$mock_order->method( 'get_billing_last_name' )->willReturn( $billing_data['last_name'] );
-		$mock_order->method( 'get_billing_phone' )->willReturn( $billing_data['phone'] );
-		$mock_order->method( 'get_billing_address_1' )->willReturn( $billing_data['address_1'] );
-		$mock_order->method( 'get_billing_address_2' )->willReturn( $billing_data['address_2'] );
-		$mock_order->method( 'get_billing_city' )->willReturn( $billing_data['city'] );
-		$mock_order->method( 'get_billing_state' )->willReturn( $billing_data['state'] );
-		$mock_order->method( 'get_billing_postcode' )->willReturn( $billing_data['postcode'] );
-		$mock_order->method( 'get_billing_country' )->willReturn( $billing_data['country'] );
+		$checkout_state = woocommerce_gateway_stripe()->get_checkout_state();
+		if ( $is_store_api_checkout ) {
+			$checkout_state->set_store_api_checkout( self::MOCK_ORDER_ID );
+		}
+
+		$mock_order->method( 'get_billing_email' )
+			->willReturn( $billing_data['email'] );
+		$mock_order->method( 'get_billing_first_name' )
+			->willReturn( $billing_data['first_name'] );
+		$mock_order->method( 'get_billing_last_name' )
+			->willReturn( $billing_data['last_name'] );
+		$mock_order->method( 'get_billing_phone' )
+			->willReturn( $billing_data['phone'] );
+		$mock_order->method( 'get_billing_address_1' )
+			->willReturn( $billing_data['address_1'] );
+		$mock_order->method( 'get_billing_address_2' )
+			->willReturn( $billing_data['address_2'] );
+		$mock_order->method( 'get_billing_city' )
+			->willReturn( $billing_data['city'] );
+		$mock_order->method( 'get_billing_state' )
+			->willReturn( $billing_data['state'] );
+		$mock_order->method( 'get_billing_postcode' )
+			->willReturn( $billing_data['postcode'] );
+		$mock_order->method( 'get_billing_country' )
+			->willReturn( $billing_data['country'] );
 
 		return $mock_order;
 	}
@@ -233,7 +263,7 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 				'expected_exception_message' => null,
 				'expected_exception_string'  => null,
 				'current_context'            => null,
-				'created_via'                => 'store-api',
+				'is_store_api_checkout'      => true,
 			],
 			'classic checkout order, line2 required via classic checkout fields and empty'        => [
 				'billing_fields'             => [ 'address_2' => '' ],
@@ -242,7 +272,7 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 				'expected_exception_message' => 'missing_required_customer_field: address->line2',
 				'expected_exception_string'  => 'Missing required customer field: address->line2',
 				'current_context'            => null,
-				'created_via'                => 'checkout',
+				'is_store_api_checkout'      => false,
 			],
 			'Store API SG order without city or state, both required via classic checkout fields' => [
 				'billing_fields'             => [
@@ -255,7 +285,7 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 				'expected_exception_message' => null,
 				'expected_exception_string'  => null,
 				'current_context'            => null,
-				'created_via'                => 'store-api',
+				'is_store_api_checkout'      => true,
 			],
 			'classic checkout SG order without city, required via classic checkout fields'        => [
 				'billing_fields'             => [
@@ -268,7 +298,7 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 				'expected_exception_message' => 'missing_required_customer_field: address->city',
 				'expected_exception_string'  => 'Missing required customer field: address->city',
 				'current_context'            => null,
-				'created_via'                => 'checkout',
+				'is_store_api_checkout'      => false,
 			],
 			'Store API GR order without state, required via classic checkout fields'              => [
 				'billing_fields'             => [
@@ -280,7 +310,7 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 				'expected_exception_message' => null,
 				'expected_exception_string'  => null,
 				'current_context'            => null,
-				'created_via'                => 'store-api',
+				'is_store_api_checkout'      => true,
 			],
 			'Store API US order without state, required by the US locale'                         => [
 				'billing_fields'             => [ 'state' => '' ],
@@ -289,7 +319,7 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 				'expected_exception_message' => 'missing_required_customer_field: address->state',
 				'expected_exception_string'  => 'Missing required customer field: address->state',
 				'current_context'            => null,
-				'created_via'                => 'store-api',
+				'is_store_api_checkout'      => true,
 			],
 			'Store API order without state, not required via classic checkout fields'             => [
 				'billing_fields'             => [ 'state' => '' ],
@@ -298,7 +328,7 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 				'expected_exception_message' => 'missing_required_customer_field: address->state',
 				'expected_exception_string'  => 'Missing required customer field: address->state',
 				'current_context'            => null,
-				'created_via'                => 'store-api',
+				'is_store_api_checkout'      => true,
 			],
 			'Store API SG order without city or state, customer has a saved US billing country'   => [
 				'billing_fields'             => [
@@ -311,7 +341,7 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 				'expected_exception_message' => null,
 				'expected_exception_string'  => null,
 				'current_context'            => null,
-				'created_via'                => 'store-api',
+				'is_store_api_checkout'      => true,
 				'saved_billing_fields'       => [ 'billing_country' => 'US' ],
 			],
 			'Store API SG order without city or state, order passed in the request args'          => [
@@ -325,7 +355,7 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 				'expected_exception_message' => null,
 				'expected_exception_string'  => null,
 				'current_context'            => null,
-				'created_via'                => 'store-api',
+				'is_store_api_checkout'      => true,
 				'saved_billing_fields'       => [],
 				'order_in_args'              => true,
 			],
@@ -340,7 +370,7 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 				'expected_exception_message' => null,
 				'expected_exception_string'  => null,
 				'current_context'            => null,
-				'created_via'                => 'store-api',
+				'is_store_api_checkout'      => true,
 				'saved_billing_fields'       => [],
 				'order_in_args'              => false,
 				'country_locale'             => [
@@ -363,7 +393,7 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 				'expected_exception_message' => 'missing_required_customer_field: address->city',
 				'expected_exception_string'  => 'Missing required customer field: address->city',
 				'current_context'            => null,
-				'created_via'                => 'store-api',
+				'is_store_api_checkout'      => true,
 				'saved_billing_fields'       => [],
 				'order_in_args'              => false,
 				'country_locale'             => [
@@ -422,7 +452,7 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 		?string $expected_exception_message = null,
 		?string $expected_exception_string = null,
 		$current_context = null,
-		string $created_via = 'checkout',
+		bool $is_store_api_checkout = false,
 		array $saved_billing_fields = [],
 		bool $order_in_args = false,
 		array $country_locale = []
@@ -513,7 +543,7 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 			WC()->countries->locale = [];
 		}
 
-		$mock_order = $this->create_mock_order( $billing_data, $created_via );
+		$mock_order = $this->create_mock_order( $billing_data, $is_store_api_checkout );
 
 		$user_id = 0;
 		if ( [] !== $saved_billing_fields ) {
@@ -860,7 +890,7 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 				'city'    => '',
 				'state'   => '',
 			],
-			'store-api'
+			true
 		);
 
 		$mock_api_calls = function ( $return_value, $parsed_args, $url ) {
