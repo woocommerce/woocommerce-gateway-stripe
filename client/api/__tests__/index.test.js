@@ -330,6 +330,72 @@ describe( 'WCStripeAPI', () => {
 				'X-WCSTRIPE-EXPRESS-CHECKOUT-NONCE': 'bundle_ece_nonce',
 			} );
 		} );
+
+		// The superseded bundle carries an express checkout nonce too, so the
+		// stale-nonce tracking can't catch it overwriting the newer one.
+		it( 'ignores the nonces of a bundle fetch that settles after a newer refresh', async () => {
+			let resolveFirstFetch;
+			request
+				.mockReturnValueOnce(
+					new Promise( ( resolve ) => {
+						resolveFirstFetch = resolve;
+					} )
+				)
+				.mockResolvedValueOnce( {
+					success: true,
+					data: {
+						wc_store_api: 'newer_store_api_nonce',
+						wc_store_api_express_checkout: 'newer_ece_nonce',
+					},
+				} );
+
+			const firstFetch = api.expressCheckoutFetchNonces();
+			const secondFetch = await api.expressCheckoutRefreshNonces();
+			resolveFirstFetch( {
+				success: true,
+				data: {
+					wc_store_api: 'older_store_api_nonce',
+					wc_store_api_express_checkout: 'older_ece_nonce',
+				},
+			} );
+
+			// Still resolves for the callers that were waiting on it.
+			await expect( firstFetch ).resolves.toEqual( {
+				wc_store_api: 'older_store_api_nonce',
+				wc_store_api_express_checkout: 'older_ece_nonce',
+			} );
+
+			expect( secondFetch ).toEqual( {
+				wc_store_api: 'newer_store_api_nonce',
+				wc_store_api_express_checkout: 'newer_ece_nonce',
+			} );
+
+			apiFetch.mockResolvedValueOnce( mockResponse( { order_id: 7 } ) );
+			await api.expressCheckoutECECreateOrder( { payment_method: 'x' } );
+
+			expect( sentHeaders( 0 ) ).toEqual( {
+				Nonce: 'newer_store_api_nonce',
+				'X-WCSTRIPE-EXPRESS-CHECKOUT': 'true',
+				'X-WCSTRIPE-EXPRESS-CHECKOUT-NONCE': 'newer_ece_nonce',
+			} );
+		} );
+
+		it( 'keeps the memo of a newer refresh when a superseded fetch fails', async () => {
+			let rejectFirstFetch;
+			request.mockReturnValueOnce(
+				new Promise( ( resolve, reject ) => {
+					rejectFirstFetch = reject;
+				} )
+			);
+
+			const firstFetch = api.expressCheckoutFetchNonces();
+			await api.expressCheckoutRefreshNonces();
+			rejectFirstFetch( new Error( 'network' ) );
+			await expect( firstFetch ).rejects.toThrow( 'network' );
+
+			await api.expressCheckoutFetchNonces();
+			expect( request ).toHaveBeenCalledTimes( 2 );
+		} );
 	} );
 
 	describe( 'checkoutSessionsUpdateSession', () => {

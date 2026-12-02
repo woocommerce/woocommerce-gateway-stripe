@@ -458,18 +458,26 @@ export default class WCStripeAPI {
 
 	/**
 	 * Fetches the express checkout nonce bundle (the wc-ajax nonces and the
-	 * Store API ones) and memoizes it until `expressCheckoutRefreshNonces`
+	 * Store API ones) and memoizes it until `expressCheckoutRefreshNonces()`
 	 * replaces it.
 	 *
 	 * Only success is memoized: a failed fetch clears the cached promise and
 	 * rejects, so the next lookup (e.g. the actual wallet interaction after a
 	 * transient failure during warm-up) retries instead of being stuck with
-	 * an empty bundle for the page's lifetime.
+	 * invalid nonces.
+	 *
+	 * When multiple refresh calls overlap, only the last fetch will store
+	 * the returned nonces.
 	 *
 	 * @return {Promise<Object>} Promise resolving to the nonce map.
 	 */
 	expressCheckoutFetchNonces() {
 		if ( ! this.expressCheckoutNoncesPromise ) {
+			const fetchId = ( this.expressCheckoutNoncesFetchId ?? 0 ) + 1;
+			this.expressCheckoutNoncesFetchId = fetchId;
+			const isLatestFetch = () =>
+				this.expressCheckoutNoncesFetchId === fetchId;
+
 			this.expressCheckoutNoncesPromise = this.request(
 				getExpressCheckoutAjaxURL( 'get_express_checkout_nonces' ),
 				{}
@@ -478,11 +486,15 @@ export default class WCStripeAPI {
 					const nonces = response?.data ?? {};
 					// The bundle also carries the Store API nonces, so requests
 					// sent after this point don't depend on the printed ones.
-					rememberStoreApiNonces( nonces );
+					if ( isLatestFetch() ) {
+						rememberStoreApiNonces( nonces );
+					}
 					return nonces;
 				} )
 				.catch( ( error ) => {
-					this.expressCheckoutNoncesPromise = null;
+					if ( isLatestFetch() ) {
+						this.expressCheckoutNoncesPromise = null;
+					}
 					throw error;
 				} );
 		}
