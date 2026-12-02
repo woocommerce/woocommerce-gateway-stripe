@@ -22,8 +22,85 @@ jobs:
       - id: detect
         uses: ./.github/actions/detect-code-changes
 
-  test:
+  # Build the plugin assets once per commit and cache the output for
+  # re-use across the e2e test jobs.
+  build:
+    name: Build plugin
     needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Check if we have a cached build for the current commit SHA; if so, skip the rebuild.
+      - name: Cache plugin build
+        id: build-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ./build
+            ./assets/js/*.min.js
+            ./assets/css/*.css
+            ./assets/css/*.css.map
+          key: ${{ runner.os }}-e2e-build-${{ github.sha }}
+
+      # PHP
+
+      - name: Setup PHP
+        if: ${{ steps.build-cache.outputs.cache-hit != 'true' }}
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2.40.0
+        with:
+          php-version: 7.4
+          tools: composer
+          coverage: none
+
+      - name: Cache Composer deps
+        if: ${{ steps.build-cache.outputs.cache-hit != 'true' }}
+        id: composer-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ./vendor
+          key: ${{ runner.os }}-vendor-${{ hashFiles('composer.lock') }}
+
+      - name: Install composer dependencies
+        if: ${{ steps.build-cache.outputs.cache-hit != 'true' && steps.composer-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: composer install --no-progress
+
+      # Node
+
+      - name: Setup Node
+        if: ${{ steps.build-cache.outputs.cache-hit != 'true' }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Cache Node deps
+        if: ${{ steps.build-cache.outputs.cache-hit != 'true' }}
+        id: node-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ./node_modules
+            ~/.cache/ms-playwright
+          key: ${{ runner.os }}-node_modules-${{ hashFiles('package-lock.json') }}
+
+      - name: Install node dependencies
+        if: ${{ steps.build-cache.outputs.cache-hit != 'true' && steps.node-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: npm ci
+
+      # Build
+
+      - name: Build plugin package
+        if: ${{ steps.build-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: npm run build
+
+  test:
+    needs: [changes, build]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -39,6 +116,17 @@ jobs:
     steps:
       - name: Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Restore plugin build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ./build
+            ./assets/js/*.min.js
+            ./assets/css/*.css
+            ./assets/css/*.css.map
+          key: ${{ runner.os }}-e2e-build-${{ github.sha }}
+          fail-on-cache-miss: true
 
       # PHP
 
@@ -81,13 +169,6 @@ jobs:
         if: ${{ steps.node-cache.outputs.cache-hit == false }}
         shell: bash
         run: npm ci
-
-      # Build
-
-      - name: Build plugin package
-        shell: bash
-        run: |
-          npm run build
 
       # E2E test environment
 
