@@ -1265,4 +1265,169 @@ class WC_REST_Stripe_Settings_Controller_Test extends WC_Mock_Stripe_API_Unit_Te
 	private function get_gateway() {
 		return self::$gateway;
 	}
+
+	/**
+	 * A repeated full-object save must not let combined echoes undo individual choices.
+	 *
+	 * @since x.x.x
+	 * @dataProvider wallet_save_provider
+	 */
+	public function test_wallet_save_precedence( ?bool $flag, array $expected_enabled, array $expected_locations ): void {
+		$settings = WC_Stripe_Helper::get_stripe_settings();
+		$settings = array_merge(
+			$settings,
+			[
+				'pmc_enabled'                       => 'no',
+				'express_checkout'                  => 'yes',
+				'express_checkout_button_locations' => [ 'product', 'cart' ],
+			]
+		);
+		unset( $settings['apple_pay_enabled'], $settings['google_pay_enabled'], $settings['apple_pay_button_locations'], $settings['google_pay_button_locations'] );
+		WC_Stripe::get_instance()->update_settings( $settings );
+		$this->get_gateway()->init_settings();
+		$request = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		foreach ( [
+			'is_express_checkout_enabled'       => false,
+			'express_checkout_button_locations' => [ 'cart' ],
+			'is_apple_pay_enabled'              => true,
+			'is_google_pay_enabled'             => false,
+			'apple_pay_button_locations'        => [ 'product' ],
+			'google_pay_button_locations'       => [],
+			'link_button_locations'             => [ 'checkout' ],
+		] as $key => $value ) {
+			$request->set_param( $key, $value );
+		}
+		if ( null !== $flag ) {
+			$request->set_param( 'uses_wallet_fields', $flag );
+		}
+		for ( $i = 0; $i < 2; ++$i ) {
+			$this->assertSame( 200, rest_do_request( $request )->get_status() );
+			$data = $this->controller->get_settings()->get_data();
+			$this->assertSame( $expected_enabled, [ $data['is_apple_pay_enabled'], $data['is_google_pay_enabled'] ] );
+			$this->assertSame( $expected_locations, [ $data['apple_pay_button_locations'], $data['google_pay_button_locations'] ] );
+			$this->assertSame( [ 'checkout' ], $data['link_button_locations'] );
+			$this->assertArrayNotHasKey( 'uses_wallet_fields', $data );
+		}
+	}
+
+	public function wallet_save_provider(): array {
+		return [
+			'modern'              => [ true, [ true, false ], [ [ 'product' ], [] ] ],
+			'legacy false flag'   => [ false, [ false, false ], [ [ 'cart' ], [ 'cart' ] ] ],
+			'legacy missing flag' => [ null, [ false, false ], [ [ 'cart' ], [ 'cart' ] ] ],
+		];
+	}
+
+	public function test_unchanged_wallet_save_does_not_seed_keys_or_apply_legacy_echoes(): void {
+		$settings                                      = WC_Stripe_Helper::get_stripe_settings();
+		$settings['pmc_enabled']                       = 'no';
+		$settings['express_checkout']                  = 'yes';
+		$settings['express_checkout_button_locations'] = [ 'product', 'cart' ];
+		$keys = [ 'apple_pay_enabled', 'google_pay_enabled', 'apple_pay_button_locations', 'google_pay_button_locations' ];
+		foreach ( $keys as $key ) {
+			unset( $settings[ $key ] );
+			$this->assertArrayNotHasKey( $key, $this->get_gateway()->get_form_fields() );
+		}
+		WC_Stripe::get_instance()->update_settings( $settings );
+		$this->get_gateway()->init_settings();
+		$request = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		$request->set_body_params(
+			[
+				'uses_wallet_fields'                => true,
+				'is_apple_pay_enabled'              => true,
+				'is_google_pay_enabled'             => true,
+				'apple_pay_button_locations'        => [ 'cart', 'product' ],
+				'google_pay_button_locations'       => [ 'product', 'cart' ],
+				'is_express_checkout_enabled'       => false,
+				'express_checkout_button_locations' => [],
+			]
+		);
+		$this->assertSame( 200, rest_do_request( $request )->get_status() );
+		$saved = WC_Stripe_Helper::get_stripe_settings();
+		foreach ( $keys as $key ) {
+			$this->assertArrayNotHasKey( $key, $saved );
+		}
+		$this->assertSame( 'yes', $saved['express_checkout'] );
+		$this->assertSame( [ 'product', 'cart' ], $saved['express_checkout_button_locations'] );
+	}
+
+	/**
+	 * Omitting a sibling or echoing a legacy aggregate must not turn on that sibling.
+	 *
+	 * @since x.x.x
+	 * @dataProvider wallet_pmc_request_provider
+	 */
+	public function test_wallet_pmc_save( array $params, array $enabled ): void {
+		$this->mock_payment_method_configurations( [ 'card', 'apple_pay' ], [ 'google_pay' ] );
+		$this->expect_payment_method_configurations_update( $enabled, array_diff( [ 'card', 'apple_pay', 'google_pay' ], $enabled ) );
+		$request = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		$request->set_body_params(
+			array_merge(
+				[
+					'enabled_payment_method_ids' => [ 'card' ],
+					'is_upe_enabled'             => true,
+				],
+				$params
+			)
+		);
+		$this->assertSame( 200, $this->controller->update_settings( $request )->get_status() );
+	}
+
+	public function wallet_pmc_request_provider(): array {
+		return [
+			'keep omitted wallets'        => [ [], [ 'card', 'apple_pay' ] ],
+			'legacy true keeps split'     => [ [ 'is_express_checkout_enabled' => true ], [ 'card', 'apple_pay' ] ],
+			'legacy false overrides echo' => [
+				[
+					'is_express_checkout_enabled' => false,
+					'is_apple_pay_enabled'        => true,
+				],
+				[ 'card' ],
+			],
+			'Google only'                 => [
+				[
+					'uses_wallet_fields'          => true,
+					'is_express_checkout_enabled' => false,
+					'is_apple_pay_enabled'        => false,
+					'is_google_pay_enabled'       => true,
+				],
+				[ 'card', 'google_pay' ],
+			],
+			'both'                        => [ [ 'is_google_pay_enabled' => true ], [ 'card', 'apple_pay', 'google_pay' ] ],
+			'neither'                     => [ [ 'is_apple_pay_enabled' => false ], [ 'card' ] ],
+			'card prerequisite'           => [
+				[
+					'enabled_payment_method_ids' => [],
+					'is_apple_pay_enabled'       => true,
+					'is_google_pay_enabled'      => true,
+				],
+				[],
+			],
+		];
+	}
+
+	public function test_failed_wallet_enable_still_saves_wallet_locations(): void {
+		$this->get_gateway()->update_option( 'express_checkout_button_locations', [ 'product', 'cart' ] );
+		$this->mock_payment_method_configurations( [ 'card', 'apple_pay' ], [ 'google_pay' ] );
+		$this->stripe_api->method( 'update_payment_method_configurations' )->willReturn( (object) [ 'error' => (object) [ 'message' => 'Rejected' ] ] );
+		$request = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		$request->set_body_params(
+			[
+				'uses_wallet_fields'            => true,
+				'enabled_payment_method_ids'    => [ 'card' ],
+				'is_upe_enabled'                => true,
+				'is_apple_pay_enabled'          => false,
+				'is_google_pay_enabled'         => true,
+				'apple_pay_button_locations'    => [ 'checkout' ],
+				'express_checkout_button_theme' => 'light',
+			]
+		);
+		$this->assertSame( 502, $this->controller->update_settings( $request )->get_status() );
+		$settings = WC_Stripe_Helper::get_stripe_settings();
+		$this->assertSame( 'yes', $settings['apple_pay_enabled'] );
+		$this->assertSame( 'no', $settings['google_pay_enabled'] );
+		$this->assertSame( [ 'checkout' ], $settings['apple_pay_button_locations'] );
+		$this->assertSame( [ 'product', 'cart' ], $settings['google_pay_button_locations'] );
+		$this->assertSame( 'light', $settings['express_checkout_button_theme'] );
+	}
 }
