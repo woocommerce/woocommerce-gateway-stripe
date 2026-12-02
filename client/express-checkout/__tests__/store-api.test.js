@@ -99,6 +99,28 @@ describe( 'express checkout Store API client', () => {
 		);
 	} );
 
+	it( 'blocks express checkout requests and logs one warning when no refresher is registered', async () => {
+		const errorSpy = jest
+			.spyOn( console, 'error' )
+			.mockImplementation( () => {} );
+		apiFetch.mockResolvedValue(
+			mockResponse( {}, { Nonce: 'renewed_store_api_nonce' } )
+		);
+
+		await sendExpressCheckoutRequest();
+		await expect( sendExpressCheckoutRequest() ).rejects.toMatchObject( {
+			code: 'wc_stripe_express_checkout_stale_nonce',
+		} );
+		await expect( sendExpressCheckoutRequest() ).rejects.toMatchObject( {
+			code: 'wc_stripe_express_checkout_stale_nonce',
+		} );
+
+		expect( apiFetch ).toHaveBeenCalledTimes( 1 );
+		expect( errorSpy.mock.calls ).toEqual( [
+			[ expect.stringContaining( 'setStoreApiNonceRefresher()' ) ],
+		] );
+	} );
+
 	// Both nonces belong to the same session, so a renewed Store API nonce (e.g.
 	// after a checkout created an account and logged the shopper in) means the
 	// express checkout nonce is stale too. The server would not reject it, but

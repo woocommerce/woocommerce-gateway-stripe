@@ -20,6 +20,8 @@ const refreshedNonces = {};
 
 let refreshNonces = null;
 
+let warnedAboutMissingRefresher = false;
+
 /**
  * Whether the known express checkout nonce is likely stale. This flag is updated
  * when the Store API nonce is renewed without the express checkout nonce, and
@@ -72,6 +74,17 @@ const queueNonceRefresh = () => {
 			}
 			const startGenerationVersion = staleGenerationVersion;
 			const startVersion = expressCheckoutNonceVersion;
+
+			// Without a refresher the stale flag can never clear, so
+			// express checkout requests will remain blocked. Warn developers
+			// when this is the case.
+			if ( ! refreshNonces && ! warnedAboutMissingRefresher ) {
+				warnedAboutMissingRefresher = true;
+				// eslint-disable-next-line no-console
+				console.error(
+					'WooCommerce Stripe: no nonce refresher is registered via setStoreApiNonceRefresher(), so express checkout requests will be blocked.'
+				);
+			}
 
 			await refreshNonces?.();
 
@@ -136,8 +149,11 @@ const getNonceError = () =>
  * Registers how to fetch a fresh nonce bundle. The fetch needs the
  * page's `WCStripeAPI`, which this module can't reach on its own.
  *
+ * Every bundle that sends express checkout Store API requests MUST call this
+ * function to supply a nonce refresher, otherwise stale nonces can't be replaced.
+ *
  * @param {Function} refresher Returns a promise that settles once the fresh
- *                             nonces went through `rememberStoreApiNonces`.
+ *                             nonces went through `rememberStoreApiNonces()`.
  */
 export const setStoreApiNonceRefresher = ( refresher ) => {
 	refreshNonces = refresher;
