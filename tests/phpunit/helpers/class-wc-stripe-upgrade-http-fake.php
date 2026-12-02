@@ -10,25 +10,26 @@ class WC_Stripe_Upgrade_HTTP_Fake {
 	private array $webhooks       = [];
 	private array $configurations = [];
 
-	public function __construct( array $fixture ) {
-		$events = $fixture['webhook_events'];
+	public function __construct( array $events, string $api_version, array $preferences ) {
 		foreach ( [ 'live', 'test' ] as $mode ) {
 			$this->webhooks[ $mode ] = [
 				'we_' . $mode . '_old' => [
 					'id'             => 'we_' . $mode . '_old',
 					'url'            => WC_Stripe_Helper::get_webhook_url(),
 					'status'         => 'enabled',
-					'api_version'    => $fixture['webhook_api_version'],
+					'api_version'    => $api_version,
 					'enabled_events' => $events,
 				],
 			];
-			$configuration           = [
+			// Pin historical platform parents: using today's constants would conceal
+			// a change that makes existing remote configurations unrecognizable.
+			$configuration = [
 				'id'       => 'pmc_' . $mode . '_fixture',
 				'active'   => true,
 				'livemode' => 'live' === $mode,
 				'parent'   => 'live' === $mode ? 'pmc_1LEKjAGX8lmJQndTk2ziRchV' : 'pmc_1LEKjBGX8lmJQndTBOzjqxSa',
 			];
-			foreach ( $fixture['pmc_preferences'] as $id => $preference ) {
+			foreach ( $preferences as $id => $preference ) {
 				$configuration[ $id ] = [ 'display_preference' => [ 'value' => $preference ] ];
 			}
 			$this->configurations[ $mode ] = $configuration;
