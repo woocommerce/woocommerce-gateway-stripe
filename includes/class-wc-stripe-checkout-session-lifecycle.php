@@ -103,7 +103,7 @@ class WC_Stripe_Checkout_Session_Lifecycle {
 	 * @return array
 	 */
 	public function add_classic_fragment( array $fragments ): array {
-		if ( ! WC()->cart || WC()->cart->is_empty() || ! self::is_adaptive_pricing_enabled() ) {
+		if ( self::is_cart_empty() || ! self::is_adaptive_pricing_enabled() ) {
 			return $fragments;
 		}
 
@@ -173,7 +173,7 @@ class WC_Stripe_Checkout_Session_Lifecycle {
 		$manager = WC_Stripe_Checkout_Session_Manager::get_instance();
 		$current = $manager->get_current_data();
 
-		if ( ! WC()->cart || WC()->cart->is_empty() ) {
+		if ( self::is_cart_empty() ) {
 			return $current;
 		}
 
@@ -228,6 +228,14 @@ class WC_Stripe_Checkout_Session_Lifecycle {
 			esc_attr( ltrim( self::CLASSIC_FRAGMENT_SELECTOR, '#' ) ),
 			esc_attr( $encoded_data )
 		);
+	}
+
+	/**
+	 * WooCommerce still builds checkout fragments and Store API cart responses after the cart has
+	 * been emptied (e.g. its expired-session response), and there is nothing to synchronize then.
+	 */
+	private static function is_cart_empty(): bool {
+		return ! WC()->cart || WC()->cart->is_empty();
 	}
 
 	/**

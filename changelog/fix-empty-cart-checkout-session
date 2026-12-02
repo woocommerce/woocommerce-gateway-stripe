@@ -1,4 +1,4 @@
 Significance: patch
 Type: fix
 
-Skip Adaptive Pricing checkout session sync for empty carts.
+Avoid a false order total notice and error log on Adaptive Pricing checkout after the cart is emptied

@@ -181,6 +181,8 @@ export async function maybeUpdateAdaptivePricingCheckoutSession() {
 	}
 
 	const generation = ++adaptivePricingSyncGeneration;
+	// WooCommerce's expired-session response removes the form, so there is nothing to resync.
+	// Checked after the bump so an in-flight resync is discarded too.
 	if ( ! document.querySelector( 'form.checkout' ) ) {
 		return;
 	}
