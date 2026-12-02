@@ -61,10 +61,10 @@ class WC_Stripe_Checkout_State_Test extends WP_UnitTestCase {
 	 */
 	public function provide_checkout_type_cases(): array {
 		return [
-			'untracked order defaults to classic'         => [ [], 123, false ],
-			'order set to Store API'                      => [ [ [ 'store_api', 123 ] ], 123, true ],
-			'Store API state does not leak to other IDs'  => [ [ [ 'store_api', 123 ] ], 456, false ],
-			'order ID zero can be tracked like any other' => [ [ [ 'store_api', 0 ] ], 0, true ],
+			'untracked order defaults to classic'        => [ [], 123, false ],
+			'order set to Store API'                     => [ [ [ 'store_api', 123 ] ], 123, true ],
+			'Store API state does not leak to other IDs' => [ [ [ 'store_api', 123 ] ], 456, false ],
+			'order ID zero is not tracked'               => [ [ [ 'store_api', 0 ] ], 0, false ],
 		];
 	}
 

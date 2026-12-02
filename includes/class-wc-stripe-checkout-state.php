@@ -17,7 +17,7 @@ final class WC_Stripe_Checkout_State {
 	/**
 	 * The checkout types indexed by order ID.
 	 *
-	 * @var array<string, string>
+	 * @var array<int, string>
 	 */
 	private array $checkout_types = [];
 
@@ -29,7 +29,10 @@ final class WC_Stripe_Checkout_State {
 	 * @return void
 	 */
 	private function set_checkout_type( string $checkout_type, int $order_id ): void {
-		$this->checkout_types[ (string) $order_id ] = $checkout_type; // @phpstan-ignore assign.propertyType (PHPStan does not allow the int cast to string for the array key.)
+		if ( $order_id <= 0 ) {
+			return;
+		}
+		$this->checkout_types[ $order_id ] = $checkout_type;
 	}
 
 	/**
@@ -39,7 +42,7 @@ final class WC_Stripe_Checkout_State {
 	 * @return string
 	 */
 	private function get_checkout_type( int $order_id ): string {
-		return $this->checkout_types[ (string) $order_id ] ?? self::CHECKOUT_TYPE_CLASSIC;
+		return $this->checkout_types[ $order_id ] ?? self::CHECKOUT_TYPE_CLASSIC;
 	}
 
 	/**
