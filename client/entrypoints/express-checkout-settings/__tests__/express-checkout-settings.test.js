@@ -2,8 +2,8 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import ExpressCheckoutSettingsSection from '../express-checkout-settings-section';
 import {
-	useExpressCheckoutEnabledSettings,
-	useExpressCheckoutLocations,
+	useApplePayEnabledSettings,
+	useApplePayLocations,
 	useExpressCheckoutButtonType,
 	useExpressCheckoutButtonSize,
 	useExpressCheckoutButtonTheme,
@@ -18,8 +18,12 @@ jest.mock( realPathToA11yModule, () => ( {
 	speak: jest.fn(),
 } ) );
 jest.mock( 'wcstripe/data', () => ( {
-	useExpressCheckoutEnabledSettings: jest.fn(),
-	useExpressCheckoutLocations: jest.fn(),
+	useApplePayEnabledSettings: jest.fn(),
+	useGooglePayEnabledSettings: jest
+		.fn()
+		.mockReturnValue( [ false, jest.fn() ] ),
+	useApplePayLocations: jest.fn(),
+	useGooglePayLocations: jest.fn().mockReturnValue( [ [], jest.fn() ] ),
 	useExpressCheckoutButtonType: jest.fn().mockReturnValue( [ 'buy' ] ),
 	useExpressCheckoutButtonSize: jest.fn().mockReturnValue( [ 'default' ] ),
 	useExpressCheckoutButtonTheme: jest.fn().mockReturnValue( [ 'dark' ] ),
@@ -68,11 +72,11 @@ const getMockExpressCheckoutLocations = (
 describe( 'ExpressCheckoutSettingsSection', () => {
 	const globalValues = global.wc_stripe_express_checkout_settings_params;
 	beforeEach( () => {
-		useExpressCheckoutEnabledSettings.mockReturnValue(
+		useApplePayEnabledSettings.mockReturnValue(
 			getMockExpressCheckoutEnabledSettings( true, jest.fn() )
 		);
 
-		useExpressCheckoutLocations.mockReturnValue(
+		useApplePayLocations.mockReturnValue(
 			getMockExpressCheckoutLocations( true, true, true, jest.fn() )
 		);
 
@@ -137,10 +141,7 @@ describe( 'ExpressCheckoutSettingsSection', () => {
 			'dark',
 			setButtonThemeMock,
 		] );
-		useExpressCheckoutEnabledSettings.mockReturnValue( [
-			true,
-			jest.fn(),
-		] );
+		useApplePayEnabledSettings.mockReturnValue( [ true, jest.fn() ] );
 
 		render( <ExpressCheckoutSettingsSection /> );
 
