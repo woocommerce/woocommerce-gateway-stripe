@@ -71,8 +71,6 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 		$checkout_state = woocommerce_gateway_stripe()->get_checkout_state();
 		if ( $is_store_api_checkout ) {
 			$checkout_state->set_store_api_checkout( self::MOCK_ORDER_ID );
-		} else {
-			$checkout_state->set_classic_checkout( self::MOCK_ORDER_ID );
 		}
 
 		$mock_order->method( 'get_billing_email' )

@@ -667,7 +667,7 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 
 		$blocks_support->maybe_update_stripe_checkout_type( $context );
 
-		$this->assertTrue( woocommerce_gateway_stripe()->get_checkout_state()->is_classic_checkout( 0 ) );
+		$this->assertFalse( woocommerce_gateway_stripe()->get_checkout_state()->is_store_api_checkout( 0 ) );
 	}
 
 	private function create_saved_card( int $user_id, string $payment_method_id, string $gateway_id = WC_Stripe_UPE_Payment_Gateway::ID, bool $is_default = false ): WC_Stripe_Payment_Token_CC {

@@ -34,8 +34,6 @@ class WC_Stripe_Checkout_State_Test extends WP_UnitTestCase {
 		foreach ( $updates as [ $checkout_type, $order_id ] ) {
 			if ( 'store_api' === $checkout_type ) {
 				$state->set_store_api_checkout( $order_id );
-			} else {
-				$state->set_classic_checkout( $order_id );
 			}
 		}
 
@@ -54,8 +52,6 @@ class WC_Stripe_Checkout_State_Test extends WP_UnitTestCase {
 		$state = $this->create_checkout_state_with_updates( $updates );
 
 		$this->assertSame( $expected_is_store_api, $state->is_store_api_checkout( $order_id ) );
-		// Every order is exactly one of the two checkout types.
-		$this->assertSame( ! $expected_is_store_api, $state->is_classic_checkout( $order_id ) );
 	}
 
 	/**
@@ -67,11 +63,7 @@ class WC_Stripe_Checkout_State_Test extends WP_UnitTestCase {
 		return [
 			'untracked order defaults to classic'         => [ [], 123, false ],
 			'order set to Store API'                      => [ [ [ 'store_api', 123 ] ], 123, true ],
-			'order set to classic'                        => [ [ [ 'classic', 123 ] ], 123, false ],
 			'Store API state does not leak to other IDs'  => [ [ [ 'store_api', 123 ] ], 456, false ],
-			'later classic update overrides Store API'    => [ [ [ 'store_api', 123 ], [ 'classic', 123 ] ], 123, false ],
-			'later Store API update overrides classic'    => [ [ [ 'classic', 123 ], [ 'store_api', 123 ] ], 123, true ],
-			'updates to other orders leave order as is'   => [ [ [ 'store_api', 123 ], [ 'classic', 456 ] ], 123, true ],
 			'order ID zero can be tracked like any other' => [ [ [ 'store_api', 0 ] ], 0, true ],
 		];
 	}

@@ -53,32 +53,12 @@ final class WC_Stripe_Checkout_State {
 	}
 
 	/**
-	 * Set the checkout type to classic.
-	 *
-	 * @param int $order_id The order ID.
-	 * @return void
-	 */
-	public function set_classic_checkout( int $order_id ): void {
-		$this->set_checkout_type( self::CHECKOUT_TYPE_CLASSIC, $order_id );
-	}
-
-	/**
 	 * Are we processing a store API checkout?
 	 *
 	 * @param int $order_id The order ID.
-	 * @return bool
+	 * @return bool True when we are processing a store API checkout for the specified order, false otherwise.
 	 */
 	public function is_store_api_checkout( int $order_id ): bool {
 		return self::CHECKOUT_TYPE_STORE_API === $this->get_checkout_type( $order_id );
-	}
-
-	/**
-	 * Are we processing a classic checkout?
-	 *
-	 * @param int $order_id The order ID.
-	 * @return bool
-	 */
-	public function is_classic_checkout( int $order_id ): bool {
-		return self::CHECKOUT_TYPE_CLASSIC === $this->get_checkout_type( $order_id );
 	}
 }
