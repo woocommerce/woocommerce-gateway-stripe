@@ -582,7 +582,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 		}
 
 		try {
-			$intent = $this->get_stored_intent_before_cancelling( $order );
+			$intent = $this->get_stored_intent( $order );
 		} catch ( Exception $e ) {
 			// Stripe may hold a payment the webhook never delivered, so keep the order for the next run.
 			if ( WC_Stripe_API_Outage_Status::is_in_outage() ) {
@@ -714,9 +714,9 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	 *
 	 * @param WC_Order $order The pending order about to be cancelled as unpaid.
 	 * @return object|null
-	 * @throws WC_Stripe_Exception When Stripe can't be reached, or is in a recorded outage.
+	 * @throws WC_Stripe_Exception When Stripe can't be reached, or during a recorded outage without calling Stripe.
 	 */
-	protected function get_stored_intent_before_cancelling( WC_Order $order ): ?object {
+	protected function get_stored_intent( WC_Order $order ): ?object {
 		$order_helper = WC_Stripe_Order_Helper::get_instance();
 		$intent_type  = 'payment_intents';
 		$intent_id    = $order_helper->get_stripe_intent_id( $order );

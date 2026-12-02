@@ -24,7 +24,7 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 	public function set_up() {
 		parent::set_up();
 
-		$this->order_handler = $this->createPartialMock( WC_Stripe_Order_Handler::class, [ 'get_intent_from_order', 'get_stored_intent_before_cancelling' ] );
+		$this->order_handler = $this->createPartialMock( WC_Stripe_Order_Handler::class, [ 'get_intent_from_order', 'get_stored_intent' ] );
 	}
 
 	public function test_prevent_cancelling_orders_awaiting_action() {
@@ -48,7 +48,7 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 		// Test a stripe order with meta + intent is not cancelled.
 		$this->order_handler
 			->expects( $this->any() )
-			->method( 'get_stored_intent_before_cancelling' )
+			->method( 'get_stored_intent' )
 			->with( $order )
 			->willReturn( (object) [ 'intent_id' => 'pm_mockintentID' ] );
 		$this->assertFalse( $this->order_handler->prevent_cancelling_orders_awaiting_action( true, $order ) );
@@ -82,7 +82,7 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 
 		$this->order_handler
 			->expects( $this->any() )
-			->method( 'get_stored_intent_before_cancelling' )
+			->method( 'get_stored_intent' )
 			->willReturn(
 				(object) [
 					'id'     => 'seti_mock',
@@ -128,7 +128,7 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 
 		$this->order_handler
 			->expects( $this->any() )
-			->method( 'get_stored_intent_before_cancelling' )
+			->method( 'get_stored_intent' )
 			->willReturn(
 				(object) [
 					'id'     => 'pi_mock',
@@ -165,7 +165,7 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 
 		$this->order_handler
 			->expects( $this->any() )
-			->method( 'get_stored_intent_before_cancelling' )
+			->method( 'get_stored_intent' )
 			->willReturn( $intent );
 
 		$this->assertSame(
@@ -285,7 +285,7 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 		$order = wc_get_order( $order->get_id() );
 
 		// A paid order must never be cancelled as unpaid, and we shouldn't need to fetch the intent.
-		$this->order_handler->expects( $this->never() )->method( 'get_stored_intent_before_cancelling' );
+		$this->order_handler->expects( $this->never() )->method( 'get_stored_intent' );
 
 		$this->assertFalse( $this->order_handler->prevent_cancelling_orders_awaiting_action( true, $order ) );
 	}
@@ -490,9 +490,9 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 
 		$order_handler = $this->createPartialMock(
 			WC_Stripe_Order_Handler::class,
-			[ 'get_stored_intent_before_cancelling', 'get_latest_charge_from_intent', 'process_response' ]
+			[ 'get_stored_intent', 'get_latest_charge_from_intent', 'process_response' ]
 		);
-		$order_handler->method( 'get_stored_intent_before_cancelling' )->willReturn( $intent );
+		$order_handler->method( 'get_stored_intent' )->willReturn( $intent );
 		$order_handler->method( 'get_latest_charge_from_intent' )->with( $intent )->willReturn( $charge );
 		$order_handler->expects( $this->once() )
 			->method( 'process_response' )
@@ -553,9 +553,9 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 
 		$order_handler = $this->createPartialMock(
 			WC_Stripe_Order_Handler::class,
-			[ 'get_stored_intent_before_cancelling', 'get_latest_charge_from_intent', 'process_response' ]
+			[ 'get_stored_intent', 'get_latest_charge_from_intent', 'process_response' ]
 		);
-		$order_handler->method( 'get_stored_intent_before_cancelling' )->willReturn( $intent );
+		$order_handler->method( 'get_stored_intent' )->willReturn( $intent );
 		$order_handler->expects( $this->never() )->method( 'process_response' );
 
 		try {
@@ -583,9 +583,9 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 
 		$order_handler = $this->createPartialMock(
 			WC_Stripe_Order_Handler::class,
-			[ 'get_stored_intent_before_cancelling', 'get_latest_charge_from_intent', 'process_response' ]
+			[ 'get_stored_intent', 'get_latest_charge_from_intent', 'process_response' ]
 		);
-		$order_handler->method( 'get_stored_intent_before_cancelling' )->willReturn( $intent );
+		$order_handler->method( 'get_stored_intent' )->willReturn( $intent );
 		$order_handler->expects( $this->never() )->method( 'process_response' );
 
 		$this->assertTrue( $order_handler->prevent_cancelling_orders_awaiting_action( true, $order ) );
