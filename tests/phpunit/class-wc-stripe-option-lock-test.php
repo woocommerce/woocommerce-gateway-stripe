@@ -244,6 +244,8 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 	 * @dataProvider provide_unsupported_lock_names
 	 */
 	public function test_acquire_refuses_unsupported_lock_names( string $name ): void {
+		$this->setExpectedIncorrectUsage( 'WC_Stripe_Option_Lock::acquire' );
+
 		$this->assertNull( WC_Stripe_Option_Lock::acquire( $name, self::TTL ) );
 		$this->assertNull( $this->read_lock( $name ) );
 	}
@@ -255,6 +257,8 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 	 * @dataProvider provide_unsupported_lock_names
 	 */
 	public function test_release_ignores_unsupported_lock_names( string $name ): void {
+		$this->setExpectedIncorrectUsage( 'WC_Stripe_Option_Lock::release' );
+
 		$owner = time() . ':some-owner';
 		$this->seed_lock( $owner, $name );
 
@@ -274,6 +278,8 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 	 * @dataProvider provide_unsupported_lock_names
 	 */
 	public function test_force_release_ignores_unsupported_lock_names( string $name ): void {
+		$this->setExpectedIncorrectUsage( 'WC_Stripe_Option_Lock::force_release' );
+
 		$value = time() . ':some-owner';
 		$this->seed_lock( $value, $name );
 
@@ -293,11 +299,138 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 	 */
 	public function provide_unsupported_lock_names(): array {
 		return [
+			'empty name'                 => [ '' ],
 			'unknown name'               => [ 'wc_stripe_test_lock' ],
 			'fixed-name look-alike'      => [ 'wc_stripe_agentic_sync_lock_backup' ],
 			'prefix not at the start'    => [ 'other_wc_stripe_checkout_session_lock_abc' ],
 			'prefix with different case' => [ 'WC_STRIPE_TRANSACTION_LOCK_ch_123' ],
 			'unrelated core option'      => [ 'blogname_lock' ],
+		];
+	}
+
+	/**
+	 * Names added through the `wc_stripe_supported_option_lock_names` filter can be acquired and
+	 * released, and the built-in names keep working alongside them.
+	 *
+	 * @param mixed  $filtered_names The value the filter returns.
+	 * @param string $name           A lock name the filtered value should allow.
+	 * @dataProvider provide_filtered_lock_names
+	 */
+	public function test_filtered_lock_names_can_be_acquired_and_released( $filtered_names, string $name ): void {
+		$test_filter = static function () use ( $filtered_names ) {
+			return $filtered_names;
+		};
+		add_filter( 'wc_stripe_supported_option_lock_names', $test_filter );
+
+		try {
+			$owner = WC_Stripe_Option_Lock::acquire( $name, self::TTL );
+			$this->assertIsString( $owner );
+			$this->assertSame( $owner, $this->read_lock( $name ) );
+
+			WC_Stripe_Option_Lock::release( $name, $owner );
+			$this->assertNull( $this->read_lock( $name ) );
+
+			$default_owner = WC_Stripe_Option_Lock::acquire( self::LOCK_NAME, self::TTL );
+			$this->assertIsString( $default_owner, 'Filtered names must extend, not replace, the built-in names.' );
+		} finally {
+			$this->remove_lock( $name );
+			$this->remove_lock( self::LOCK_NAME );
+			remove_filter( 'wc_stripe_supported_option_lock_names', $test_filter );
+		}
+	}
+
+	/**
+	 * The daily cleanup also removes abandoned rows under names added through the filter.
+	 *
+	 * @param mixed  $filtered_names The value the filter returns.
+	 * @param string $name           A lock name the filtered value should allow.
+	 * @dataProvider provide_filtered_lock_names
+	 */
+	public function test_delete_stale_locks_removes_abandoned_filtered_lock_rows( $filtered_names, string $name ): void {
+		$test_filter = static function () use ( $filtered_names ) {
+			return $filtered_names;
+		};
+		add_filter( 'wc_stripe_supported_option_lock_names', $test_filter );
+
+		$this->seed_lock( ( time() - 2 * DAY_IN_SECONDS ) . ':crashed-request', $name );
+
+		try {
+			WC_Stripe_Option_Lock::delete_stale_locks( 50 );
+			$this->assertNull( $this->read_lock( $name ) );
+		} finally {
+			$this->remove_lock( $name );
+			remove_filter( 'wc_stripe_supported_option_lock_names', $test_filter );
+		}
+	}
+
+	/**
+	 * Data provider for the filtered lock name tests.
+	 *
+	 * @return array<string, array{0: mixed, 1: string}>
+	 */
+	public function provide_filtered_lock_names(): array {
+		return [
+			'exact name'                         => [ [ 'exact' => [ 'third_party_lock' ] ], 'third_party_lock' ],
+			'prefix'                             => [ [ 'prefix' => [ 'third_party_lock_' ] ], 'third_party_lock_123' ],
+			'exact name next to non-strings'     => [ [ 'exact' => [ 123, null, 'third_party_lock' ] ], 'third_party_lock' ],
+			'prefix next to invalid exact names' => [
+				[
+					'exact'  => 'third_party_lock',
+					'prefix' => [ 'third_party_lock_' ],
+				],
+				'third_party_lock_123',
+			],
+		];
+	}
+
+	/**
+	 * A malformed filter value is ignored: the built-in names keep working and nothing extra is allowed.
+	 *
+	 * @param mixed $filtered_names The value the filter returns.
+	 * @dataProvider provide_invalid_filtered_lock_names
+	 */
+	public function test_invalid_filtered_lock_names_fall_back_to_the_built_in_names( $filtered_names ): void {
+		$test_filter = static function () use ( $filtered_names ) {
+			return $filtered_names;
+		};
+		add_filter( 'wc_stripe_supported_option_lock_names', $test_filter );
+
+		$this->setExpectedIncorrectUsage( 'WC_Stripe_Option_Lock::acquire' );
+
+		try {
+			$this->assertIsString( WC_Stripe_Option_Lock::acquire( self::LOCK_NAME, self::TTL ) );
+			$this->assertNull( WC_Stripe_Option_Lock::acquire( 'third_party_lock', self::TTL ) );
+			$this->assertNull( $this->read_lock( 'third_party_lock' ) );
+		} finally {
+			$this->remove_lock( self::LOCK_NAME );
+			$this->remove_lock( 'third_party_lock' );
+			remove_filter( 'wc_stripe_supported_option_lock_names', $test_filter );
+		}
+	}
+
+	/**
+	 * Data provider for {@see test_invalid_filtered_lock_names_fall_back_to_the_built_in_names()}.
+	 *
+	 * @return array<string, array{0: mixed}>
+	 */
+	public function provide_invalid_filtered_lock_names(): array {
+		return [
+			'null'                   => [ null ],
+			'string'                 => [ 'third_party_lock' ],
+			'empty array'            => [ [] ],
+			'list without keys'      => [ [ 'third_party_lock' ] ],
+			'scalar values per key'  => [
+				[
+					'exact'  => 'third_party_lock',
+					'prefix' => 'third_party_',
+				],
+			],
+			'non-string array items' => [
+				[
+					'exact'  => [ 123, null, [ 'third_party_lock' ] ],
+					'prefix' => [ false, [ 'third_party_' ] ],
+				],
+			],
 		];
 	}
 
