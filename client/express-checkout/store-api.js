@@ -2,6 +2,14 @@ import apiFetch from '@wordpress/api-fetch';
 import { __ } from '@wordpress/i18n';
 import { getExpressCheckoutData } from 'wcstripe/express-checkout/utils';
 
+/*
+ * The logic in this file is complex for two reasons:
+ *  - The nonces in the page markup may be stale, generally due to full-page caching for guest shoppers.
+ *  - We can get fresh Store API nonces from responses to Store API requests, but we need an explicit (re)fetch
+ *     of the express checkout nonce in that case, as the server code treats an invalid express checkout nonce
+ *     as a normal checkout request.
+ */
+
 /**
  * Nonces from HTTP responses from after the initial page render. These nonces
  * are preferred over the render-time nonces in the page data, as the render-time
