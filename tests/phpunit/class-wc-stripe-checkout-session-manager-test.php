@@ -509,9 +509,8 @@ class WC_Stripe_Checkout_Session_Manager_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * The filter context tells a callback whether the shopper is logged in. Only a logged-in
-	 * shopper's session carries Stripe's own save option, so a callback can ask for off-session
-	 * saving for guests alone. What the callback adds must reach the Checkout Session request.
+	 * Test that we correctly supply the logged-in user state to the `wc_stripe_checkout_session_payment_intent_data`
+	 * filter, and correctly include saved payment method options for logged-in shoppers.
 	 *
 	 * @dataProvider provide_payment_intent_data_filter_context_data
 	 *

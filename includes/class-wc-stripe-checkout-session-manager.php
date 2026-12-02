@@ -459,18 +459,17 @@ class WC_Stripe_Checkout_Session_Manager {
 		 * @param array $context             {
 		 *     Read-only details about the session being created.
 		 *
-		 *     @type bool $is_shopper_logged_in Whether the session is created for a logged-in shopper. Such a session
-		 *                                      carries the shopper's Stripe customer and saved_payment_method_options;
-		 *                                      a guest's does not. A shopper who registers while checking out is still
-		 *                                      a guest here, yet the Stripe customer, with any card saved on it, is
-		 *                                      then linked to the new account.
+		 *     @type bool $is_shopper_logged_in Whether the shopper is logged in when the session is created. A logged-in
+		 *                                      shopper's session uses their Stripe customer and lets them save a
+		 *                                      payment method; a guest's does not. A shopper who registers while
+		 *                                      checking out is still treated as not logged in, and the Stripe customer
+		 *                                      is then linked to the new account.
 		 * }
 		 */
 		$payment_intent_data = apply_filters(
 			'wc_stripe_checkout_session_payment_intent_data',
 			[ 'metadata' => $filtered_metadata ],
-			// The check that gives a session the shopper's Stripe customer; it passes only when the
-			// shopper is logged in. Read here, not passed in, so every caller reports the same state.
+			// Indicate whether we have a logged-in user at the time the session is created.
 			[ 'is_shopper_logged_in' => $this->can_enable_save_payment_method() ]
 		);
 
