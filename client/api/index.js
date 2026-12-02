@@ -757,12 +757,13 @@ export default class WCStripeAPI {
 				};
 			} );
 
-		let response;
 		try {
-			response = await storeApiFetch(
+			const response = await storeApiFetch(
 				{ method: 'POST', path, headers, data },
 				context
 			);
+
+			return response.status === 204 ? null : parseJson( response );
 		} catch ( error ) {
 			// Anything without a body to parse (e.g. a network failure) was
 			// already normalized by `apiFetch`.
@@ -772,8 +773,6 @@ export default class WCStripeAPI {
 
 			throw await parseJson( error );
 		}
-
-		return response.status === 204 ? null : parseJson( response );
 	}
 
 	/**
