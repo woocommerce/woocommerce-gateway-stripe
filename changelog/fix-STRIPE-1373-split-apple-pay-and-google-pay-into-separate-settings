@@ -1,4 +1,4 @@
 Significance: patch
 Type: add
 
-Separate enable and placement settings for Apple Pay and Google Pay
+Separate configuration screens for Apple Pay and Google Pay express checkouts
