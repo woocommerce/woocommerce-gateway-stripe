@@ -292,7 +292,7 @@ class WC_Stripe_Customer {
 		 * @since 9.7.0
 		 * @since 10.2.0 Added the $create_customer_request parameter.
 		 *
-		 * @param array $required_fields         The required customer fields as derived from the required billing fields in checkout. For orders created through the Store API (block and express checkout), they are derived from the billing country's address locale instead. In some contexts, like adding a payment method, we allow minimal details to be provided.
+		 * @param array $required_fields         The required customer fields as derived from the required billing fields in checkout. For orders paid through the Store API (block and express checkout), they are derived from the billing country's address locale instead. In some contexts, like adding a payment method, we allow minimal details to be provided.
 		 * @param array $create_customer_request The initial data to build the customer request. This can be used to provide country-specific conditions.
 		 */
 		$required_fields = apply_filters( 'wc_stripe_create_customer_required_fields', $this->get_create_customer_required_fields( $current_context, $order ), $create_customer_request );
@@ -332,7 +332,7 @@ class WC_Stripe_Customer {
 	/**
 	 * Get the list of required fields for the create customer request.
 	 *
-	 * Orders created through the Store API (block and express checkout) use the billing country's address locale,
+	 * Orders paid through the Store API (block and express checkout) use the billing country's address locale,
 	 * as that is what the Store API validated them against. Everything else uses the classic checkout fields.
 	 *
 	 * @param string|null   $current_context The context we are creating the customer in.
