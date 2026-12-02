@@ -98,6 +98,20 @@ export const useEnabledPaymentMethodIds = makeSettingsHook(
 	'enabled_payment_method_ids',
 	EMPTY_ARR
 );
+export const useApplePayEnabledSettings = makeSettingsHook(
+	'is_apple_pay_enabled'
+);
+export const useApplePayLocations = makeSettingsHook(
+	'apple_pay_button_locations',
+	EMPTY_ARR
+);
+export const useGooglePayEnabledSettings = makeSettingsHook(
+	'is_google_pay_enabled'
+);
+export const useGooglePayLocations = makeSettingsHook(
+	'google_pay_button_locations',
+	EMPTY_ARR
+);
 export const useExpressCheckoutEnabledSettings = makeSettingsHook(
 	'is_express_checkout_enabled'
 );
