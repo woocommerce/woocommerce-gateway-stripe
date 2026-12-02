@@ -496,7 +496,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			wp_enqueue_script(
 				'wc-stripe-payment-method-messaging',
 				WC_STRIPE_PLUGIN_URL . '/build/payment-method-messaging.js',
-				array_merge( [ 'stripe' ], $asset['dependencies'] ),
+				array_merge( [ 'stripe', 'jquery' ], $asset['dependencies'] ),
 				$asset['version'],
 				true
 			);
@@ -511,6 +511,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 					'key'                => $this->publishable_key,
 					'amount'             => WC_Stripe_Helper::get_stripe_amount( wc_get_price_to_display( $product ), $currency ),
 					'currency'           => $currency,
+					'currencyDecimals'   => WC_Stripe_Helper::get_currency_decimals( $currency ),
 					'countryCode'        => WC()->customer instanceof WC_Customer ? WC()->customer->get_billing_country() : '',
 					'paymentMethodTypes' => array_values(
 						array_intersect(
