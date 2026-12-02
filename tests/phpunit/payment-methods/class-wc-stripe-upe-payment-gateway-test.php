@@ -15,6 +15,13 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	private const ADAPTIVE_PRICING_AMOUNT_MISMATCH_OPTION = 'wc_stripe_adaptive_pricing_session_amount_mismatch_detected';
 
 	/**
+	 * The Stripe HTTP fake added by mock_paid_earlier_checkout_session().
+	 *
+	 * @var callable|null
+	 */
+	private $paid_session_http_filter = null;
+
+	/**
 	 * Mock UPE Gateway
 	 *
 	 * @var WC_Stripe_UPE_Payment_Gateway
@@ -4113,10 +4120,234 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			'new card, earlier payment processing'    => [ 'new_card', 'unpaid', 'processing' ],
 			'saved card, earlier payment processing'  => [ 'saved_card', 'unpaid', 'processing' ],
 			'new session, earlier payment processing' => [ 'checkout_session', 'unpaid', 'processing' ],
-			'new session, earlier session paid'       => [ 'checkout_session', 'paid', 'succeeded' ],
 			'new card, earlier payment needs action'  => [ 'new_card', 'unpaid', 'requires_action' ],
 			'saved card, earlier payment uncaptured'  => [ 'saved_card', 'unpaid', 'requires_capture' ],
 		];
+	}
+
+	/**
+	 * A new payment attempt on an order whose earlier Checkout Session is already paid settles the order from
+	 * that payment, instead of leaving it pending until the webhook or reconciliation arrives.
+	 *
+	 * @dataProvider provide_attempts_after_paid_checkout_session
+	 *
+	 * @param string $attempt The kind of new payment attempt.
+	 */
+	public function test_new_payment_settles_order_paid_by_earlier_checkout_session( string $attempt ) {
+		$order        = $this->create_order_with_earlier_checkout_session( $attempt, 'cs_test_earlier', 'cs_test_retry' );
+		$expire_calls = $this->mock_paid_earlier_checkout_session( $order );
+
+		$this->mock_gateway->intent_controller
+			->expects( $this->never() )
+			->method( 'create_and_confirm_payment_intent' );
+
+		try {
+			$result = $this->mock_gateway->process_payment( $order->get_id() );
+		} finally {
+			remove_filter( 'pre_http_request', $this->paid_session_http_filter );
+			WC_Stripe_Checkout_Session_Context::delete_context( 'cs_test_earlier' );
+			WC_Stripe_Checkout_Session_Context::delete_context( 'cs_test_retry' );
+			$_POST = [];
+		}
+
+		$notices = wc_get_notices();
+		wc_clear_notices();
+
+		$this->assertSame( 'success', $result['result'] );
+		$this->assertEmpty( $notices );
+		$this->assertStringContainsString( WC_Stripe_Duplicate_Payment_Prevention::REDIRECT_QUERY_ARG . '=1', $result['redirect'] );
+
+		$settled_order = wc_get_order( $order->get_id() );
+		$this->assertSame( OrderStatus::PROCESSING, $settled_order->get_status() );
+		$this->assertSame( 'ch_earlier', $settled_order->get_transaction_id() );
+
+		$note_contents = wp_list_pluck( wc_get_order_notes( [ 'order_id' => $order->get_id() ] ), 'content' );
+		$this->assertNotEmpty( preg_grep( '/^Stripe charge complete \(Charge ID: ch_earlier\)$/', $note_contents ), 'Settled here, so the note must not say "(via webhook)".' );
+
+		// The checkout page confirms a submitted session after a success, so it must already be expired.
+		if ( 'checkout_session' === $attempt ) {
+			$this->assertSame( 'yes', $result['wc_stripe_checkout_session_already_paid'] ?? null );
+			$this->assertSame( 1, $expire_calls->count() );
+		}
+	}
+
+	/**
+	 * @return array<string,array{string}>
+	 */
+	public function provide_attempts_after_paid_checkout_session(): array {
+		return [
+			'saved card'  => [ 'saved_card' ],
+			'new session' => [ 'checkout_session' ],
+		];
+	}
+
+	/**
+	 * When the earlier Checkout Session's payment can't settle the order here, the new attempt is still turned
+	 * away without a charge and the order is left to the webhook and the merchant. In particular, the order
+	 * must not be settled while the session the shopper just submitted can still take a payment.
+	 *
+	 * @dataProvider provide_paid_checkout_sessions_that_cannot_settle
+	 *
+	 * @param string $attempt         The kind of new payment attempt.
+	 * @param string $problem         What stops settlement.
+	 * @param string $expected_status The order status afterwards.
+	 */
+	public function test_new_payment_is_blocked_when_paid_earlier_checkout_session_cannot_settle_order( string $attempt, string $problem, string $expected_status ) {
+		$order = $this->create_order_with_earlier_checkout_session( $attempt, 'cs_test_earlier', 'cs_test_retry' );
+		$this->mock_paid_earlier_checkout_session( $order, $problem );
+
+		$this->mock_gateway->intent_controller
+			->expects( $this->never() )
+			->method( 'create_and_confirm_payment_intent' );
+
+		try {
+			$result = $this->mock_gateway->process_payment( $order->get_id() );
+		} finally {
+			remove_filter( 'pre_http_request', $this->paid_session_http_filter );
+			WC_Stripe_Checkout_Session_Context::delete_context( 'cs_test_earlier' );
+			WC_Stripe_Checkout_Session_Context::delete_context( 'cs_test_retry' );
+			$_POST = [];
+		}
+
+		$notices = wc_get_notices( 'notice' );
+		wc_clear_notices();
+
+		$this->assertSame( 'failure', $result['result'] );
+		$this->assertCount( 1, $notices );
+		$this->assertStringStartsWith( 'A payment for this order is already being processed', $notices[0]['notice'] );
+
+		$processed_order = wc_get_order( $order->get_id() );
+		$this->assertSame( $expected_status, $processed_order->get_status() );
+		$this->assertSame( '', $processed_order->get_transaction_id() );
+		$this->assertSame( 'cs_test_earlier', WC_Stripe_Order_Helper::get_instance()->get_stripe_checkout_session_id( $processed_order ) );
+	}
+
+	/**
+	 * @return array<string,array{string,string,string}>
+	 */
+	public function provide_paid_checkout_sessions_that_cannot_settle(): array {
+		return [
+			'amount does not match the order'        => [ 'saved_card', 'amount_mismatch', OrderStatus::ON_HOLD ],
+			'submitted session could not be expired' => [ 'checkout_session', 'submitted_session_open', OrderStatus::PENDING ],
+		];
+	}
+
+	/**
+	 * Mocks Stripe for an order whose earlier Checkout Session `cs_test_earlier` was paid, and whose new
+	 * attempt may submit Checkout Session `cs_test_retry`, which is open.
+	 *
+	 * @param WC_Order $order   The order the earlier session paid.
+	 * @param string   $problem 'amount_mismatch' or 'submitted_session_open', or '' for a payment that settles the order.
+	 * @return ArrayObject One entry per request to expire the submitted session.
+	 */
+	private function mock_paid_earlier_checkout_session( WC_Order $order, string $problem = '' ): ArrayObject {
+		$currency = strtolower( $order->get_currency() );
+		$amount   = WC_Stripe_Helper::get_stripe_amount( (float) $order->get_total(), $currency );
+		$charge   = (object) [
+			'id'                     => 'ch_earlier',
+			'object'                 => 'charge',
+			'payment_intent'         => 'pi_earlier',
+			'amount'                 => $amount,
+			'currency'               => $currency,
+			'status'                 => 'succeeded',
+			'captured'               => true,
+			'paid'                   => true,
+			'refunded'               => false,
+			'amount_refunded'        => 0,
+			'payment_method'         => 'pm_earlier',
+			'payment_method_details' => (object) [
+				'type' => 'card',
+				'card' => (object) [
+					'brand' => 'visa',
+					'last4' => '4242',
+				],
+			],
+		];
+		$intent   = (object) [
+			'id'              => 'pi_earlier',
+			'object'          => 'payment_intent',
+			'status'          => WC_Stripe_Intent_Status::SUCCEEDED,
+			'amount'          => $amount,
+			'amount_received' => $amount,
+			'currency'        => $currency,
+			'payment_method'  => (object) [
+				'id'     => 'pm_earlier',
+				'object' => 'payment_method',
+				'type'   => 'card',
+				'card'   => (object) [],
+			],
+			'latest_charge'   => $charge,
+		];
+		$session  = (object) [
+			'id'             => 'cs_test_earlier',
+			'object'         => 'checkout.session',
+			'mode'           => 'payment',
+			'status'         => 'complete',
+			'payment_status' => 'paid',
+			'payment_intent' => 'pi_earlier',
+			'customer'       => null,
+			'currency'       => $currency,
+			'amount_total'   => 'amount_mismatch' === $problem ? $amount + 100 : $amount,
+		];
+
+		$this->mock_gateway->method( 'stripe_request' )->willReturnCallback(
+			function ( $path ) use ( $session, $intent ) {
+				if ( 'checkout/sessions/cs_test_earlier' === $path ) {
+					return clone $session;
+				}
+
+				if ( str_starts_with( $path, 'checkout/sessions/cs_test_earlier?' ) ) {
+					$expanded                 = clone $session;
+					$expanded->payment_intent = clone $intent;
+					return $expanded;
+				}
+
+				if ( 'checkout/sessions/cs_test_retry' === $path ) {
+					return (object) [
+						'id'     => 'cs_test_retry',
+						'status' => 'open',
+					];
+				}
+
+				return null;
+			}
+		);
+
+		$expire_calls    = new ArrayObject();
+		$pre_http_filter = function ( $return_value, $parsed_args, $url ) use ( $problem, $expire_calls ) {
+			if ( false === strpos( $url, 'api.stripe.com' ) ) {
+				return $return_value;
+			}
+
+			if ( WC_Stripe_API::ENDPOINT . 'checkout/sessions/cs_test_retry/expire' === $url && 'submitted_session_open' !== $problem ) {
+				$expire_calls[] = $url;
+				return [
+					'response' => [
+						'code'    => 200,
+						'message' => 'OK',
+					],
+					'body'     => wp_json_encode(
+						[
+							'id'     => 'cs_test_retry',
+							'status' => 'expired',
+						]
+					),
+				];
+			}
+
+			// Anything else, including the expiry that fails, gets a Stripe error rather than a real request.
+			return [
+				'response' => [
+					'code'    => 400,
+					'message' => 'Bad Request',
+				],
+				'body'     => wp_json_encode( [ 'error' => [ 'message' => 'not mocked' ] ] ),
+			];
+		};
+		add_filter( 'pre_http_request', $pre_http_filter, 10, 3 );
+		$this->paid_session_http_filter = $pre_http_filter;
+
+		return $expire_calls;
 	}
 
 	/**
