@@ -4151,9 +4151,13 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			->expects( $this->never() )
 			->method( 'create_and_confirm_payment_intent' );
 
+		WC()->cart->add_to_cart( WC_Helper_Product::create_simple_product()->get_id() );
+
 		try {
-			$result = $this->mock_gateway->process_payment( $order->get_id() );
+			$result        = $this->mock_gateway->process_payment( $order->get_id() );
+			$cart_is_empty = WC()->cart->is_empty();
 		} finally {
+			WC()->cart->empty_cart();
 			remove_action( 'woocommerce_payment_complete', $throwing_callback );
 			remove_filter( 'pre_http_request', $this->paid_session_http_filter );
 			WC_Stripe_Checkout_Session_Context::delete_context( 'cs_test_earlier' );
@@ -4182,6 +4186,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		if ( 'checkout_session' === $attempt ) {
 			$this->assertSame( 'yes', $result['wc_stripe_checkout_session_already_paid'] ?? null );
 			$this->assertSame( 1, $expire_calls->count() );
+			$this->assertTrue( $cart_is_empty );
 		}
 	}
 
@@ -4211,17 +4216,29 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	public function test_new_payment_is_blocked_when_paid_earlier_checkout_session_cannot_settle_order( string $attempt, string $problem, string $expected_status ) {
 		$order = $this->create_order_with_earlier_checkout_session( $attempt, 'cs_test_earlier', 'cs_test_retry' );
 		$this->mock_paid_earlier_checkout_session( $order, $problem );
+		WC()->cart->add_to_cart( WC_Helper_Product::create_simple_product()->get_id() );
+
+		// A store that keeps pending orders away from automatic settlement.
+		$status_filter = static function () {
+			return [ OrderStatus::FAILED ];
+		};
+		if ( 'status_filter_excludes_pending' === $problem ) {
+			add_filter( 'wc_stripe_allowed_payment_processing_statuses', $status_filter );
+		}
 
 		$this->mock_gateway->intent_controller
 			->expects( $this->never() )
 			->method( 'create_and_confirm_payment_intent' );
 
 		try {
-			$result = $this->mock_gateway->process_payment( $order->get_id() );
+			$result        = $this->mock_gateway->process_payment( $order->get_id() );
+			$cart_is_empty = WC()->cart->is_empty();
 		} finally {
+			remove_filter( 'wc_stripe_allowed_payment_processing_statuses', $status_filter );
 			remove_filter( 'pre_http_request', $this->paid_session_http_filter );
 			WC_Stripe_Checkout_Session_Context::delete_context( 'cs_test_earlier' );
 			WC_Stripe_Checkout_Session_Context::delete_context( 'cs_test_retry' );
+			WC()->cart->empty_cart();
 			$_POST = [];
 		}
 
@@ -4233,9 +4250,14 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$this->assertStringStartsWith( 'A payment for this order is already being processed', $notices[0]['notice'] );
 
 		$processed_order = wc_get_order( $order->get_id() );
+		$is_paid         = OrderStatus::PROCESSING === $expected_status;
 		$this->assertSame( $expected_status, $processed_order->get_status() );
-		$this->assertSame( '', $processed_order->get_transaction_id() );
+		$this->assertSame( $is_paid ? 'ch_earlier' : '', $processed_order->get_transaction_id() );
 		$this->assertSame( 'cs_test_earlier', WC_Stripe_Order_Helper::get_instance()->get_stripe_checkout_session_id( $processed_order ) );
+
+		// A paid order isn't resumed by the next submission, so its cart must not stay payable through the
+		// submitted session on a new order.
+		$this->assertSame( $is_paid, $cart_is_empty );
 	}
 
 	/**
@@ -4243,8 +4265,10 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 */
 	public function provide_paid_checkout_sessions_that_cannot_settle(): array {
 		return [
-			'amount does not match the order'        => [ 'saved_card', 'amount_mismatch', OrderStatus::ON_HOLD ],
-			'submitted session could not be expired' => [ 'checkout_session', 'submitted_session_open', OrderStatus::PENDING ],
+			'amount does not match the order'                               => [ 'saved_card', 'amount_mismatch', OrderStatus::ON_HOLD ],
+			'submitted session could not be expired'                        => [ 'checkout_session', 'submitted_session_open', OrderStatus::PENDING ],
+			'webhook settled first, submitted session could not be expired' => [ 'checkout_session', 'webhook_settled_first,submitted_session_open', OrderStatus::PROCESSING ],
+			'status filter excludes pending orders'                         => [ 'saved_card', 'status_filter_excludes_pending', OrderStatus::PENDING ],
 		];
 	}
 
@@ -4253,8 +4277,8 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 * attempt may submit Checkout Session `cs_test_retry`, which is open.
 	 *
 	 * @param WC_Order $order   The order the earlier session paid.
-	 * @param string   $problem 'amount_mismatch', 'submitted_session_open' or 'webhook_settled_first',
-	 *                          or anything else for a payment that settles the order.
+	 * @param string   $problem A comma-separated mix of 'amount_mismatch', 'submitted_session_open' and
+	 *                          'webhook_settled_first'. Anything else is a payment that settles the order.
 	 * @return ArrayObject One entry per request to expire the submitted session.
 	 */
 	private function mock_paid_earlier_checkout_session( WC_Order $order, string $problem = '' ): ArrayObject {
@@ -4315,7 +4339,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 				if ( str_starts_with( $path, 'checkout/sessions/cs_test_earlier?' ) ) {
 					// The webhook can settle the order after this request read it, but before it takes the lock.
-					if ( 'webhook_settled_first' === $problem ) {
+					if ( str_contains( $problem, 'webhook_settled_first' ) ) {
 						wc_get_order( $order->get_id() )->payment_complete( 'ch_earlier' );
 					}
 
@@ -4341,7 +4365,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 				return $return_value;
 			}
 
-			if ( WC_Stripe_API::ENDPOINT . 'checkout/sessions/cs_test_retry/expire' === $url && 'submitted_session_open' !== $problem ) {
+			if ( WC_Stripe_API::ENDPOINT . 'checkout/sessions/cs_test_retry/expire' === $url && ! str_contains( $problem, 'submitted_session_open' ) ) {
 				$expire_calls[] = $url;
 				return [
 					'response' => [

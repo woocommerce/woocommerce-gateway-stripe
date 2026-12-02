@@ -2008,6 +2008,13 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 				return false;
 			}
 
+			/** This filter is documented in includes/class-wc-stripe-webhook-handler.php. */
+			$allowed_statuses = apply_filters( 'wc_stripe_allowed_payment_processing_statuses', [ OrderStatus::PENDING, OrderStatus::FAILED ], $fresh_order );
+			if ( ! $is_already_paid && ( ! is_array( $allowed_statuses ) || ! $fresh_order->has_status( $allowed_statuses ) ) ) {
+				WC_Stripe_Logger::info( 'Order not settled at checkout: the wc_stripe_allowed_payment_processing_statuses filter does not allow settling it.', $log_context + [ 'status' => $fresh_order->get_status() ] );
+				return false;
+			}
+
 			// Settlement saves a requested card for the order's user, or the logged-in user when the order has
 			// none. In this request that can be someone else paying a guest order, so it is left to the webhook.
 			if ( ! $is_already_paid && 0 === $fresh_order->get_user_id() && $order_helper->get_should_save_stripe_payment_method( $fresh_order ) ) {
