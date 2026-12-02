@@ -79,7 +79,7 @@ final class WC_Stripe_Option_Lock {
 	 *
 	 * @param string $name The lock option name.
 	 * @param int    $ttl  Seconds after which a lock still held is treated as abandoned and may be reclaimed.
-	 * @return string|null The owner value to release the lock with, or null when another request holds it.
+	 * @return string|null The owner value to release the lock with, or null when another request holds it, or when the lock name is not supported.
 	 */
 	public static function acquire( string $name, int $ttl ): ?string {
 		global $wpdb;
