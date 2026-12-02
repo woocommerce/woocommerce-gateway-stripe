@@ -508,6 +508,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 				'wc_stripe_payment_method_messaging',
 				[
 					'locale'             => WC_Stripe_Helper::convert_wc_locale_to_stripe_locale( get_locale() ),
+					'key'                => $this->publishable_key,
 					'amount'             => WC_Stripe_Helper::get_stripe_amount( wc_get_price_to_display( $product ), $currency ),
 					'currency'           => $currency,
 					'countryCode'        => WC()->customer instanceof WC_Customer ? WC()->customer->get_billing_country() : '',
