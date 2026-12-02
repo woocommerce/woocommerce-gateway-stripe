@@ -38,6 +38,7 @@ The following items note specific versions that include important changes, featu
 * 11.3.0
    - Orders placed on hold due to a dispute no longer send a failed order email - can be re-enabled via the wc_stripe_send_failed_order_email_for_dispute filter
    - The WC_Stripe_Option_Lock no longer allows custom locks by default, they must be registered via the wc_stripe_supported_option_lock_names filter
+   - The wc_stripe_express_checkout_normalize_address filter also runs when express checkout looks up shipping rates, which includes only the shipping address, redacted by the wallet, so it may not contain street lines and may contain a truncated postcode
 * 11.2.0
    - Express checkout buttons now use the same size across payment methods and locations
 * 11.1.0
