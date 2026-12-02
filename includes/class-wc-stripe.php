@@ -130,7 +130,7 @@ class WC_Stripe {
 	 *
 	 * @var WC_Stripe_Checkout_State|null
 	 */
-	protected ?WC_Stripe_Checkout_State $checkout_state = null;
+	private ?WC_Stripe_Checkout_State $checkout_state = null;
 
 	/**
 	 * Private clone method to prevent cloning of the instance of the
