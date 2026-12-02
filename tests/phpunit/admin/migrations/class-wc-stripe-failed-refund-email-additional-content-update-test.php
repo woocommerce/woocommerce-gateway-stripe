@@ -38,24 +38,32 @@ class WC_Stripe_Failed_Refund_Email_Additional_Content_Update_Test extends WP_Un
 	 * @return void
 	 */
 	public function test_clears_failed_order_default( string $saved_content ): void {
-		update_option(
-			self::ADMIN_OPTION,
-			[
-				'enabled'            => 'yes',
-				'recipient'          => 'shop@example.com',
-				'additional_content' => $saved_content,
-			]
-		);
-		update_option( self::CUSTOMER_OPTION, [ 'additional_content' => $saved_content ] );
+		$before = [
+			'enabled'                    => 'yes',
+			'recipient'                  => 'shop@example.com',
+			'additional_content'         => $saved_content,
+			'merchant_extension_setting' => 'keep',
+		];
+		add_option( self::ADMIN_OPTION, $before );
+		add_option( self::CUSTOMER_OPTION, $before );
+		$this->assertSame( $before, get_option( self::ADMIN_OPTION ) );
+		$this->assertSame( $before, get_option( self::CUSTOMER_OPTION ) );
 
-		( new WC_Stripe_Failed_Refund_Email_Additional_Content_Update() )->maybe_migrate( '11.1.0' );
-
-		$admin_settings = get_option( self::ADMIN_OPTION );
-		$this->assertSame( '', $admin_settings['additional_content'] );
-		$this->assertSame( 'yes', $admin_settings['enabled'] );
-		$this->assertSame( 'shop@example.com', $admin_settings['recipient'] );
-		$this->assertSame( '', get_option( self::CUSTOMER_OPTION )['additional_content'] );
+		$expected                       = $before;
+		$expected['additional_content'] = '';
+		$migration                      = new WC_Stripe_Failed_Refund_Email_Additional_Content_Update();
+		$migration->maybe_migrate( '11.1.0' );
+		$this->assertSame( $expected, get_option( self::ADMIN_OPTION ) );
+		$this->assertSame( $expected, get_option( self::CUSTOMER_OPTION ) );
 		$this->assertSame( 'yes', get_option( self::MIGRATION_FLAG_OPTION ) );
+		$migration->maybe_migrate( '11.1.0' );
+		$this->assertSame( $expected, get_option( self::ADMIN_OPTION ) );
+		$this->assertSame( $expected, get_option( self::CUSTOMER_OPTION ) );
+
+		update_option( self::CUSTOMER_OPTION, $before );
+		$migration->maybe_migrate( '11.1.0' );
+		$this->assertSame( $before, get_option( self::CUSTOMER_OPTION ) );
+		$this->assertSame( $expected, get_option( self::ADMIN_OPTION ) );
 	}
 
 	/**
