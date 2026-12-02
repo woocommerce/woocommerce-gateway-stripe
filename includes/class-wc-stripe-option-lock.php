@@ -59,6 +59,16 @@ final class WC_Stripe_Option_Lock {
 	];
 
 	/**
+	 * Minimum length of a custom lock prefix.
+	 */
+	private const MIN_CUSTOM_LOCK_PREFIX_LENGTH = 15;
+
+	/**
+	 * Minimum length of a custom lock name.
+	 */
+	private const MIN_CUSTOM_LOCK_LENGTH = 15;
+
+	/**
 	 * Age in seconds after which a lock row counts as abandoned.
 	 *
 	 * Far above every lock TTL (minutes), so the cleanup can never remove a lock that is still in use.
@@ -411,19 +421,63 @@ final class WC_Stripe_Option_Lock {
 		$lock_names = $default_lock_names;
 
 		if ( is_array( $extra_lock_names['exact'] ?? null ) ) {
-			$extra_exact_lock_names = array_filter( $extra_lock_names['exact'], 'is_string' );
+			$extra_exact_lock_names = array_filter( $extra_lock_names['exact'], [ self::class, 'is_valid_custom_lock_name' ] );
 			if ( [] !== $extra_exact_lock_names ) {
 				$lock_names['exact'] = array_merge( $default_lock_names['exact'], $extra_exact_lock_names );
 			}
 		}
 
 		if ( is_array( $extra_lock_names['prefix'] ?? null ) ) {
-			$extra_prefix_lock_names = array_filter( $extra_lock_names['prefix'], 'is_string' );
+			$extra_prefix_lock_names = array_filter( $extra_lock_names['prefix'], [ self::class, 'is_valid_custom_lock_prefix' ] );
 			if ( [] !== $extra_prefix_lock_names ) {
 				$lock_names['prefix'] = array_merge( $default_lock_names['prefix'], $extra_prefix_lock_names );
 			}
 		}
 
 		return $lock_names;
+	}
+
+	/**
+	 * Checks if a custom lock prefix is valid.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param string $prefix The prefix of the lock to check.
+	 * @return bool True if the lock prefix is valid, false otherwise.
+	 */
+	public static function is_valid_custom_lock_prefix( $prefix ): bool {
+		if ( ! is_string( $prefix ) ) {
+			return false;
+		}
+
+		if ( ! str_ends_with( $prefix, '_' ) ) {
+			return false;
+		}
+
+		if ( strlen( $prefix ) < self::MIN_CUSTOM_LOCK_PREFIX_LENGTH ) {
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * Checks if a custom lock name is valid.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param string $name The name of the lock to check.
+	 * @return bool True if the lock name is valid, false otherwise.
+	 */
+	public static function is_valid_custom_lock_name( $name ): bool {
+		if ( ! is_string( $name ) ) {
+			return false;
+		}
+
+		if ( strlen( $name ) < self::MIN_CUSTOM_LOCK_LENGTH ) {
+			return false;
+		}
+
+		return true;
 	}
 }

@@ -373,6 +373,13 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 			'exact name'                         => [ [ 'exact' => [ 'third_party_lock' ] ], 'third_party_lock' ],
 			'prefix'                             => [ [ 'prefix' => [ 'third_party_lock_' ] ], 'third_party_lock_123' ],
 			'exact name next to non-strings'     => [ [ 'exact' => [ 123, null, 'third_party_lock' ] ], 'third_party_lock' ],
+			'exact name at the minimum length'   => [ [ 'exact' => [ 'custom_lock_abc' ] ], 'custom_lock_abc' ],
+			'prefix at the minimum length'       => [ [ 'prefix' => [ 'custom_lock_ab_' ] ], 'custom_lock_ab_123' ],
+			'exact name next to too-short names' => [ [ 'exact' => [ 'short_lock', 'third_party_lock' ] ], 'third_party_lock' ],
+			'prefix next to invalid prefixes'    => [
+				[ 'prefix' => [ 'short_', 'third_party_lock', 'third_party_lock_' ] ],
+				'third_party_lock_123',
+			],
 			'prefix next to invalid exact names' => [
 				[
 					'exact'  => 'third_party_lock',
@@ -380,6 +387,98 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 				],
 				'third_party_lock_123',
 			],
+		];
+	}
+
+	/**
+	 * Filtered names that are too short, or prefixes that do not end in an underscore, are rejected.
+	 *
+	 * @param mixed  $filtered_names The value the filter returns.
+	 * @param string $name           A lock name the filtered value must not allow.
+	 * @dataProvider provide_rejected_filtered_lock_names
+	 */
+	public function test_rejected_filtered_lock_names_cannot_be_acquired( $filtered_names, string $name ): void {
+		$test_filter = static function () use ( $filtered_names ) {
+			return $filtered_names;
+		};
+		add_filter( 'wc_stripe_supported_option_lock_names', $test_filter );
+
+		$this->setExpectedIncorrectUsage( 'WC_Stripe_Option_Lock::acquire' );
+
+		try {
+			$this->assertNull( WC_Stripe_Option_Lock::acquire( $name, self::TTL ) );
+			$this->assertNull( $this->read_lock( $name ) );
+		} finally {
+			$this->remove_lock( $name );
+			remove_filter( 'wc_stripe_supported_option_lock_names', $test_filter );
+		}
+	}
+
+	/**
+	 * Data provider for {@see test_rejected_filtered_lock_names_cannot_be_acquired()}.
+	 *
+	 * @return array<string, array{0: mixed, 1: string}>
+	 */
+	public function provide_rejected_filtered_lock_names(): array {
+		return [
+			'exact name below the minimum length' => [ [ 'exact' => [ 'custom_lock_ab' ] ], 'custom_lock_ab' ],
+			'prefix below the minimum length'     => [ [ 'prefix' => [ 'custom_lock_a_' ] ], 'custom_lock_a_123' ],
+			'prefix without trailing underscore'  => [ [ 'prefix' => [ 'custom_lock_abc' ] ], 'custom_lock_abc123' ],
+		];
+	}
+
+	/**
+	 * @param mixed $prefix   The prefix to check.
+	 * @param bool  $expected Whether the prefix is valid.
+	 * @dataProvider provide_custom_lock_prefixes
+	 */
+	public function test_is_valid_custom_lock_prefix( $prefix, bool $expected ): void {
+		$this->assertSame( $expected, WC_Stripe_Option_Lock::is_valid_custom_lock_prefix( $prefix ) );
+	}
+
+	/**
+	 * Data provider for {@see test_is_valid_custom_lock_prefix()}.
+	 *
+	 * @return array<string, array{0: mixed, 1: bool}>
+	 */
+	public function provide_custom_lock_prefixes(): array {
+		return [
+			'at the minimum length'          => [ 'custom_lock_ab_', true ],
+			'above the minimum length'       => [ 'third_party_lock_', true ],
+			'below the minimum length'       => [ 'custom_lock_a_', false ],
+			'no trailing underscore'         => [ 'custom_lock_abcd', false ],
+			'only underscores below minimum' => [ '_', false ],
+			'empty string'                   => [ '', false ],
+			'null'                           => [ null, false ],
+			'integer'                        => [ 123456789012345, false ],
+			'array'                          => [ [ 'third_party_lock_' ], false ],
+		];
+	}
+
+	/**
+	 * @param mixed $name     The name to check.
+	 * @param bool  $expected Whether the name is valid.
+	 * @dataProvider provide_custom_lock_names
+	 */
+	public function test_is_valid_custom_lock_name( $name, bool $expected ): void {
+		$this->assertSame( $expected, WC_Stripe_Option_Lock::is_valid_custom_lock_name( $name ) );
+	}
+
+	/**
+	 * Data provider for {@see test_is_valid_custom_lock_name()}.
+	 *
+	 * @return array<string, array{0: mixed, 1: bool}>
+	 */
+	public function provide_custom_lock_names(): array {
+		return [
+			'at the minimum length'    => [ 'custom_lock_abc', true ],
+			'above the minimum length' => [ 'third_party_lock', true ],
+			'trailing underscore'      => [ 'third_party_lock_', true ],
+			'below the minimum length' => [ 'custom_lock_ab', false ],
+			'empty string'             => [ '', false ],
+			'null'                     => [ null, false ],
+			'integer'                  => [ 123456789012345, false ],
+			'array'                    => [ [ 'third_party_lock' ], false ],
 		];
 	}
 
@@ -429,6 +528,12 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 				[
 					'exact'  => [ 123, null, [ 'third_party_lock' ] ],
 					'prefix' => [ false, [ 'third_party_' ] ],
+				],
+			],
+			'only rejected names'    => [
+				[
+					'exact'  => [ 'short_lock' ],
+					'prefix' => [ 'third_', 'third_party_lock' ],
 				],
 			],
 		];
