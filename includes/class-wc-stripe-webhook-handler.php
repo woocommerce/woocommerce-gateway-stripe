@@ -851,8 +851,12 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 
 			// On older API versions, the charge.refunded event for the released remainder of a partial
 			// capture can arrive first and record the charge as captured. An order that was never
-			// marked paid still needs settling then.
-			$awaits_payment = ! $order->get_date_paid() && $order->has_status( [ OrderStatus::ON_HOLD, OrderStatus::PENDING ] );
+			// marked paid still needs settling then. A refund of captured money can also arrive first,
+			// and this event's charge predates it, so the order is only settled when the refunds so far
+			// can all be the released remainder.
+			$awaits_payment = ! $order->get_date_paid()
+				&& $order->has_status( [ OrderStatus::ON_HOLD, OrderStatus::PENDING ] )
+				&& ! $this->has_refunds_beyond_release( $order, $charge );
 
 			if ( $charge_id && ( ! $captured || $awaits_payment ) ) {
 				$order_helper->sync_stripe_charge_captured( $order, $charge );
@@ -887,6 +891,30 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 				}
 			}
 		}
+	}
+
+	/**
+	 * Whether the order's refunds add up to more than the authorization a partial capture released,
+	 * which means captured money was refunded too, possibly all of it.
+	 *
+	 * In another currency than the order, the amounts can't be compared, so it errs towards leaving
+	 * the order for the merchant rather than marking a possibly refunded order paid.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order $order  The order paid by the charge.
+	 * @param object   $charge The captured charge.
+	 * @return bool
+	 */
+	private function has_refunds_beyond_release( WC_Order $order, $charge ): bool {
+		$currency = $order->get_currency();
+		if ( strtoupper( $currency ) !== strtoupper( (string) ( $charge->currency ?? '' ) ) ) {
+			return true;
+		}
+
+		$released_amount = (int) ( $charge->amount ?? 0 ) - (int) ( $charge->amount_captured ?? 0 );
+		$refunded_amount = WC_Stripe_Helper::get_stripe_amount( (float) $order->get_total_refunded(), $currency );
+
+		return $refunded_amount > $released_amount;
 	}
 
 	/**

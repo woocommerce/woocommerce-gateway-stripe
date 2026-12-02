@@ -1869,6 +1869,42 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * A refund of all the captured money can be processed before a delayed charge.captured, whose
+	 * charge still shows no refunds. Stripe keeps nothing then, so the order must not be marked paid.
+	 */
+	public function test_process_webhook_capture_does_not_settle_order_refunded_before_capture() {
+		$order = $this->create_authorized_order( 'ch_refunded_first' );
+
+		$this->mock_webhook_handler->process_webhook_refund(
+			$this->build_capture_notification(
+				'charge.refunded',
+				'ch_refunded_first',
+				[
+					'amount_captured' => 1500,
+					'amount_refunded' => 1500,
+					'refunded'        => true,
+					'refunds'         => (object) [
+						'data' => [
+							(object) [
+								'id'     => 're_captured_money',
+								'amount' => 1500,
+							],
+						],
+					],
+				]
+			)
+		);
+		$this->mock_webhook_handler->process_webhook_capture(
+			$this->build_capture_notification( 'charge.captured', 'ch_refunded_first', [ 'amount_captured' => 1500 ] )
+		);
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( OrderStatus::ON_HOLD, $order->get_status() );
+		$this->assertNull( $order->get_date_paid() );
+		$this->assertSame( '15.00', wc_format_decimal( $order->get_total_refunded(), 2 ) );
+	}
+
+	/**
 	 * When a concurrent delivery records the release while this one is in flight, it must not be
 	 * recorded again. The concurrent request is simulated from the order-note hook, which fires
 	 * after the release is first measured and before the refund lock is taken.
