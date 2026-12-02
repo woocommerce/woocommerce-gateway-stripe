@@ -240,6 +240,9 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	public function tear_down() {
+		if ( null !== $this->paid_session_http_filter ) {
+			remove_filter( 'pre_http_request', $this->paid_session_http_filter );
+		}
 		WC_Stripe_Test_Helper::forget_database_cache_entries( 'paid_cart_' );
 		delete_option( WC_Stripe_Feature_Flags::AMAZON_PAY_FEATURE_FLAG_NAME );
 		delete_option( self::ADAPTIVE_PRICING_AMOUNT_MISMATCH_OPTION );
@@ -4181,6 +4184,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$note_contents = wp_list_pluck( wc_get_order_notes( [ 'order_id' => $order->get_id() ] ), 'content' );
 		$charge_notes  = preg_grep( '/^Stripe charge complete \(Charge ID: ch_earlier\)$/', $note_contents );
 		$this->assertCount( '' === $scenario ? 1 : 0, $charge_notes );
+		$this->assertEmpty( preg_grep( '/^Stripe: a new payment attempt was blocked/', $note_contents ) );
 
 		// The checkout page confirms a submitted session after a success, so it must already be expired.
 		if ( 'checkout_session' === $attempt ) {
