@@ -85,6 +85,7 @@ final class WC_Stripe_Option_Lock {
 		global $wpdb;
 
 		if ( ! self::is_supported_lock_name( $name ) ) {
+			wc_doing_it_wrong( __METHOD__, 'Unsupported lock name: ' . $name, '11.3.0' );
 			return null;
 		}
 
@@ -141,6 +142,7 @@ final class WC_Stripe_Option_Lock {
 		global $wpdb;
 
 		if ( ! self::is_supported_lock_name( $name ) ) {
+			wc_doing_it_wrong( __METHOD__, 'Unsupported lock name: ' . $name, '11.3.0' );
 			return;
 		}
 
@@ -167,6 +169,7 @@ final class WC_Stripe_Option_Lock {
 		global $wpdb;
 
 		if ( ! self::is_supported_lock_name( $name ) ) {
+			wc_doing_it_wrong( __METHOD__, 'Unsupported lock name: ' . $name, '11.3.0' );
 			return;
 		}
 
