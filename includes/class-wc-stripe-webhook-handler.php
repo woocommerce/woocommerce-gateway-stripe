@@ -851,12 +851,15 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 
 			// On older API versions, the charge.refunded event for the released remainder of a partial
 			// capture can arrive first and record the charge as captured. An order that was never
-			// marked paid still needs settling then. A refund of captured money can also arrive first,
-			// and this event's charge predates it, so the order is only settled when the refunds so far
-			// can all be the released remainder.
-			$awaits_payment = ! $order->get_date_paid()
-				&& $order->has_status( [ OrderStatus::ON_HOLD, OrderStatus::PENDING ] )
-				&& ! $this->has_refunds_beyond_release( $order, $charge );
+			// marked paid still needs settling then.
+			$awaits_payment = ! $order->get_date_paid() && $order->has_status( [ OrderStatus::ON_HOLD, OrderStatus::PENDING ] );
+
+			// A refund of all the captured money can also arrive first, and this event's charge
+			// predates it. Only Stripe knows whether the recorded refunds are the release or returned
+			// money, so the charge is fetched.
+			if ( $captured && $awaits_payment && $this->is_charge_refunded_in_full( (string) $charge->id, $order ) ) {
+				$awaits_payment = false;
+			}
 
 			if ( $charge_id && ( ! $captured || $awaits_payment ) ) {
 				$order_helper->sync_stripe_charge_captured( $order, $charge );
@@ -894,27 +897,42 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	}
 
 	/**
-	 * Whether the order's refunds add up to more than the authorization a partial capture released,
-	 * which means captured money was refunded too, possibly all of it.
+	 * Whether Stripe currently reports the charge as refunded in full, so it kept none of the money.
 	 *
-	 * In another currency than the order, the amounts can't be compared, so it errs towards leaving
-	 * the order for the merchant rather than marking a possibly refunded order paid.
+	 * When the charge can't be fetched, it answers no: marking an order paid that turns out to be
+	 * refunded is easier for the merchant to spot than captured money on an unpaid order.
 	 *
 	 * @since x.x.x
-	 * @param WC_Order $order  The order paid by the charge.
-	 * @param object   $charge The captured charge.
+	 * @param string   $charge_id The charge ID.
+	 * @param WC_Order $order     The order paid by the charge, for the log.
 	 * @return bool
 	 */
-	private function has_refunds_beyond_release( WC_Order $order, $charge ): bool {
-		$currency = $order->get_currency();
-		if ( strtoupper( $currency ) !== strtoupper( (string) ( $charge->currency ?? '' ) ) ) {
-			return true;
+	private function is_charge_refunded_in_full( string $charge_id, WC_Order $order ): bool {
+		$charge = WC_Stripe_API::retrieve( 'charges/' . $charge_id );
+
+		if ( ! is_object( $charge ) || ! empty( $charge->error ) || ! isset( $charge->refunded ) ) {
+			WC_Stripe_Logger::warning(
+				'Capture: could not check whether the charge was refunded, settling the order.',
+				[
+					'order_id'  => $order->get_id(),
+					'charge_id' => $charge_id,
+				]
+			);
+			return false;
 		}
 
-		$released_amount = (int) ( $charge->amount ?? 0 ) - (int) ( $charge->amount_captured ?? 0 );
-		$refunded_amount = WC_Stripe_Helper::get_stripe_amount( (float) $order->get_total_refunded(), $currency );
+		if ( true !== $charge->refunded ) {
+			return false;
+		}
 
-		return $refunded_amount > $released_amount;
+		WC_Stripe_Logger::info(
+			'Capture: the charge was refunded in full before this event, leaving the order unpaid.',
+			[
+				'order_id'  => $order->get_id(),
+				'charge_id' => $charge_id,
+			]
+		);
+		return true;
 	}
 
 	/**

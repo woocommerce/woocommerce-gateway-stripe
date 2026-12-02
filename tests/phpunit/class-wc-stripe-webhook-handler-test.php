@@ -1842,6 +1842,11 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 			],
 		];
 
+		// With the refund event first, the capture event checks the charge with Stripe: only the
+		// release is refunded, so the order must still be settled.
+		$stub_charge_retrieval = $this->stub_charge_retrieval( 'ch_release_order', false );
+		add_filter( 'pre_http_request', $stub_charge_retrieval, 10, 3 );
+
 		foreach ( $event_order as $event_type ) {
 			$notification = $this->build_capture_notification( $event_type, 'ch_release_order', $charge_overrides );
 			if ( 'charge.refunded' === $event_type ) {
@@ -1850,6 +1855,8 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 				$this->mock_webhook_handler->process_webhook_capture( $notification );
 			}
 		}
+
+		remove_filter( 'pre_http_request', $stub_charge_retrieval );
 
 		$order = wc_get_order( $order->get_id() );
 		$this->assertSame( OrderStatus::PROCESSING, $order->get_status() );
@@ -1870,24 +1877,33 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 
 	/**
 	 * A refund of all the captured money can be processed before a delayed charge.captured, whose
-	 * charge still shows no refunds. Stripe keeps nothing then, so the order must not be marked paid.
+	 * charge still shows no refunds. Stripe keeps nothing then, so the order must not be marked paid,
+	 * whether the refund is larger than the released amount or not.
+	 *
+	 * @dataProvider provider_captured_amount_refunded_first
+	 *
+	 * @param int    $captured_amount   The captured and then refunded amount, in cents.
+	 * @param string $expected_refunded Expected total refunded on the order.
 	 */
-	public function test_process_webhook_capture_does_not_settle_order_refunded_before_capture() {
+	public function test_process_webhook_capture_does_not_settle_order_refunded_before_capture( int $captured_amount, string $expected_refunded ) {
 		$order = $this->create_authorized_order( 'ch_refunded_first' );
+
+		$stub_charge_retrieval = $this->stub_charge_retrieval( 'ch_refunded_first', true );
+		add_filter( 'pre_http_request', $stub_charge_retrieval, 10, 3 );
 
 		$this->mock_webhook_handler->process_webhook_refund(
 			$this->build_capture_notification(
 				'charge.refunded',
 				'ch_refunded_first',
 				[
-					'amount_captured' => 1500,
-					'amount_refunded' => 1500,
+					'amount_captured' => $captured_amount,
+					'amount_refunded' => $captured_amount,
 					'refunded'        => true,
 					'refunds'         => (object) [
 						'data' => [
 							(object) [
 								'id'     => 're_captured_money',
-								'amount' => 1500,
+								'amount' => $captured_amount,
 							],
 						],
 					],
@@ -1895,13 +1911,59 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 			)
 		);
 		$this->mock_webhook_handler->process_webhook_capture(
-			$this->build_capture_notification( 'charge.captured', 'ch_refunded_first', [ 'amount_captured' => 1500 ] )
+			$this->build_capture_notification( 'charge.captured', 'ch_refunded_first', [ 'amount_captured' => $captured_amount ] )
 		);
+
+		remove_filter( 'pre_http_request', $stub_charge_retrieval );
 
 		$order = wc_get_order( $order->get_id() );
 		$this->assertSame( OrderStatus::ON_HOLD, $order->get_status() );
 		$this->assertNull( $order->get_date_paid() );
-		$this->assertSame( '15.00', wc_format_decimal( $order->get_total_refunded(), 2 ) );
+		$this->assertSame( $expected_refunded, wc_format_decimal( $order->get_total_refunded(), 2 ) );
+	}
+
+	/**
+	 * Captured amounts of a $20 authorization: a refund larger than the $5 release, and one smaller
+	 * than the $15 release, which the order alone can't tell apart from the release itself.
+	 */
+	public function provider_captured_amount_refunded_first(): array {
+		return [
+			'$15 captured and refunded' => [ 1500, '15.00' ],
+			'$5 captured and refunded'  => [ 500, '5.00' ],
+		];
+	}
+
+	/**
+	 * Fakes Stripe's response for retrieving a charge, the call the capture event makes to check
+	 * whether the charge was refunded since the event was created.
+	 *
+	 * @param string $charge_id The charge ID.
+	 * @param bool   $refunded  Whether Stripe reports the charge as refunded in full.
+	 * @return callable The pre_http_request filter.
+	 */
+	private function stub_charge_retrieval( string $charge_id, bool $refunded ): callable {
+		return static function ( $return_value, $parsed_args, $url ) use ( $charge_id, $refunded ) {
+			if ( WC_Stripe_API::ENDPOINT . 'charges/' . $charge_id !== $url ) {
+				return $return_value;
+			}
+
+			return [
+				'headers'  => [],
+				'body'     => wp_json_encode(
+					[
+						'id'       => $charge_id,
+						'object'   => 'charge',
+						'refunded' => $refunded,
+					]
+				),
+				'response' => [
+					'code'    => 200,
+					'message' => 'OK',
+				],
+				'cookies'  => [],
+				'filename' => null,
+			];
+		};
 	}
 
 	/**
