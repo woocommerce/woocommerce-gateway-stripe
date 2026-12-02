@@ -252,8 +252,10 @@ final class WC_Stripe_Option_Lock {
 		$cutoff  = time() - self::CLEANUP_STALE_AFTER;
 		$deleted = 0;
 
+		$supported_lock_names = self::get_supported_lock_names();
+
 		// Fixed names are matched by equality so a look-alike option is never touched.
-		foreach ( self::SUPPORTED_LOCK_NAMES as $name ) {
+		foreach ( $supported_lock_names['exact'] as $name ) {
 			if ( $deleted >= $limit ) {
 				break;
 			}
@@ -273,7 +275,7 @@ final class WC_Stripe_Option_Lock {
 		}
 
 		// Per-entity locks are matched by prefix with a LIKE wildcard.
-		foreach ( self::SUPPORTED_LOCK_PREFIXES as $prefix ) {
+		foreach ( $supported_lock_names['prefix'] as $prefix ) {
 			if ( $deleted >= $limit ) {
 				break;
 			}
@@ -352,16 +354,76 @@ final class WC_Stripe_Option_Lock {
 	 * @return bool True if the lock name is supported, false otherwise.
 	 */
 	private static function is_supported_lock_name( string $name ): bool {
-		if ( in_array( $name, self::SUPPORTED_LOCK_NAMES, true ) ) {
+		if ( '' === $name ) {
+			return false;
+		}
+
+		$supported_lock_names = self::get_supported_lock_names();
+
+		if ( in_array( $name, $supported_lock_names['exact'], true ) ) {
 			return true;
 		}
 
-		foreach ( self::SUPPORTED_LOCK_PREFIXES as $lock_prefix ) {
+		foreach ( $supported_lock_names['prefix'] as $lock_prefix ) {
 			if ( str_starts_with( $name, $lock_prefix ) ) {
 				return true;
 			}
 		}
 
 		return false;
+	}
+
+	/**
+	 * Gets the supported lock names.
+	 *
+	 * @since x.x.x
+	 *
+	 * @return array{exact: string[], prefix: string[]} Supported lock names with 'exact' and 'prefix' keys.
+	 */
+	private static function get_supported_lock_names(): array {
+		$default_lock_names = [
+			'exact'  => self::SUPPORTED_LOCK_NAMES,
+			'prefix' => self::SUPPORTED_LOCK_PREFIXES,
+		];
+
+		if ( ! has_filter( 'wc_stripe_supported_option_lock_names' ) ) {
+			return $default_lock_names;
+		}
+
+		/**
+		 * Filters the lock names supported by the WC_Stripe_Option_Lock class.
+		 *
+		 * @param array $lock_names An array of custom lock names. The keys are 'exact' and 'prefix'.
+		 *                          The values are arrays of lock names.
+		 */
+		$extra_lock_names = apply_filters(
+			'wc_stripe_supported_option_lock_names',
+			[
+				'exact'  => [],
+				'prefix' => [],
+			]
+		);
+
+		if ( ! is_array( $extra_lock_names ) ) {
+			return $default_lock_names;
+		}
+
+		$lock_names = $default_lock_names;
+
+		if ( is_array( $extra_lock_names['exact'] ?? null ) ) {
+			$extra_exact_lock_names = array_filter( $extra_lock_names['exact'], 'is_string' );
+			if ( [] !== $extra_exact_lock_names ) {
+				$lock_names['exact'] = array_merge( $default_lock_names['exact'], $extra_exact_lock_names );
+			}
+		}
+
+		if ( is_array( $extra_lock_names['prefix'] ?? null ) ) {
+			$extra_prefix_lock_names = array_filter( $extra_lock_names['prefix'], 'is_string' );
+			if ( [] !== $extra_prefix_lock_names ) {
+				$lock_names['prefix'] = array_merge( $default_lock_names['prefix'], $extra_prefix_lock_names );
+			}
+		}
+
+		return $lock_names;
 	}
 }
