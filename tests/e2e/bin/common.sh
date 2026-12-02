@@ -63,5 +63,5 @@ validate_stripe_listener_credentials() {
 # --user xfs forces the wordpress:cli container to use a user with the same ID as the main wordpress container.
 # See: https://hub.docker.com/_/wordpress#running-as-an-arbitrary-user
 cli() {
-	docker run -i --rm --user 33:33 --env-file ${E2E_ROOT}/env/default.env --volumes-from "wcstripe-e2e-wordpress" --network container:"wcstripe-e2e-wordpress" wordpress:cli "$@"
+	docker run -i --rm --user 33:33 --env-file ${E2E_ROOT}/env/default.env --env WP_CLI_CONFIG_PATH=/var/www/html/wp-content/plugins/woocommerce-gateway-stripe/tests/e2e/env/wp-cli.yml --volumes-from "wcstripe-e2e-wordpress" --network container:"wcstripe-e2e-wordpress" wordpress:cli "$@"
 }
