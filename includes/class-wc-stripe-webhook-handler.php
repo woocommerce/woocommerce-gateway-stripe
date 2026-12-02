@@ -2784,8 +2784,8 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 * The caller must hold the order payment lock while this method settles the session.
 	 *
 	 * @since 11.3.0
-	 * @internal Shared by the checkout.session.completed webhook and order reconciliation. Not part of
-	 *           the public API; it can change without notice.
+	 * @internal Shared by the checkout.session.completed webhook, order reconciliation and a new payment
+	 *           attempt at checkout. Not part of the public API; it can change without notice.
 	 *
 	 * @param WC_Order    $order            Order linked to the session.
 	 * @param object      $checkout_session Checkout Session from Stripe.

@@ -4131,11 +4131,21 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 *
 	 * @dataProvider provide_attempts_after_paid_checkout_session
 	 *
-	 * @param string $attempt The kind of new payment attempt.
+	 * @param string $attempt  The kind of new payment attempt.
+	 * @param string $scenario 'webhook_settled_first' when the webhook settles the order just before this request
+	 *                         takes over, 'payment_callback_throws' when a payment-complete callback throws, or ''.
 	 */
-	public function test_new_payment_settles_order_paid_by_earlier_checkout_session( string $attempt ) {
+	public function test_new_payment_settles_order_paid_by_earlier_checkout_session( string $attempt, string $scenario ) {
 		$order        = $this->create_order_with_earlier_checkout_session( $attempt, 'cs_test_earlier', 'cs_test_retry' );
-		$expire_calls = $this->mock_paid_earlier_checkout_session( $order );
+		$expire_calls = $this->mock_paid_earlier_checkout_session( $order, $scenario );
+
+		// Stands in for another plugin's callback, which runs after the order is already marked paid.
+		$throwing_callback = static function () {
+			throw new Error( 'payment callback failed' );
+		};
+		if ( 'payment_callback_throws' === $scenario ) {
+			add_action( 'woocommerce_payment_complete', $throwing_callback );
+		}
 
 		$this->mock_gateway->intent_controller
 			->expects( $this->never() )
@@ -4144,6 +4154,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		try {
 			$result = $this->mock_gateway->process_payment( $order->get_id() );
 		} finally {
+			remove_action( 'woocommerce_payment_complete', $throwing_callback );
 			remove_filter( 'pre_http_request', $this->paid_session_http_filter );
 			WC_Stripe_Checkout_Session_Context::delete_context( 'cs_test_earlier' );
 			WC_Stripe_Checkout_Session_Context::delete_context( 'cs_test_retry' );
@@ -4161,8 +4172,11 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$this->assertSame( OrderStatus::PROCESSING, $settled_order->get_status() );
 		$this->assertSame( 'ch_earlier', $settled_order->get_transaction_id() );
 
+		// Settled here exactly once, so the note doesn't say "(via webhook)", and an order the webhook already
+		// settled isn't settled again. A throwing payment callback stops the note, not the payment.
 		$note_contents = wp_list_pluck( wc_get_order_notes( [ 'order_id' => $order->get_id() ] ), 'content' );
-		$this->assertNotEmpty( preg_grep( '/^Stripe charge complete \(Charge ID: ch_earlier\)$/', $note_contents ), 'Settled here, so the note must not say "(via webhook)".' );
+		$charge_notes  = preg_grep( '/^Stripe charge complete \(Charge ID: ch_earlier\)$/', $note_contents );
+		$this->assertCount( '' === $scenario ? 1 : 0, $charge_notes );
 
 		// The checkout page confirms a submitted session after a success, so it must already be expired.
 		if ( 'checkout_session' === $attempt ) {
@@ -4176,8 +4190,10 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 */
 	public function provide_attempts_after_paid_checkout_session(): array {
 		return [
-			'saved card'  => [ 'saved_card' ],
-			'new session' => [ 'checkout_session' ],
+			'saved card'                          => [ 'saved_card', '' ],
+			'new session'                         => [ 'checkout_session', '' ],
+			'new session, webhook settled first'  => [ 'checkout_session', 'webhook_settled_first' ],
+			'saved card, payment callback throws' => [ 'saved_card', 'payment_callback_throws' ],
 		];
 	}
 
@@ -4237,7 +4253,8 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 * attempt may submit Checkout Session `cs_test_retry`, which is open.
 	 *
 	 * @param WC_Order $order   The order the earlier session paid.
-	 * @param string   $problem 'amount_mismatch' or 'submitted_session_open', or '' for a payment that settles the order.
+	 * @param string   $problem 'amount_mismatch', 'submitted_session_open' or 'webhook_settled_first',
+	 *                          or anything else for a payment that settles the order.
 	 * @return ArrayObject One entry per request to expire the submitted session.
 	 */
 	private function mock_paid_earlier_checkout_session( WC_Order $order, string $problem = '' ): ArrayObject {
@@ -4291,12 +4308,17 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		];
 
 		$this->mock_gateway->method( 'stripe_request' )->willReturnCallback(
-			function ( $path ) use ( $session, $intent ) {
+			function ( $path ) use ( $session, $intent, $order, $problem ) {
 				if ( 'checkout/sessions/cs_test_earlier' === $path ) {
 					return clone $session;
 				}
 
 				if ( str_starts_with( $path, 'checkout/sessions/cs_test_earlier?' ) ) {
+					// The webhook can settle the order after this request read it, but before it takes the lock.
+					if ( 'webhook_settled_first' === $problem ) {
+						wc_get_order( $order->get_id() )->payment_complete( 'ch_earlier' );
+					}
+
 					$expanded                 = clone $session;
 					$expanded->payment_intent = clone $intent;
 					return $expanded;

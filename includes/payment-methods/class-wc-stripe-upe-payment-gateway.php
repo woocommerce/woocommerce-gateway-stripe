@@ -1964,12 +1964,13 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	 * @return bool True when the order is paid afterwards.
 	 */
 	private function settle_order_from_paid_checkout_session( WC_Order $order, string $checkout_session_id, string $submitted_session_id ): bool {
-		$order_helper = WC_Stripe_Order_Helper::get_instance();
-		$log_context  = [
+		$order_helper       = WC_Stripe_Order_Helper::get_instance();
+		$log_context        = [
 			'order_id'             => $order->get_id(),
 			'checkout_session_id'  => $checkout_session_id,
 			'submitted_session_id' => $submitted_session_id,
 		];
+		$settlement_started = false;
 
 		try {
 			// One request for everything settling needs. It is not cached: the charge holds billing details.
@@ -2007,6 +2008,13 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 				return false;
 			}
 
+			// Settlement saves a requested card for the order's user, or the logged-in user when the order has
+			// none. In this request that can be someone else paying a guest order, so it is left to the webhook.
+			if ( ! $is_already_paid && 0 === $fresh_order->get_user_id() && $order_helper->get_should_save_stripe_payment_method( $fresh_order ) ) {
+				WC_Stripe_Logger::info( 'Order not settled at checkout: a guest order asks to save the payment method.', $log_context );
+				return false;
+			}
+
 			// The checkout page confirms the submitted session once this request succeeds, so it must not be
 			// able to charge by then.
 			if ( '' !== $submitted_session_id ) {
@@ -2020,18 +2028,23 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 
 			// Settlement expects the PaymentIntent as an ID, as webhooks deliver it.
 			$checkout_session->payment_intent = $intent->id;
+			$settlement_started               = true;
 			( new WC_Stripe_Webhook_Handler() )->process_checkout_session_payment( $fresh_order, $checkout_session, '', $intent, $charge );
 		} catch ( Throwable $e ) {
 			// Not just exceptions: settlement runs other plugins' payment callbacks. The order is left as it
 			// is, and the webhook or reconciliation settles it later.
 			WC_Stripe_Logger::error(
-				'Order not settled at checkout: settling the stored Checkout Session failed.',
+				'Settling the stored Checkout Session at checkout failed.',
 				$log_context + [
 					// A WC_Stripe_Exception's raw message can be a dump of the whole Stripe response.
 					'error_message' => $e instanceof WC_Stripe_Exception ? $e->getLocalizedMessage() : $e->getMessage(),
 				]
 			);
-			return false;
+
+			// A callback that throws after the order was marked paid must not turn the shopper away.
+			if ( ! $settlement_started ) {
+				return false;
+			}
 		}
 
 		// An amount mismatch puts the order on hold instead, which must not be shown as a success.
@@ -2415,6 +2428,13 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 				return $this->get_settled_by_earlier_checkout_session_response( $order ) + [ 'wc_stripe_checkout_session_already_paid' => 'yes' ];
 			}
 			if ( self::STORED_SESSION_BLOCKS === $stored_session_result ) {
+				// A paid order is not resumed by the next submission, so a session that could not be expired
+				// must not stay payable through the same cart on a new order.
+				$current_order = $order_helper->get_uncached_order( $order );
+				if ( $current_order && $current_order->is_paid() && WC()->cart instanceof WC_Cart ) {
+					WC()->cart->empty_cart();
+				}
+
 				return $this->get_payment_already_in_progress_response();
 			}
 		} catch ( WC_Stripe_Exception $e ) {
