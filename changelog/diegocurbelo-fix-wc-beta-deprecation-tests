@@ -1,0 +1,4 @@
+Significance: patch
+Type: dev
+
+Fix Agentic Commerce product rating unit tests failing with a deprecation notice on WooCommerce 11.4
