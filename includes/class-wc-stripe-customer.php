@@ -358,10 +358,7 @@ class WC_Stripe_Customer {
 		if ( $order instanceof WC_Order && woocommerce_gateway_stripe()->get_checkout_state()->is_store_api_checkout( $order->get_id() ) ) {
 			// The request's country can come from the customer's saved address, which WooCommerce did not validate this order against.
 			$billing_country         = $order->get_billing_country();
-			$required_billing_fields = $this->get_locale_required_billing_fields( is_string( $billing_country ) ? $billing_country : '' );
-
-			// Email is not an address field, so the address locale does not list it, but the Store API always requires it.
-			$required_billing_fields['billing_email'] = true;
+			$required_billing_fields = $this->get_store_api_required_billing_fields( is_string( $billing_country ) ? $billing_country : '' );
 		}
 
 		$required_fields = [];
@@ -398,7 +395,7 @@ class WC_Stripe_Customer {
 	}
 
 	/**
-	 * Get the billing fields required by a country's address locale, as the Store API validates them.
+	 * Get the billing fields the Store API requires: the country's address locale fields, plus the email.
 	 *
 	 * @since x.x.x
 	 *
@@ -406,7 +403,7 @@ class WC_Stripe_Customer {
 	 *
 	 * @return array<string, true> Required fields keyed like checkout fields, e.g. `[ 'billing_city' => true ]`.
 	 */
-	private function get_locale_required_billing_fields( string $country ): array {
+	private function get_store_api_required_billing_fields( string $country ): array {
 		$countries      = WC()->countries;
 		$all_locales    = $countries->get_country_locale();
 		$country_locale = $all_locales[ $country ] ?? [];
@@ -431,6 +428,9 @@ class WC_Stripe_Customer {
 				$required_fields[ 'billing_' . $field_key ] = true;
 			}
 		}
+
+		// Email is not an address field, so the address locale does not list it, but the Store API always requires it.
+		$required_fields['billing_email'] = true;
 
 		return $required_fields;
 	}
