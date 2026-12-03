@@ -2610,13 +2610,24 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 			'pre_http_request',
 			function ( $preempt, $parsed_args, $url ) use ( $intent, &$update_body, &$created_customer ) {
 				$path = (string) wp_parse_url( $url, PHP_URL_PATH );
-				if ( 'POST' === $parsed_args['method'] && '/v1/payment_intents/pi_same' === $path ) {
-					$update_body = $parsed_args['body'];
+				$body = null;
+				if ( '/v1/payment_intents/pi_same' === $path ) {
+					$body = $intent;
+					if ( 'POST' === $parsed_args['method'] ) {
+						$update_body = $parsed_args['body'];
+					}
+				}
+				if ( '/v1/customers/cus_mock' === $path ) {
+					$body = [ 'id' => 'cus_mock' ];
 				}
 				if ( 'POST' === $parsed_args['method'] && '/v1/customers' === $path ) {
 					$created_customer = true;
+					$body             = [ 'id' => 'cus_new' ];
 				}
-				$body = false !== strpos( $path, 'payment_intents/pi_same' ) ? $intent : [ 'id' => 'cus_new' ];
+
+				if ( null === $body ) {
+					return $preempt;
+				}
 
 				return [
 					'response' => [ 'code' => 200 ],
@@ -2634,6 +2645,102 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 		$this->assertIsArray( $update_body );
 		$this->assertSame( $expect_customer_param, isset( $update_body['customer'] ) );
 		$this->assertSame( $expect_create_customer, $created_customer );
+	}
+
+	/**
+	 * A guest paying with a method without deferred intents gets a customer whose required fields follow the order,
+	 * so an order paid through the Store API is not rejected for a field only the classic checkout requires.
+	 *
+	 * @dataProvider provide_update_intent_guest_customer_required_fields_cases
+	 *
+	 * @param bool $is_store_api_checkout Whether the order is being paid through the Store API.
+	 * @param bool $expect_success        Whether the intent update succeeds.
+	 * @return void
+	 */
+	public function test_update_intent_creates_guest_customer_with_order_required_fields( bool $is_store_api_checkout, bool $expect_success ): void {
+		wp_set_current_user( 0 );
+
+		add_filter(
+			'woocommerce_checkout_fields',
+			function ( $checkout_fields ) {
+				$checkout_fields['billing']['billing_address_2']['required'] = true;
+				return $checkout_fields;
+			}
+		);
+
+		$this->order->set_billing_address_2( '' );
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $this->order, 'pi_same' );
+		$this->order->save();
+
+		if ( $is_store_api_checkout ) {
+			woocommerce_gateway_stripe()->get_checkout_state()->set_store_api_checkout( $this->order->get_id() );
+		}
+
+		$intent = [
+			'id'                   => 'pi_same',
+			'object'               => 'payment_intent',
+			'status'               => WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD,
+			'currency'             => strtolower( $this->order->get_currency() ),
+			'amount'               => WC_Stripe_Helper::get_stripe_amount( $this->order->get_total(), $this->order->get_currency() ),
+			'payment_method_types' => [ WC_Stripe_Payment_Methods::BLIK ],
+			'metadata'             => new stdClass(),
+		];
+
+		$created_customer = false;
+		add_filter(
+			'pre_http_request',
+			function ( $preempt, $parsed_args, $url ) use ( $intent, &$created_customer ) {
+				$path = (string) wp_parse_url( $url, PHP_URL_PATH );
+				$body = null;
+				if ( 'POST' === $parsed_args['method'] && '/v1/customers' === $path ) {
+					$created_customer = true;
+					$body             = [ 'id' => 'cus_new' ];
+				}
+				if ( '/v1/payment_intents/pi_same' === $path ) {
+					$body = $intent;
+				}
+				if ( null === $body ) {
+					return $preempt;
+				}
+
+				return [
+					'response' => [ 'code' => 200 ],
+					'headers'  => [ 'Content-Type' => 'application/json' ],
+					'body'     => wp_json_encode( $body ),
+				];
+			},
+			10,
+			3
+		);
+
+		$thrown_message = null;
+		try {
+			$result = $this->mock_controller->update_intent( 'pi_same', $this->order->get_id(), false, WC_Stripe_Payment_Methods::BLIK );
+			$this->assertTrue( $result['success'] );
+		} catch ( WC_Stripe_Exception $stripe_exception ) {
+			$thrown_message = $stripe_exception->getMessage();
+		} finally {
+			WC_Checkout::instance()->checkout_fields = null;
+			// The checkout state lives on the WC_Stripe singleton for the whole request, so drop it between tests.
+			$checkout_state = new ReflectionProperty( WC_Stripe::class, 'checkout_state' );
+			$checkout_state->setAccessible( true );
+			$checkout_state->setValue( woocommerce_gateway_stripe(), null );
+		}
+
+		$this->assertSame( $expect_success ? null : 'missing_required_customer_field: address->line2', $thrown_message );
+		$this->assertSame( $expect_success, $created_customer );
+	}
+
+	/**
+	 * Data provider for `test_update_intent_creates_guest_customer_with_order_required_fields`.
+	 *
+	 * @return array
+	 */
+	public function provide_update_intent_guest_customer_required_fields_cases(): array {
+		return [
+			'order paid through the Store API skips the classic-only required field'    => [ true, true ],
+			'order paid through classic checkout keeps the classic-only required field' => [ false, false ],
+		];
 	}
 
 	/**
