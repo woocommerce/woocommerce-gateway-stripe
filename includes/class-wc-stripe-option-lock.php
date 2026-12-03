@@ -75,9 +75,9 @@ final class WC_Stripe_Option_Lock {
 	private const CLEANUP_BATCH_SIZE = 500;
 
 	/**
-	 * Attempts to acquire the lock.
+	 * Attempts to acquire the lock. Note that only allowlisted lock names are supported.
 	 *
-	 * @param string $name The lock option name.
+	 * @param string $name The lock option name. Must be an allowlisted lock name or lock prefix.
 	 * @param int    $ttl  Seconds after which a lock still held is treated as abandoned and may be reclaimed.
 	 * @return string|null The owner value to release the lock with, or null when another request holds it, or when the lock name is not supported.
 	 */
@@ -133,9 +133,9 @@ final class WC_Stripe_Option_Lock {
 	}
 
 	/**
-	 * Releases the lock, but only while the caller still owns it.
+	 * Releases the lock, but only while the caller still owns it. Note that only allowlisted lock names are supported.
 	 *
-	 * @param string $name  The lock option name.
+	 * @param string $name  The lock option name. Must be an allowlisted lock name or lock prefix.
 	 * @param string $owner The owner value returned by `acquire()`.
 	 */
 	public static function release( string $name, string $owner ): void {
@@ -158,12 +158,12 @@ final class WC_Stripe_Option_Lock {
 	}
 
 	/**
-	 * Removes the lock whoever holds it.
+	 * Removes the lock whoever holds it. Note that only allowlisted lock names are supported.
 	 *
 	 * Only for cleanup once the guarded resource is gone and no holder can act on it any more;
 	 * on a live resource this hands the lock to the next caller while the holder is still working.
 	 *
-	 * @param string $name The lock option name.
+	 * @param string $name The lock option name. Must be an allowlisted lock name or lock prefix.
 	 */
 	public static function force_release( string $name ): void {
 		global $wpdb;
