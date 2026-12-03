@@ -287,6 +287,32 @@ class WC_REST_Stripe_Account_Keys_Controller_Test extends WC_Mock_Stripe_API_Uni
 	}
 
 	/**
+	 * A key save racing a review resolution could be overwritten by the resolution's stale
+	 * settings copy, so the save is rejected while the lock is held instead of interleaving.
+	 */
+	public function test_key_save_is_rejected_while_a_resolution_holds_the_lock(): void {
+		PMC_Test_Helper::enable_confirmation_flow();
+		WC_Stripe_Helper::update_main_stripe_settings(
+			[
+				'publishable_key' => 'pk_live-key',
+				'secret_key'      => 'sk_live-key',
+				'testmode'        => 'no',
+				'pmc_enabled'     => 'yes',
+			]
+		);
+		update_option( 'wc_stripe_pmc_sync_review_lock', time() . ':another-request', false );
+		$request = new WP_REST_Request( 'POST', self::ROUTE );
+		$request->set_param( 'publishable_key', 'pk_live-key-updated' );
+		try {
+			$result = $this->controller->set_account_keys( $request );
+		} finally {
+			delete_option( 'wc_stripe_pmc_sync_review_lock' );
+		}
+		$this->assertWPError( $result );
+		$this->assertSame( 'pk_live-key', WC_Stripe_Helper::get_stripe_settings()['publishable_key'] );
+	}
+
+	/**
 	 * Without the confirmation feature flag, changing keys resets the enabled payment methods
 	 * to the card and Link defaults by writing to the Stripe configuration.
 	 * @return void

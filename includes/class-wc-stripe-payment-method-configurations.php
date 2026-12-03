@@ -59,6 +59,20 @@ class WC_Stripe_Payment_Method_Configurations {
 	public const FETCH_FAILURE_COOLDOWN_CACHE_KEY = 'payment_method_config_fetch_failure_cooldown';
 
 	/**
+	 * Option row backing the lock that serializes confirmation-flow settings writers.
+	 *
+	 * @var string
+	 */
+	private const SYNC_SETTINGS_LOCK_OPTION = 'wc_stripe_pmc_sync_review_lock';
+
+	/**
+	 * How long a crashed writer may hold the lock before another request reclaims it.
+	 *
+	 * @var int
+	 */
+	private const SYNC_SETTINGS_LOCK_TTL = 30;
+
+	/**
 	 * Get the merchant payment method configuration in Stripe.
 	 *
 	 * @param bool $force_refresh Whether to force a refresh of the payment method configuration from Stripe.
@@ -1205,13 +1219,45 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * @return true|WP_Error
 	 */
 	public static function resolve_sync_review( string $source, string $revision ) {
+		// Two concurrent resolutions can both pass the revision check and commit each other's
+		// stale copy, so the fetch-write-commit sequence runs under the settings lock.
+		$lock_owner = self::acquire_sync_settings_lock();
+		if ( null === $lock_owner ) {
+			return new WP_Error( 'pmc_changed', __( 'Payment settings changed. Refresh the comparison and try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 409 ] );
+		}
 		try {
 			return self::commit_sync_review( $source, $revision );
 		} catch ( WC_Stripe_Exception $e ) {
 			// WC_Stripe_API::request() throws on empty responses; surface a REST error, not a 500.
 			WC_Stripe_Logger::error( 'Stripe transport error while resolving the PMC sync review', [ 'error' => $e->getMessage() ] );
 			return new WP_Error( 'pmc_unavailable', __( 'Unable to update payment methods with Stripe. Synchronization remains off. Please try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 502 ] );
+		} finally {
+			self::release_sync_settings_lock( $lock_owner );
 		}
+	}
+
+	/**
+	 * Takes the lock that serializes confirmation-flow settings writers: a review resolution and
+	 * a credential save both rewrite the whole settings option, so an interleaved pair could
+	 * commit a stale copy — restoring replaced keys or enabling sync against a changed account.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @return string|null The lock owner token, or null when another writer holds the lock.
+	 */
+	public static function acquire_sync_settings_lock(): ?string {
+		return WC_Stripe_Option_Lock::acquire( self::SYNC_SETTINGS_LOCK_OPTION, self::SYNC_SETTINGS_LOCK_TTL );
+	}
+
+	/**
+	 * Releases the confirmation-flow settings lock.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @param string $lock_owner The owner token returned by {@see self::acquire_sync_settings_lock()}.
+	 */
+	public static function release_sync_settings_lock( string $lock_owner ): void {
+		WC_Stripe_Option_Lock::release( self::SYNC_SETTINGS_LOCK_OPTION, $lock_owner );
 	}
 
 	/**

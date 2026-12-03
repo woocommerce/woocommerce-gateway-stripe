@@ -2535,6 +2535,33 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 	}
 
 	/**
+	 * Concurrent resolutions could each commit the other's stale copy, so a resolution must be
+	 * rejected while another request holds the settings lock, and must release it afterwards.
+	 */
+	public function test_resolution_is_serialized_by_the_settings_lock(): void {
+		$this->configure_sync_settings();
+		$api = $this->createMock( WC_Stripe_API::class );
+		$api->method( 'get_payment_method_configurations' )->willReturn( (object) [ 'data' => [ $this->sync_configuration( [ 'card', 'klarna' ] ) ] ] );
+		$api->expects( $this->never() )->method( 'update_payment_method_configurations' );
+		WC_Stripe_API::set_instance( $api );
+		$review = WC_Stripe_Payment_Method_Configurations::get_sync_review();
+
+		update_option( 'wc_stripe_pmc_sync_review_lock', time() . ':another-request', false );
+		try {
+			$blocked = WC_Stripe_Payment_Method_Configurations::resolve_sync_review( 'stripe', $review['revision'] );
+		} finally {
+			delete_option( 'wc_stripe_pmc_sync_review_lock' );
+		}
+		$this->assertWPError( $blocked );
+		$this->assertSame( 409, $blocked->get_error_data()['status'] );
+		$this->assertSame( 'no', WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
+
+		$this->assertTrue( WC_Stripe_Payment_Method_Configurations::resolve_sync_review( 'stripe', $review['revision'] ) );
+		$this->assertSame( 'yes', WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
+		$this->assertFalse( get_option( 'wc_stripe_pmc_sync_review_lock' ) );
+	}
+
+	/**
 	 * WC_Stripe_API::request() throws on malformed responses; the review endpoints must turn
 	 * that into a REST error instead of letting the request die with a 500.
 	 *
