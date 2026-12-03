@@ -1,0 +1,4 @@
+Significance: patch
+Type: dev
+
+Add checkout state helper to identify Store API checkouts
