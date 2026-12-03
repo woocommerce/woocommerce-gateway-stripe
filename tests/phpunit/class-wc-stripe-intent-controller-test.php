@@ -2610,13 +2610,24 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 			'pre_http_request',
 			function ( $preempt, $parsed_args, $url ) use ( $intent, &$update_body, &$created_customer ) {
 				$path = (string) wp_parse_url( $url, PHP_URL_PATH );
-				if ( 'POST' === $parsed_args['method'] && '/v1/payment_intents/pi_same' === $path ) {
-					$update_body = $parsed_args['body'];
+				$body = null;
+				if ( '/v1/payment_intents/pi_same' === $path ) {
+					$body = $intent;
+					if ( 'POST' === $parsed_args['method'] ) {
+						$update_body = $parsed_args['body'];
+					}
+				}
+				if ( '/v1/customers/cus_mock' === $path ) {
+					$body = [ 'id' => 'cus_mock' ];
 				}
 				if ( 'POST' === $parsed_args['method'] && '/v1/customers' === $path ) {
 					$created_customer = true;
+					$body             = [ 'id' => 'cus_new' ];
 				}
-				$body = false !== strpos( $path, 'payment_intents/pi_same' ) ? $intent : [ 'id' => 'cus_new' ];
+
+				if ( null === $body ) {
+					return $preempt;
+				}
 
 				return [
 					'response' => [ 'code' => 200 ],
@@ -2680,10 +2691,17 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 			'pre_http_request',
 			function ( $preempt, $parsed_args, $url ) use ( $intent, &$created_customer ) {
 				$path = (string) wp_parse_url( $url, PHP_URL_PATH );
+				$body = null;
 				if ( 'POST' === $parsed_args['method'] && '/v1/customers' === $path ) {
 					$created_customer = true;
+					$body             = [ 'id' => 'cus_new' ];
 				}
-				$body = false !== strpos( $path, 'payment_intents/pi_same' ) ? $intent : [ 'id' => 'cus_new' ];
+				if ( '/v1/payment_intents/pi_same' === $path ) {
+					$body = $intent;
+				}
+				if ( null === $body ) {
+					return $preempt;
+				}
 
 				return [
 					'response' => [ 'code' => 200 ],
