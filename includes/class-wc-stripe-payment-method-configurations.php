@@ -1154,7 +1154,13 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * @return array|WP_Error
 	 */
 	public static function get_sync_review() {
-		$result = self::build_sync_review();
+		try {
+			$result = self::build_sync_review();
+		} catch ( WC_Stripe_Exception $e ) {
+			// WC_Stripe_API::request() throws on empty responses; surface a REST error, not a 500.
+			WC_Stripe_Logger::error( 'Stripe transport error while building the PMC sync review', [ 'error' => $e->getMessage() ] );
+			return new WP_Error( 'pmc_unavailable', __( 'Unable to compare payment methods with Stripe. Please try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 502 ] );
+		}
 		return is_wp_error( $result ) ? $result : $result['review'];
 	}
 
@@ -1199,6 +1205,25 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * @return true|WP_Error
 	 */
 	public static function resolve_sync_review( string $source, string $revision ) {
+		try {
+			return self::commit_sync_review( $source, $revision );
+		} catch ( WC_Stripe_Exception $e ) {
+			// WC_Stripe_API::request() throws on empty responses; surface a REST error, not a 500.
+			WC_Stripe_Logger::error( 'Stripe transport error while resolving the PMC sync review', [ 'error' => $e->getMessage() ] );
+			return new WP_Error( 'pmc_unavailable', __( 'Unable to update payment methods with Stripe. Synchronization remains off. Please try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 502 ] );
+		}
+	}
+
+	/**
+	 * Builds the review, applies the chosen side, and verifies before enabling synchronization.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @param string $source Either woocommerce or stripe.
+	 * @param string $revision Revision returned by get_sync_review().
+	 * @return true|WP_Error
+	 */
+	private static function commit_sync_review( string $source, string $revision ) {
 		$result = self::build_sync_review();
 		if ( is_wp_error( $result ) ) {
 			return $result;

@@ -2534,6 +2534,38 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 		$this->assertSame( 'no', WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
 	}
 
+	/**
+	 * WC_Stripe_API::request() throws on malformed responses; the review endpoints must turn
+	 * that into a REST error instead of letting the request die with a 500.
+	 *
+	 * @dataProvider transport_exception_provider
+	 */
+	public function test_review_endpoints_catch_stripe_exceptions( string $stage ): void {
+		$this->configure_sync_settings();
+		$configuration = $this->sync_configuration( [ 'card', 'klarna' ] );
+		$api           = $this->createMock( WC_Stripe_API::class );
+		if ( 'compare' === $stage ) {
+			$api->method( 'get_payment_method_configurations' )->willThrowException( new WC_Stripe_Exception( 'empty response' ) );
+			WC_Stripe_API::set_instance( $api );
+			$result = WC_Stripe_Payment_Method_Configurations::get_sync_review();
+		} else {
+			$api->method( 'get_payment_method_configurations' )->willReturn( (object) [ 'data' => [ $configuration ] ] );
+			$api->method( 'update_payment_method_configurations' )->willThrowException( new WC_Stripe_Exception( 'empty response' ) );
+			WC_Stripe_API::set_instance( $api );
+			$review = WC_Stripe_Payment_Method_Configurations::get_sync_review();
+			$result = WC_Stripe_Payment_Method_Configurations::resolve_sync_review( 'woocommerce', $review['revision'] );
+		}
+
+		$this->assertWPError( $result );
+		$this->assertSame( 'pmc_unavailable', $result->get_error_code() );
+		$this->assertSame( 502, $result->get_error_data()['status'] );
+		$this->assertSame( 'no', WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
+	}
+
+	public function transport_exception_provider(): array {
+		return [ [ 'compare' ], [ 'resolve' ] ];
+	}
+
 	/** @dataProvider stale_review_provider */
 	public function test_changed_review_rejected_without_remote_write( string $change ): void {
 		$this->configure_sync_settings();
