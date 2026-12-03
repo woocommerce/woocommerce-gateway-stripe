@@ -26,7 +26,7 @@ const PMCSyncNotice = ( { onResolved, hasUnsavedChanges = false } ) => {
 	const { settings, isLoading, isSaving } = useSettings();
 	const { data, isLoading: isAccountLoading, isRefreshing } = useAccount();
 	const hasAccount = Boolean( data?.account?.id );
-	const { updateSettings } = useDispatch( STORE_NAME );
+	const { updateSettings, updateSettingsValues } = useDispatch( STORE_NAME );
 	const [ review, setReview ] = useState( null );
 	const [ error, setError ] = useState( '' );
 	const [ busy, setBusy ] = useState( false );
@@ -44,7 +44,21 @@ const PMCSyncNotice = ( { onResolved, hasUnsavedChanges = false } ) => {
 					method: 'POST',
 					data: { source, revision },
 				} );
-				updateSettings( saved );
+				if ( unsavedChanges.current ) {
+					// An edit made while the request was pending must survive: merge only
+					// the fields resolution owns instead of replacing the whole form state.
+					updateSettingsValues( {
+						enabled_payment_method_ids:
+							saved.enabled_payment_method_ids,
+						available_payment_method_ids:
+							saved.available_payment_method_ids,
+						is_express_checkout_enabled:
+							saved.is_express_checkout_enabled,
+						is_pmc_enabled: saved.is_pmc_enabled,
+					} );
+				} else {
+					updateSettings( saved );
+				}
 				onResolved( saved );
 				setReview( null );
 				setError( '' );
@@ -55,7 +69,7 @@ const PMCSyncNotice = ( { onResolved, hasUnsavedChanges = false } ) => {
 				setBusy( false );
 			}
 		},
-		[ updateSettings, onResolved ]
+		[ updateSettings, updateSettingsValues, onResolved ]
 	);
 
 	useEffect( () => {

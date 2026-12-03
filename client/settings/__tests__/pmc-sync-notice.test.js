@@ -33,6 +33,7 @@ const settings = {
 	is_express_checkout_enabled: false,
 };
 const updateSettings = jest.fn();
+const updateSettingsValues = jest.fn();
 
 beforeEach( () => {
 	jest.clearAllMocks();
@@ -42,7 +43,7 @@ beforeEach( () => {
 		isSaving: false,
 	} );
 	useAccount.mockReturnValue( { data: { account: { id: 'acct_example' } } } );
-	useDispatch.mockReturnValue( { updateSettings } );
+	useDispatch.mockReturnValue( { updateSettings, updateSettingsValues } );
 	apiFetch.mockResolvedValue( review );
 } );
 
@@ -132,6 +133,33 @@ it.each( [
 		expect( onResolved ).toHaveBeenCalledWith( saved );
 	}
 );
+
+it( 'preserves edits made while the resolution request is pending', async () => {
+	const saved = { ...settings, is_pmc_enabled: true };
+	const onResolved = jest.fn();
+	let finishResolve;
+	apiFetch
+		.mockResolvedValueOnce( review )
+		.mockImplementationOnce(
+			() => new Promise( ( resolve ) => ( finishResolve = resolve ) )
+		);
+	const { rerender } = render( <PMCSyncNotice onResolved={ onResolved } /> );
+	const button = await screen.findByRole( 'button', { name: 'Use Stripe' } );
+	await act( async () => userEvent.click( button ) );
+
+	// The merchant edits another field while the POST is in flight.
+	rerender( <PMCSyncNotice onResolved={ onResolved } hasUnsavedChanges /> );
+	await act( async () => finishResolve( saved ) );
+
+	expect( updateSettings ).not.toHaveBeenCalled();
+	expect( updateSettingsValues ).toHaveBeenCalledWith( {
+		enabled_payment_method_ids: saved.enabled_payment_method_ids,
+		available_payment_method_ids: saved.available_payment_method_ids,
+		is_express_checkout_enabled: saved.is_express_checkout_enabled,
+		is_pmc_enabled: saved.is_pmc_enabled,
+	} );
+	expect( onResolved ).toHaveBeenCalledWith( saved );
+} );
 
 it( 'verifies and resumes automatically when the saved selections match', async () => {
 	const saved = { ...settings, is_pmc_enabled: true };
