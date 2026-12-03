@@ -259,6 +259,34 @@ class WC_REST_Stripe_Account_Keys_Controller_Test extends WC_Mock_Stripe_API_Uni
 	}
 
 	/**
+	 * Adding credentials for a previously unconfigured mode does not change which account the
+	 * connected mode syncs with, so the confirmed state survives.
+	 */
+	public function test_adding_keys_for_new_mode_preserves_confirmed_sync(): void {
+		PMC_Test_Helper::enable_confirmation_flow();
+		$this->mock_payment_method_configurations( [ 'card' ] );
+		WC_Stripe_Helper::update_main_stripe_settings(
+			[
+				'publishable_key'      => 'pk_live-key',
+				'secret_key'           => 'sk_live-key',
+				'testmode'             => 'no',
+				'connection_type'      => 'connect',
+				'pmc_enabled'          => 'yes',
+				'test_publishable_key' => '',
+				'test_secret_key'      => '',
+			]
+		);
+		$request = new WP_REST_Request( 'POST', self::ROUTE );
+		$request->set_param( 'test_publishable_key', 'pk_test_new' );
+		$request->set_param( 'test_secret_key', 'sk_test_new' );
+		$this->stripe_api->expects( $this->never() )->method( 'update_payment_method_configurations' );
+
+		$this->controller->set_account_keys( $request );
+
+		$this->assertSame( 'yes', WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
+	}
+
+	/**
 	 * Without the confirmation feature flag, changing keys resets the enabled payment methods
 	 * to the card and Link defaults by writing to the Stripe configuration.
 	 * @return void

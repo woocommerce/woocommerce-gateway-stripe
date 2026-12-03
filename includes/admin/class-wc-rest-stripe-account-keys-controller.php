@@ -329,12 +329,15 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 			$settings['test_refresh_token']   = '';
 		}
 
-		$keys_changed = $current_account_keys['publishable_key'] !== $settings['publishable_key']
-			|| $current_account_keys['secret_key'] !== $settings['secret_key']
-			|| $current_account_keys['test_publishable_key'] !== $settings['test_publishable_key']
-			|| $current_account_keys['test_secret_key'] !== $settings['test_secret_key'];
+		$live_keys_changed = ( $current_account_keys['publishable_key'] ?? '' ) !== ( $settings['publishable_key'] ?? '' )
+			|| ( $current_account_keys['secret_key'] ?? '' ) !== ( $settings['secret_key'] ?? '' );
+		$test_keys_changed = ( $current_account_keys['test_publishable_key'] ?? '' ) !== ( $settings['test_publishable_key'] ?? '' )
+			|| ( $current_account_keys['test_secret_key'] ?? '' ) !== ( $settings['test_secret_key'] ?? '' );
+		$keys_changed      = $live_keys_changed || $test_keys_changed;
 		if ( WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() ) {
-			if ( $keys_changed && ( WC_Stripe_Helper::is_connected( 'live' ) || WC_Stripe_Helper::is_connected( 'test' ) ) ) {
+			// Only replacing a connected mode's own credentials can change which account that mode
+			// syncs with; adding keys for a previously unconfigured mode keeps the confirmed state.
+			if ( ( $live_keys_changed && WC_Stripe_Helper::is_connected( 'live' ) ) || ( $test_keys_changed && WC_Stripe_Helper::is_connected( 'test' ) ) ) {
 				// Option-update hooks can read the PMC immediately, so disable sync before replacing credentials.
 				$settings['pmc_enabled'] = 'no';
 			}
