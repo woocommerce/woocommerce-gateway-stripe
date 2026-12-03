@@ -86,6 +86,14 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 	];
 
 	/**
+	 * This suite covers the confirmation flow; legacy-behavior tests opt out explicitly.
+	 */
+	public function set_up() {
+		parent::set_up();
+		PMC_Test_Helper::enable_confirmation_flow();
+	}
+
+	/**
 	 * Reset the fetch cooldown between tests. The parent already clears the PMC cache, but not this
 	 * option, which `refresh_pmc_availability()` writes — leaving it set would leak into later tests.
 	 */
@@ -834,6 +842,52 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 				$this->assertSame( 'pmc_synthetic', get_option( $fallback_pmc_key ) );
 			}
 		);
+	}
+
+	/**
+	 * Without the confirmation feature flag, the public reader defaults to card when saved
+	 * selections are empty and the Stripe PMC fetch fails.
+	 */
+	public function test_get_upe_enabled_payment_method_ids_defaults_to_card_when_saved_selections_empty_on_failure(): void {
+		update_option( WC_Stripe_Feature_Flags::PMC_SYNC_CONFIRMATION_FEATURE_FLAG_NAME, 'no' );
+		$this->run_with_connected_test_pmc_state(
+			[],
+			'pmc_synthetic',
+			function ( string $fallback_pmc_key ): void {
+				$api = $this->createMock( WC_Stripe_API::class );
+				$api->expects( $this->once() )
+					->method( 'get_payment_method_configurations' )
+					->willReturn( new WP_Error( 'stripe_api_outage', 'Synthetic failure' ) );
+				WC_Stripe_API::set_instance( $api );
+
+				$enabled_methods  = WC_Stripe_Payment_Method_Configurations::get_upe_enabled_payment_method_ids();
+				$updated_settings = WC_Stripe_Helper::get_stripe_settings();
+
+				$this->assertSame( [ WC_Stripe_Payment_Methods::CARD ], $enabled_methods );
+				$this->assertSame( 'yes', $updated_settings['pmc_enabled'] ?? null );
+				$this->assertSame( 'pmc_synthetic', get_option( $fallback_pmc_key ) );
+			}
+		);
+	}
+
+	/**
+	 * Without the confirmation feature flag, only an explicit 'no' disables sync; an absent
+	 * value still allows it so the migration can run.
+	 *
+	 * @dataProvider provide_legacy_is_enabled_states
+	 */
+	public function test_is_enabled_legacy_semantics_when_flag_off( $pmc_state, bool $expected ): void {
+		update_option( WC_Stripe_Feature_Flags::PMC_SYNC_CONFIRMATION_FEATURE_FLAG_NAME, 'no' );
+		WC_Stripe_Helper::update_main_stripe_settings( $this->build_connected_test_mode_settings( $pmc_state ) );
+		$this->assertSame( $expected, WC_Stripe_Payment_Method_Configurations::is_enabled() );
+	}
+
+	public function provide_legacy_is_enabled_states(): array {
+		return [
+			'absent allows sync' => [ null, true ],
+			'yes allows sync'    => [ 'yes', true ],
+			'no disables sync'   => [ 'no', false ],
+		];
 	}
 
 	/**

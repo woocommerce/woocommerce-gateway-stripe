@@ -220,8 +220,13 @@ class WC_Stripe_Payment_Method_Configurations {
 				self::set_payment_method_configuration_cache( $preselected_pmc['configuration'] );
 				return $preselected_pmc['configuration'];
 			}
-			self::disable_payment_method_configuration_sync();
-			return null;
+			// A pinned PMC is authoritative under the confirmation flow, so lookup failures
+			// must not fall through to a different configuration.
+			if ( WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() ) {
+				self::disable_payment_method_configuration_sync();
+				return null;
+			}
+			// If the preselected Payment Method Configuration is not found, we continue with the default logic below.
 		}
 
 		$result = WC_Stripe_API::get_instance()->get_payment_method_configurations();
@@ -589,9 +594,10 @@ class WC_Stripe_Payment_Method_Configurations {
 	 */
 	private static function get_saved_upe_enabled_payment_method_ids( bool $include_express_checkout = false ): array {
 		$stripe_settings = WC_Stripe_Helper::get_stripe_settings();
-		// A stored empty list is a real (mirrored) selection; only a missing or invalid value falls back to card.
-		if ( isset( $stripe_settings['upe_checkout_experience_accepted_payments'] ) && is_array( $stripe_settings['upe_checkout_experience_accepted_payments'] ) ) {
-			$enabled_methods = $stripe_settings['upe_checkout_experience_accepted_payments'];
+		$saved_methods   = $stripe_settings['upe_checkout_experience_accepted_payments'] ?? null;
+		// The confirmation flow honors a stored empty list as a real (mirrored) selection; the legacy behavior keeps card as a floor.
+		if ( is_array( $saved_methods ) && ( ! empty( $saved_methods ) || WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() ) ) {
+			$enabled_methods = $saved_methods;
 		} else {
 			$enabled_methods = [ WC_Stripe_Payment_Methods::CARD ];
 		}
@@ -621,6 +627,9 @@ class WC_Stripe_Payment_Method_Configurations {
 		if ( ! self::is_enabled() ) {
 			return self::get_saved_upe_enabled_payment_method_ids();
 		}
+
+		// Migrate payment methods from DB to Stripe PMC if needed
+		self::maybe_migrate_payment_methods_from_db_to_pmc();
 
 		$merchant_payment_method_configuration = self::get_primary_configuration( $force_refresh );
 		if ( ! $merchant_payment_method_configuration ) {
@@ -710,29 +719,24 @@ class WC_Stripe_Payment_Method_Configurations {
 			return;
 		}
 
-		$is_test_mode = WC_Stripe_Mode::is_test();
+		// Get the default event properties once and then re-use in the loops below.
+		$default_event_properties = WC_Stripe_Tracks::get_default_event_properties();
 
 		// Track the events for both arrays.
 		array_map(
-			function ( $id ) use ( $is_test_mode ) {
+			function ( $id ) use ( $default_event_properties ) {
 				wc_admin_record_tracks_event(
 					'wcstripe_payment_method_settings_enabled',
-					[
-						'is_test_mode'   => $is_test_mode,
-						'payment_method' => $id,
-					]
+					array_merge( $default_event_properties, [ 'payment_method' => $id ] )
 				);
 			},
 			$enabled_methods
 		);
 		array_map(
-			function ( $id ) use ( $is_test_mode ) {
+			function ( $id ) use ( $default_event_properties ) {
 				wc_admin_record_tracks_event(
 					'wcstripe_payment_method_settings_disabled',
-					[
-						'is_test_mode'   => $is_test_mode,
-						'payment_method' => $id,
-					]
+					array_merge( $default_event_properties, [ 'payment_method' => $id ] )
 				);
 			},
 			$disabled_methods
@@ -743,10 +747,12 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * Check if the payment method configurations API can be used to store enabled payment methods.
 	 * This requires the Stripe account to be connected to Stripe.
 	 *
-	 * An absent flag means the merchant has not confirmed which side wins yet, which is not a
-	 * licence to sync: it reads as disabled here, matching every other reader of the setting
-	 * ({@see WC_Stripe_Feature_Flags::is_oc_available()}, {@see WC_Stripe_Helper}, the status
-	 * report and the OCS/AP migration).
+	 * With the sync confirmation feature flag enabled, an absent flag means the merchant has not
+	 * confirmed which side wins yet, which is not a licence to sync: it reads as disabled here,
+	 * matching every other reader of the setting ({@see WC_Stripe_Feature_Flags::is_oc_available()},
+	 * {@see WC_Stripe_Helper}, the status report and the OCS/AP migration). Without the feature
+	 * flag, the legacy rule applies: anything but an explicit 'no' allows sync, and the migration
+	 * sets the flag on first use.
 	 *
 	 * Marked impure because the answer can change mid-request: a fetch that finds no usable
 	 * configuration calls {@see self::disable_payment_method_configuration_sync()}, so callers
@@ -761,7 +767,19 @@ class WC_Stripe_Payment_Method_Configurations {
 			return false;
 		}
 
-		return 'yes' === ( WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] ?? '' );
+		$stripe_settings = WC_Stripe_Helper::get_stripe_settings();
+
+		if ( WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() ) {
+			return 'yes' === ( $stripe_settings['pmc_enabled'] ?? '' );
+		}
+
+		// If we have the pmc_enabled flag, and it is set to no, we should not use the payment method configurations API.
+		// We only disable the PMC if the flag is set to no explicitly, an empty value means the migration has not been attempted yet.
+		if ( isset( $stripe_settings['pmc_enabled'] ) && 'no' === $stripe_settings['pmc_enabled'] ) {
+			return false;
+		}
+
+		return true;
 	}
 
 	/**
@@ -777,7 +795,9 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * `wc_stripe_preselect_payment_method_configuration` filter takes priority, then the
 	 * platform-child PMC, then the fallback PMC.
 	 *
-	 * Different selections require merchant review; equal selections still require fresh verification.
+	 * With the sync confirmation feature flag enabled, different selections require merchant
+	 * review; equal selections still require fresh verification. Without the flag, finding a
+	 * usable configuration resumes synchronization by running the DB-to-PMC migration.
 	 *
 	 * @return void
 	 */
@@ -841,18 +861,132 @@ class WC_Stripe_Payment_Method_Configurations {
 		}
 
 		self::set_payment_method_configuration_cache( $usable_pmc );
+
+		if ( WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() ) {
+			return;
+		}
+
+		$stripe_settings    = WC_Stripe_Helper::get_stripe_settings();
+		$previous_pmc_state = $stripe_settings['pmc_enabled'] ?? '';
+
+		if ( 'yes' === $previous_pmc_state ) {
+			return;
+		}
+
+		if ( 'no' === $previous_pmc_state ) {
+			// Reset the flag so the migration's is_enabled() short-circuit doesn't block it.
+			// The migration will set 'yes' once it finishes.
+			unset( $stripe_settings['pmc_enabled'] );
+			WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+		}
+
+		self::maybe_migrate_payment_methods_from_db_to_pmc();
 	}
 
 	/**
-	 * No longer migrates: local selections are never pushed to Stripe without the merchant
-	 * confirming the comparison first ({@see self::resolve_sync_review()}). Kept because it is
-	 * public and reachable from outside this plugin.
+	 * Migrates the payment methods from the DB option to PMC if needed.
 	 *
-	 * @deprecated 11.2.0 Synchronization is resumed through resolve_sync_review().
+	 * Inert when the sync confirmation feature flag is enabled: local selections are then never
+	 * pushed to Stripe without the merchant confirming the comparison first
+	 * ({@see self::resolve_sync_review()}).
 	 *
-	 * @param bool $force_migration Unused.
+	 * @param bool $force_migration Whether to force the migration.
 	 */
-	public static function maybe_migrate_payment_methods_from_db_to_pmc( $force_migration = false ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.Found
+	public static function maybe_migrate_payment_methods_from_db_to_pmc( $force_migration = false ) {
+		if ( WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() ) {
+			return;
+		}
+
+		$stripe_settings = WC_Stripe_Helper::get_stripe_settings();
+
+		// Skip if PMC is not enabled.
+		if ( ! self::is_enabled() ) {
+			return;
+		}
+
+		// Skip if migration already done (pmc_enabled is set) and we are not forcing the migration.
+		if ( ! empty( $stripe_settings['pmc_enabled'] ) && ! $force_migration ) {
+			return;
+		}
+
+		// Skip if there is no PMC available
+		$merchant_payment_method_configuration = self::get_primary_configuration();
+		if ( ! $merchant_payment_method_configuration ) {
+			return;
+		}
+
+		$enabled_payment_methods = [];
+
+		if ( isset( $stripe_settings['upe_checkout_experience_accepted_payments'] ) &&
+				! empty( $stripe_settings['upe_checkout_experience_accepted_payments'] ) ) {
+			$enabled_payment_methods = array_merge(
+				$enabled_payment_methods,
+				$stripe_settings['upe_checkout_experience_accepted_payments']
+			);
+		}
+
+		// Add default express checkout methods to the list if express checkout is enabled
+		if (
+			! empty( $stripe_settings['express_checkout'] ) &&
+			'yes' === $stripe_settings['express_checkout'] &&
+			'yes' !== ( $stripe_settings['skip_pmc_express_checkout_defaults'] ?? 'no' )
+		) {
+			$enabled_payment_methods = array_merge(
+				$enabled_payment_methods,
+				[ WC_Stripe_Payment_Methods::GOOGLE_PAY, WC_Stripe_Payment_Methods::APPLE_PAY ]
+			);
+
+			// If Amazon Pay should be defaulted on, and the account country and currency are supported, enable Amazon Pay.
+			if ( 'yes' === get_option( 'wc_stripe_amazon_pay_default_on' ) && WC_Stripe_UPE_Payment_Method_Amazon_Pay::is_amazon_pay_available_for_account_country() && in_array( get_woocommerce_currency(), WC_Stripe_UPE_Payment_Method_Amazon_Pay::get_amazon_pay_supported_currencies(), true ) ) {
+				$enabled_payment_methods[] = WC_Stripe_Payment_Methods::AMAZON_PAY;
+			}
+		}
+
+		// Update the PMC if there are locally enabled payment methods
+		if ( ! empty( $enabled_payment_methods ) ) {
+			// Get all available payment method IDs from the configuration.
+			// We explicitly disable all payment methods that are not in the enabled_payment_methods array
+			$available_payment_method_ids = [];
+			foreach ( $merchant_payment_method_configuration as $payment_method_id => $payment_method ) {
+				if ( isset( $payment_method->display_preference ) ) {
+					$available_payment_method_ids[] = $payment_method_id;
+				}
+
+				// Add all payment methods enabled in the PMC that are not enabled locally.
+				if (
+					! in_array( $payment_method_id, $enabled_payment_methods, true ) &&
+					isset( $payment_method->display_preference->value ) && 'on' === $payment_method->display_preference->value
+				) {
+					$enabled_payment_methods[] = $payment_method_id;
+				}
+			}
+
+			WC_Stripe_Logger::error(
+				'Switching to Stripe-hosted payment method configuration',
+				[
+					'pmc_id'                       => $merchant_payment_method_configuration->id,
+					'enabled_payment_methods'      => $enabled_payment_methods,
+					'available_payment_method_ids' => $available_payment_method_ids,
+				]
+			);
+
+			self::update_payment_method_configuration(
+				$enabled_payment_methods,
+				$available_payment_method_ids
+			);
+		}
+
+		$stripe_settings = WC_Stripe::get_instance()->get_settings();
+
+		// If there is no payment method order defined, set it to the default order
+		if ( empty( $stripe_settings['stripe_upe_payment_method_order'] ) ) {
+			$stripe_settings['stripe_upe_payment_method_order'] = array_keys( WC_Stripe_UPE_Payment_Gateway::UPE_AVAILABLE_METHODS );
+		}
+
+		// Mark migration as complete in stripe settings
+		$stripe_settings['pmc_enabled'] = 'yes';
+		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+		self::sync_payment_methods_to_settings( self::get_payment_method_configuration_from_cache() );
 	}
 
 	private static function connection_context(): string {
@@ -960,7 +1094,8 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * @return array{review: array, configuration: \stdClass|null}|WP_Error
 	 */
 	private static function build_sync_review() {
-		if ( self::is_enabled() || ! WC_Stripe_Helper::is_connected() ) {
+		// Without the feature flag, synchronization resumes through the migration instead of a review.
+		if ( ! WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() || self::is_enabled() || ! WC_Stripe_Helper::is_connected() ) {
 			return [
 				'review'        => [ 'differs' => false ],
 				'configuration' => null,

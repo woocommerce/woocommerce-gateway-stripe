@@ -54,6 +54,7 @@ class WC_REST_Stripe_Account_Keys_Controller_Test extends WC_Mock_Stripe_API_Uni
 
 	/** @dataProvider provide_first_key_pmc_states */
 	public function test_first_keys_preserve_pmc_preference( string $pmc ): void {
+		PMC_Test_Helper::enable_confirmation_flow();
 		$settings = WC_Stripe_Helper::get_stripe_settings();
 		foreach ( [ 'publishable_key', 'secret_key', 'test_publishable_key', 'test_secret_key' ] as $key ) {
 			$settings[ $key ] = '';
@@ -227,6 +228,7 @@ class WC_REST_Stripe_Account_Keys_Controller_Test extends WC_Mock_Stripe_API_Uni
 	 * @return void
 	 */
 	public function test_changing_keys_preserves_payment_methods_until_review() {
+		PMC_Test_Helper::enable_confirmation_flow();
 		$this->mock_payment_method_configurations( [ 'card', 'sepa_debit' ], [] );
 		// Default options
 		WC_Stripe_Helper::update_main_stripe_settings(
@@ -254,6 +256,36 @@ class WC_REST_Stripe_Account_Keys_Controller_Test extends WC_Mock_Stripe_API_Uni
 		$settings = WC_Stripe_Helper::get_stripe_settings();
 		$this->assertSame( [ 'card', 'sepa_debit' ], $settings['upe_checkout_experience_accepted_payments'] );
 		$this->assertSame( 'no', $settings['pmc_enabled'] );
+	}
+
+	/**
+	 * Without the confirmation feature flag, changing keys resets the enabled payment methods
+	 * to the card and Link defaults by writing to the Stripe configuration.
+	 * @return void
+	 */
+	public function test_changing_keys_resets_payment_methods() {
+		// Default options
+		WC_Stripe_Helper::update_main_stripe_settings(
+			[
+				'publishable_key'                                            => 'pk_live-key',
+				'secret_key'                                                 => 'sk_live-key',
+				'testmode'                                                   => 'no',
+				'connection_type'                                            => 'connect',
+				'pmc_enabled'                                                => 'yes',
+				WC_Stripe_Feature_Flags::UPE_CHECKOUT_FEATURE_ATTRIBUTE_NAME => 'yes',
+			]
+		);
+
+		// Build request params
+		$request = new WP_REST_Request( 'POST', self::ROUTE );
+		$request->set_param( 'publishable_key', 'pk_live-key-updated' );
+
+		// Set initial payment methods
+		$this->set_stripe_account_data( [ 'country' => 'US' ] );
+		$this->mock_payment_method_configurations( [ WC_Stripe_Payment_Methods::CARD, WC_Stripe_Payment_Methods::LINK, WC_Stripe_Payment_Methods::SEPA, WC_Stripe_Payment_Methods::IDEAL ], [] );
+		$this->expect_payment_method_configurations_update( [ WC_Stripe_Payment_Methods::CARD, WC_Stripe_Payment_Methods::LINK ] );
+
+		$this->controller->set_account_keys( $request );
 	}
 
 	/**

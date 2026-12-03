@@ -73,6 +73,10 @@ if ! wp post list --post_type=page --field=post_name | grep -q 'checkout-shortco
 fi
 
 # Stripe base settings (webhook secret is set later by the Playwright global-setup.js on the host)
+echo " - Enabling the PMC sync confirmation feature flag"
+# Must precede the settings write below: the flag makes that first write seed pmc_enabled=yes.
+wp option update _wcstripe_feature_pmc_sync_confirmation 'yes'
+
 echo " - Configuring Stripe plugin settings"
 # Fresh sites adopt the account's PMC after credentials are saved. The Link-off
 # fixture also declares synchronization for reused sites. This script runs once

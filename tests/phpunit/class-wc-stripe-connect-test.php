@@ -56,6 +56,9 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 
 		delete_option( 'wc_stripe_optimized_checkout_default_on' );
 		WC_Stripe_Helper::update_main_stripe_settings( [] );
+
+		// This suite covers the confirmation flow; legacy-behavior tests opt out explicitly.
+		PMC_Test_Helper::enable_confirmation_flow();
 	}
 
 	/**
@@ -365,6 +368,29 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		$this->invoke_save_stripe_keys( 'pk_test_previous', 'sk_test_previous' );
 		$this->assertSame( 'no', WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
 		$this->assertSame( [ 'klarna' ], WC_Stripe_Payment_Method_Configurations::get_upe_enabled_payment_method_ids() );
+	}
+
+	/**
+	 * Without the confirmation feature flag, a Connect OAuth enables sync and force-runs the
+	 * DB-to-PMC migration, writing to Stripe. The gateway instantiation that precedes the forced
+	 * run already mirrored the fetched configuration over the saved list, so the push reflects
+	 * the mirrored selections.
+	 */
+	public function test_save_stripe_keys_migrates_to_pmc_when_confirmation_flag_off(): void {
+		update_option( WC_Stripe_Feature_Flags::PMC_SYNC_CONFIRMATION_FEATURE_FLAG_NAME, 'no' );
+		$this->mock_stripe_account( [ 'country' => 'US' ] );
+		$this->mock_payment_method_configurations( [ 'card' ], [ 'klarna' ] );
+		$this->expect_payment_method_configurations_update( [ 'card' ], [ 'klarna' ] );
+		WC_Stripe_Helper::update_main_stripe_settings(
+			[
+				'upe_checkout_experience_accepted_payments' => [ 'card', 'klarna' ],
+				'express_checkout'                          => 'no',
+			]
+		);
+
+		$this->invoke_save_stripe_keys( 'pk_test_123', 'sk_test_123' );
+
+		$this->assertSame( 'yes', WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
 	}
 
 	public function provide_reconnect_preferences(): array {
