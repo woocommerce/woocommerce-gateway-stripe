@@ -231,6 +231,9 @@
     "webpack-dev-server": "^5.2.1",
     "linkify-it": "^5.0.2",
     "markdown-it": "^14.3.3",
-    "basic-ftp": "^6.2.4"
+    "basic-ftp": "^6.2.4",
+    "sockjs": {
+      "websocket-driver": "^0.8.2"
+    }
   }
 }
