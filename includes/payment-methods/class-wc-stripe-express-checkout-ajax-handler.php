@@ -55,6 +55,9 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 	 * normalize the postcode and relax its validation so shipping zones resolve.
 	 * `select-shipping-rate` needs neither: the location is already set by then.
 	 *
+	 * `update-customer` also runs the address filter, as the client does through
+	 * ajax_normalize_address() before the checkout routes.
+	 *
 	 * @param mixed                                  $response Returned unchanged.
 	 * @param \WP_REST_Server                        $server   Server instance.
 	 * @param \WP_REST_Request<array<string, mixed>> $request  The current request.
@@ -84,7 +87,13 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 			return $response;
 		}
 
+		$original_data = $data;
+
 		$data = $this->express_checkout_helper->normalize_state( $data );
+
+		if ( $is_update_customer_route ) {
+			$data = $this->filter_shipping_rate_lookup_addresses( $data, $original_data );
+		}
 
 		foreach ( $data as $key => $address ) {
 			// Pad redacted UK/CA postcodes on update-customer so shipping zones still match.
@@ -99,6 +108,33 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 		}
 
 		return $response;
+	}
+
+	/**
+	 * Runs the address filter on a shipping rate lookup, so the wallet shows rates
+	 * for the address the order is created with. Only string fields of the addresses
+	 * sent are applied, since the Store API rejects the request otherwise.
+	 *
+	 * @param array<string, array<string, mixed>> $normalized_data Addresses after state normalization.
+	 * @param array<string, array<string, mixed>> $data            Addresses as sent by the client.
+	 *
+	 * @return array<string, array<string, mixed>>
+	 */
+	private function filter_shipping_rate_lookup_addresses( array $normalized_data, array $data ): array {
+		/** This filter is documented in WC_Stripe_Express_Checkout_Ajax_Handler::ajax_normalize_address(). */
+		$filtered_data = apply_filters( 'wc_stripe_express_checkout_normalize_address', $normalized_data, $data );
+
+		if ( ! is_array( $filtered_data ) ) {
+			return $normalized_data;
+		}
+
+		foreach ( $normalized_data as $key => $address ) {
+			if ( isset( $filtered_data[ $key ] ) && is_array( $filtered_data[ $key ] ) ) {
+				$normalized_data[ $key ] = array_merge( $address, array_filter( $filtered_data[ $key ], 'is_string' ) );
+			}
+		}
+
+		return $normalized_data;
 	}
 
 	/**
@@ -127,10 +163,10 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 	}
 
 	/**
-	 * Serves the express checkout wc-ajax nonces on demand, so page caches
-	 * can't embed expired copies. Intentionally has no nonce check of its own:
-	 * nonces are per-session CSRF tokens, not secrets, and cross-origin
-	 * callers can't read the response.
+	 * Serves the express checkout nonces on demand, so page caches can't embed
+	 * expired copies. Intentionally has no nonce check of its own: nonces are
+	 * per-session CSRF tokens, not secrets, and cross-origin callers can't
+	 * read the response.
 	 *
 	 * @return void
 	 */
@@ -139,13 +175,19 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 
 		wp_send_json_success(
 			[
-				'shipping'                  => wp_create_nonce( 'wc-stripe-express-checkout-shipping' ),
-				'normalize_address'         => wp_create_nonce( 'wc-stripe-express-checkout-normalize-address' ),
-				'get_cart_details'          => wp_create_nonce( 'wc-stripe-get-cart-details' ),
-				'update_shipping'           => wp_create_nonce( 'wc-stripe-update-shipping-method' ),
-				'add_to_cart'               => wp_create_nonce( 'wc-stripe-add-to-cart' ),
-				'get_selected_product_data' => wp_create_nonce( 'wc-stripe-get-selected-product-data' ),
-				'clear_cart'                => wp_create_nonce( 'wc-stripe-clear-cart' ),
+				'shipping'                      => wp_create_nonce( 'wc-stripe-express-checkout-shipping' ),
+				'normalize_address'             => wp_create_nonce( 'wc-stripe-express-checkout-normalize-address' ),
+				'get_cart_details'              => wp_create_nonce( 'wc-stripe-get-cart-details' ),
+				'update_shipping'               => wp_create_nonce( 'wc-stripe-update-shipping-method' ),
+				'add_to_cart'                   => wp_create_nonce( 'wc-stripe-add-to-cart' ),
+				'get_selected_product_data'     => wp_create_nonce( 'wc-stripe-get-selected-product-data' ),
+				'clear_cart'                    => wp_create_nonce( 'wc-stripe-clear-cart' ),
+				'wc_store_api'                  => wp_create_nonce( 'wc_store_api' ),
+				'wc_store_api_express_checkout' => wp_create_nonce( 'wc_store_api_express_checkout' ),
+				// Same meaning as the Store API's `Nonce-Timestamp` response header: the
+				// WooCommerce Blocks nonce middleware keeps whichever nonce is newer, and
+				// without a server time it would fall back to the shopper's clock.
+				'wc_store_api_timestamp'        => time(),
 			]
 		);
 	}
@@ -332,6 +374,9 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 		 *
 		 * Since 11.0.0 the client merges the returned addresses over the ones it sent, so removing a field
 		 * from an address no longer clears it. Return an empty string to clear a field.
+		 *
+		 * Since 11.3.0 the filter also runs on the shipping rate lookup, which carries only the shipping
+		 * address, redacted by the wallet (no street lines, possibly a truncated postcode).
 		 *
 		 * @since 10.2.0
 		 *
