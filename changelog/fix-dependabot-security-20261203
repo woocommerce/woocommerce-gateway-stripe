@@ -1,0 +1,4 @@
+Significance: patch
+Type: dev
+
+Update cross-spawn and websocket-driver in the development toolchain to address security advisories
