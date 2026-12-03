@@ -301,8 +301,10 @@ if ( ! class_exists( 'WC_Stripe_Connect' ) ) {
 				// gateway_settings_update(), and a retained row without the flag stays
 				// unconfirmed. An explicit fallback here would override the seed.
 				if ( ! $is_first_connection ) {
-					$options['pmc_enabled'] = 'connect' === $type
-						&& ( $current_options['testmode'] ?? 'no' ) === $options['testmode']
+					// Renewing the same account's credentials — including scheduled App OAuth
+					// token refreshes — keeps the confirmed state regardless of connection type;
+					// only a different account or mode requires a new review.
+					$options['pmc_enabled'] = ( $current_options['testmode'] ?? 'no' ) === $options['testmode']
 						&& ( $current_options[ $prefix . 'publishable_key' ] ?? '' ) === $publishable_key
 						? ( $current_options['pmc_enabled'] ?? 'no' ) : 'no';
 				}

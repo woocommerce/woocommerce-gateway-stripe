@@ -389,6 +389,29 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	}
 
 	/**
+	 * The scheduled App OAuth token refresh re-saves the same account's keys with type `app`;
+	 * it must not revoke a synchronization state the merchant already confirmed.
+	 */
+	public function test_app_oauth_renewal_preserves_confirmed_sync(): void {
+		$this->mock_stripe_account( [ 'country' => 'US' ] );
+		$this->mock_payment_method_configurations( [ 'card' ] );
+		$this->stripe_api->expects( $this->never() )->method( 'update_payment_method_configurations' );
+		WC_Stripe_Helper::update_main_stripe_settings(
+			[
+				'pmc_enabled'          => 'yes',
+				'testmode'             => 'yes',
+				'test_publishable_key' => 'pk_test_same',
+				'test_secret_key'      => 'sk_test_before_refresh',
+				'test_connection_type' => 'app',
+			]
+		);
+
+		$this->invoke_save_stripe_keys( 'pk_test_same', 'sk_test_refreshed', 'test', 'app' );
+
+		$this->assertSame( 'yes', WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
+	}
+
+	/**
 	 * Without the confirmation feature flag, a Connect OAuth enables sync and force-runs the
 	 * DB-to-PMC migration, writing to Stripe. The gateway instantiation that precedes the forced
 	 * run already mirrored the fetched configuration over the saved list, so the push reflects
