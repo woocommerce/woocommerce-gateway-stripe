@@ -119,13 +119,6 @@ jobs:
           name: e2e-plugin-build
           path: .
 
-      # Ensure we use the vendor directory from the build process.
-      - name: Use vendor from the plugin build
-        shell: bash
-        run: |
-          rm -rf ./vendor
-          cp -R ./release/woocommerce-gateway-stripe/vendor ./vendor
-
       # PHP
 
       - name: Setup PHP
@@ -155,6 +148,14 @@ jobs:
         if: ${{ steps.node-cache.outputs.cache-hit == false }}
         shell: bash
         run: npm ci
+
+      # Run after `npm ci`, as that triggers `composer install`, which
+      # would re-populate the vendor/ directory with development dependencies.
+      - name: Use production vendor directory from the plugin build
+        shell: bash
+        run: |
+          rm -rf ./vendor
+          cp -R ./release/woocommerce-gateway-stripe/vendor ./vendor
 
       # E2E test environment
 
