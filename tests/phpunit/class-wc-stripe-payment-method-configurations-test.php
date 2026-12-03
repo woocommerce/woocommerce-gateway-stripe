@@ -2507,6 +2507,33 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 		];
 	}
 
+	/**
+	 * Stripe may already reflect the choice when the local save fails, so the resolver must
+	 * report a retryable error instead of claiming success while sync stays off.
+	 */
+	public function test_resolution_reports_failed_local_save(): void {
+		$this->configure_sync_settings();
+		$configuration = $this->sync_configuration( [ 'card', 'klarna' ] );
+		$api           = $this->createMock( WC_Stripe_API::class );
+		$api->method( 'get_payment_method_configurations' )->willReturn( (object) [ 'data' => [ $configuration ] ] );
+		WC_Stripe_API::set_instance( $api );
+		$review = WC_Stripe_Payment_Method_Configurations::get_sync_review();
+
+		$block_write = function ( $value, $old_value ) {
+			return 'yes' === ( $value['pmc_enabled'] ?? '' ) ? $old_value : $value;
+		};
+		add_filter( 'pre_update_option_woocommerce_stripe_settings', $block_write, 20, 2 );
+		try {
+			$result = WC_Stripe_Payment_Method_Configurations::resolve_sync_review( 'stripe', $review['revision'] );
+		} finally {
+			remove_filter( 'pre_update_option_woocommerce_stripe_settings', $block_write, 20 );
+		}
+
+		$this->assertWPError( $result );
+		$this->assertSame( 'pmc_save_failed', $result->get_error_code() );
+		$this->assertSame( 'no', WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
+	}
+
 	/** @dataProvider stale_review_provider */
 	public function test_changed_review_rejected_without_remote_write( string $change ): void {
 		$this->configure_sync_settings();

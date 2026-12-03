@@ -1243,7 +1243,11 @@ class WC_Stripe_Payment_Method_Configurations {
 		if ( self::connection_context() !== $context || self::local_selections( $settings ) !== $review['local'] || self::is_enabled() ) {
 			return new WP_Error( 'pmc_changed', __( 'Payment settings changed. Refresh the comparison and try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 409 ] );
 		}
-		WC_Stripe::get_instance()->update_settings( array_merge( $settings, $expected, [ 'pmc_enabled' => 'yes' ] ) );
+		// The merged array always differs here (pmc_enabled flips to 'yes'), so a false return is
+		// a genuine persistence failure, not update_option()'s unchanged-value short-circuit.
+		if ( ! WC_Stripe::get_instance()->update_settings( array_merge( $settings, $expected, [ 'pmc_enabled' => 'yes' ] ) ) ) {
+			return new WP_Error( 'pmc_save_failed', __( 'The selection could not be saved. Refresh the comparison and try again; Stripe may already reflect your choice.', 'woocommerce-gateway-stripe' ), [ 'status' => 502 ] );
+		}
 		self::set_payment_method_configuration_cache( $configuration );
 		update_option( self::FETCH_COOLDOWN_OPTION_KEY, time() + MINUTE_IN_SECONDS );
 		return true;
