@@ -124,6 +124,15 @@ class WC_Stripe {
 	protected $stripe_gateway = null;
 
 	/**
+	 * Request-scoped checkout state. Use {@see get_checkout_state()} to access it.
+	 *
+	 * @since x.x.x
+	 *
+	 * @var WC_Stripe_Checkout_State|null
+	 */
+	private ?WC_Stripe_Checkout_State $checkout_state = null;
+
+	/**
 	 * Private clone method to prevent cloning of the instance of the
 	 * *Singleton* instance.
 	 *
@@ -1173,6 +1182,21 @@ class WC_Stripe {
 		}
 
 		return $this->stripe_gateway;
+	}
+
+	/**
+	 * Returns the checkout state for the current request.
+	 *
+	 * @since x.x.x
+	 *
+	 * @return WC_Stripe_Checkout_State
+	 */
+	public function get_checkout_state(): WC_Stripe_Checkout_State {
+		if ( null === $this->checkout_state ) {
+			$this->checkout_state = new WC_Stripe_Checkout_State();
+		}
+
+		return $this->checkout_state;
 	}
 
 	/**
