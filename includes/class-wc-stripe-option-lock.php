@@ -33,8 +33,9 @@ final class WC_Stripe_Option_Lock {
 	 *
 	 * @var string[]
 	 */
-	private const CLEANUP_LOCK_NAMES = [
+	private const SUPPORTED_LOCK_NAMES = [
 		'wc_stripe_agentic_sync_lock',
+		'wc_stripe_express_checkout_password_cleanup_lock',
 	];
 
 	/**
@@ -47,13 +48,14 @@ final class WC_Stripe_Option_Lock {
 	 *
 	 * @var string[]
 	 */
-	private const CLEANUP_LOCK_PREFIXES = [
-		'wc_stripe_checkout_session_lock_',
-		'wc_stripe_user_customer_lock_',
+	private const SUPPORTED_LOCK_PREFIXES = [
 		'wc_stripe_checkout_charge_lock_',
+		'wc_stripe_checkout_session_lock_',
 		'wc_stripe_event_lock_',
-		'wc_stripe_payment_method_lock_',
 		'wc_stripe_intent_lock_',
+		'wc_stripe_payment_method_lock_',
+		'wc_stripe_transaction_lock_',
+		'wc_stripe_user_customer_lock_',
 	];
 
 	/**
@@ -73,14 +75,19 @@ final class WC_Stripe_Option_Lock {
 	private const CLEANUP_BATCH_SIZE = 500;
 
 	/**
-	 * Attempts to acquire the lock.
+	 * Attempts to acquire the lock. Note that only allowlisted lock names are supported.
 	 *
-	 * @param string $name The lock option name.
+	 * @param string $name The lock option name. Must be an allowlisted lock name or lock prefix.
 	 * @param int    $ttl  Seconds after which a lock still held is treated as abandoned and may be reclaimed.
-	 * @return string|null The owner value to release the lock with, or null when another request holds it.
+	 * @return string|null The owner value to release the lock with, or null when another request holds it, or when the lock name is not supported.
 	 */
 	public static function acquire( string $name, int $ttl ): ?string {
 		global $wpdb;
+
+		if ( ! self::is_supported_lock_name( $name ) ) {
+			wc_doing_it_wrong( __METHOD__, 'Unsupported lock name: ' . $name, '11.3.0' );
+			return null;
+		}
 
 		$owner = time() . ':' . wp_generate_uuid4();
 
@@ -126,13 +133,18 @@ final class WC_Stripe_Option_Lock {
 	}
 
 	/**
-	 * Releases the lock, but only while the caller still owns it.
+	 * Releases the lock, but only while the caller still owns it. Note that only allowlisted lock names are supported.
 	 *
-	 * @param string $name  The lock option name.
+	 * @param string $name  The lock option name. Must be an allowlisted lock name or lock prefix.
 	 * @param string $owner The owner value returned by `acquire()`.
 	 */
 	public static function release( string $name, string $owner ): void {
 		global $wpdb;
+
+		if ( ! self::is_supported_lock_name( $name ) ) {
+			wc_doing_it_wrong( __METHOD__, 'Unsupported lock name: ' . $name, '11.3.0' );
+			return;
+		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->delete(
@@ -146,15 +158,20 @@ final class WC_Stripe_Option_Lock {
 	}
 
 	/**
-	 * Removes the lock whoever holds it.
+	 * Removes the lock whoever holds it. Note that only allowlisted lock names are supported.
 	 *
 	 * Only for cleanup once the guarded resource is gone and no holder can act on it any more;
 	 * on a live resource this hands the lock to the next caller while the holder is still working.
 	 *
-	 * @param string $name The lock option name.
+	 * @param string $name The lock option name. Must be an allowlisted lock name or lock prefix.
 	 */
 	public static function force_release( string $name ): void {
 		global $wpdb;
+
+		if ( ! self::is_supported_lock_name( $name ) ) {
+			wc_doing_it_wrong( __METHOD__, 'Unsupported lock name: ' . $name, '11.3.0' );
+			return;
+		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->delete( $wpdb->options, [ 'option_name' => $name ] );
@@ -236,7 +253,7 @@ final class WC_Stripe_Option_Lock {
 		$deleted = 0;
 
 		// Fixed names are matched by equality so a look-alike option is never touched.
-		foreach ( self::CLEANUP_LOCK_NAMES as $name ) {
+		foreach ( self::SUPPORTED_LOCK_NAMES as $name ) {
 			if ( $deleted >= $limit ) {
 				break;
 			}
@@ -256,7 +273,7 @@ final class WC_Stripe_Option_Lock {
 		}
 
 		// Per-entity locks are matched by prefix with a LIKE wildcard.
-		foreach ( self::CLEANUP_LOCK_PREFIXES as $prefix ) {
+		foreach ( self::SUPPORTED_LOCK_PREFIXES as $prefix ) {
 			if ( $deleted >= $limit ) {
 				break;
 			}
@@ -324,5 +341,27 @@ final class WC_Stripe_Option_Lock {
 			unset( $notoptions[ $name ] );
 			wp_cache_set( 'notoptions', $notoptions, 'options' );
 		}
+	}
+
+	/**
+	 * Checks if a lock name is supported by this class.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param string $name The name of the lock to check.
+	 * @return bool True if the lock name is supported, false otherwise.
+	 */
+	private static function is_supported_lock_name( string $name ): bool {
+		if ( in_array( $name, self::SUPPORTED_LOCK_NAMES, true ) ) {
+			return true;
+		}
+
+		foreach ( self::SUPPORTED_LOCK_PREFIXES as $lock_prefix ) {
+			if ( str_starts_with( $name, $lock_prefix ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 }
