@@ -127,7 +127,7 @@ class Migrate_Payment_Methods_From_DB_To_PMC_Upgrade_Test extends WP_UnitTestCas
 			'klarna'     => 'off',
 			'link'       => 'off',
 			'apple_pay'  => 'on',
-			'google_pay' => 'on',
+			'google_pay' => 'off',
 		];
 		$this->http      = new WC_Stripe_Upgrade_HTTP_Fake( $events, '2026-03-25.dahlia', $pmc_preferences );
 		add_filter( 'pre_http_request', [ $this->http, 'intercept' ], 1, 3 );
@@ -174,7 +174,7 @@ class Migrate_Payment_Methods_From_DB_To_PMC_Upgrade_Test extends WP_UnitTestCas
 				'klarna'     => [ 'display_preference' => [ 'preference' => 'off' ] ],
 				'link'       => [ 'display_preference' => [ 'preference' => 'off' ] ],
 				'apple_pay'  => [ 'display_preference' => [ 'preference' => 'on' ] ],
-				'google_pay' => [ 'display_preference' => [ 'preference' => 'on' ] ],
+				'google_pay' => [ 'display_preference' => [ 'preference' => 'off' ] ],
 			],
 		];
 
