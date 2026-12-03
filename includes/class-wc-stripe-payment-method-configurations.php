@@ -1086,7 +1086,17 @@ class WC_Stripe_Payment_Method_Configurations {
 			if ( ! is_object( $response ) || is_wp_error( $response ) || ! empty( $response->error ) || ! is_array( $response->data ?? null ) ) {
 				return new WP_Error( 'pmc_unavailable', __( 'Unable to compare payment methods with Stripe. Please try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 502 ] );
 			}
-			[ 'pmc' => $configuration ] = self::select_platform_or_fallback_pmc( $response->data );
+			// An inactive platform child would win selection ahead of an active one and then fail
+			// validation on every retry, so only active configurations are review candidates.
+			$candidates                 = array_values(
+				array_filter(
+					$response->data,
+					function ( $configuration ) {
+						return is_object( $configuration ) && true === ( $configuration->active ?? false );
+					}
+				)
+			);
+			[ 'pmc' => $configuration ] = self::select_platform_or_fallback_pmc( $candidates );
 		}
 		if ( ! self::is_valid_configuration( $configuration ) ) {
 			return new WP_Error( 'pmc_unavailable', __( 'No usable Stripe payment method configuration is available.', 'woocommerce-gateway-stripe' ), [ 'status' => 502 ] );

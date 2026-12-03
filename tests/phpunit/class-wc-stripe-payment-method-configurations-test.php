@@ -2391,6 +2391,24 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 		$this->assertNotNull( WC_Stripe_Database_Cache::get( WC_Stripe_Payment_Method_Configurations::FETCH_FAILURE_COOLDOWN_CACHE_KEY ) );
 	}
 
+	/**
+	 * An inactive platform child must not shadow an active one: selecting it would fail
+	 * validation on every retry with the same list.
+	 */
+	public function test_review_skips_inactive_configurations(): void {
+		$this->configure_sync_settings();
+		$inactive         = $this->sync_configuration( [ 'card' ] );
+		$inactive->active = false;
+		$active           = $this->sync_configuration( [ 'card', 'klarna' ] );
+		$active->id       = 'pmc_active_child';
+		$this->mock_get_payment_method_configurations_response( (object) [ 'data' => [ $inactive, $active ] ] );
+
+		$review = WC_Stripe_Payment_Method_Configurations::get_sync_review();
+
+		$this->assertSame( 'pmc_active_child', $review['configuration_id'] );
+		$this->assertTrue( $review['differs'] );
+	}
+
 	public function test_off_state_comparison_does_not_modify_settings(): void {
 		$this->configure_sync_settings();
 		$before                = WC_Stripe_Helper::get_stripe_settings();
