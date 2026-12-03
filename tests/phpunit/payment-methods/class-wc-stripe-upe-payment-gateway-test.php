@@ -9094,6 +9094,69 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
+	 * A card change must prefill the selected subscription's address without exposing another customer's details.
+	 *
+	 * @since x.x.x
+	 * @dataProvider provide_subscription_billing_prefill
+	 * @param string $scenario Subscription ownership or lookup result.
+	 */
+	public function test_javascript_params_prefills_subscription_billing( string $scenario ): void {
+		$original_get          = $_GET;
+		$original_user_id      = get_current_user_id();
+		$original_customer     = WC()->customer;
+		$original_subscription = WC_Subscriptions::$wcs_get_subscription;
+		$owner_id              = self::factory()->user->create( [ 'role' => 'customer' ] );
+		$current_user_id       = 'guest' === $scenario ? 0 : $owner_id;
+		if ( 'other' === $scenario ) {
+			$current_user_id = self::factory()->user->create( [ 'role' => 'customer' ] );
+		}
+		wp_set_current_user( $current_user_id );
+		WC()->customer = new WC_Customer( $current_user_id );
+		WC()->customer->set_billing_email( 'profile@example.com' );
+		WC()->customer->set_billing_address_1( 'Profile street' );
+
+		$subscription = new WC_Subscription( WC_Helper_Order::create_order( $owner_id )->get_id() );
+		$subscription->set_billing_email( 'subscription@example.com' );
+		$subscription->set_billing_address_1( 'Subscription street' );
+		$subscription->save();
+		$_GET['change_payment_method'] = $subscription->get_id();
+		WC_Subscriptions::set_wcs_get_subscription(
+			static function ( $id ) use ( $subscription, $scenario ) {
+				return 'missing' !== $scenario && $subscription->get_id() === $id ? $subscription : false;
+			}
+		);
+		$gateway = $this->getMockBuilder( WC_Stripe_UPE_Payment_Gateway::class )
+			->onlyMethods( [ 'is_changing_payment_method_for_subscription', 'is_subscription_item_in_cart' ] )
+			->getMock();
+		$gateway->method( 'is_changing_payment_method_for_subscription' )->willReturn( true );
+		$gateway->method( 'is_subscription_item_in_cart' )->willReturn( false );
+		$this->set_stripe_account_data( [ 'country' => 'US' ] );
+		try {
+			$params = $gateway->javascript_params();
+			$this->assertSame( 'owner' === $scenario ? 'subscription@example.com' : 'profile@example.com', $params['customerBillingData']['email'] );
+			$this->assertSame( 'owner' === $scenario ? 'Subscription street' : 'Profile street', $params['customerBillingData']['address']['line1'] );
+		} finally {
+			$_GET                                   = $original_get;
+			WC()->customer                          = $original_customer;
+			WC_Subscriptions::$wcs_get_subscription = $original_subscription;
+			wp_set_current_user( $original_user_id );
+		}
+	}
+
+	/**
+	 * @since x.x.x
+	 * @return array
+	 */
+	public function provide_subscription_billing_prefill(): array {
+		return [
+			'owner with a different profile address' => [ 'owner' ],
+			'another customer'                       => [ 'other' ],
+			'logged out'                             => [ 'guest' ],
+			'subscription not found'                 => [ 'missing' ],
+		];
+	}
+
+	/**
 	 * @dataProvider provide_javascript_params_cart_totals
 	 */
 	public function test_javascript_params_for_cart_total( string $total, ?int $expected_amount ): void {
