@@ -181,6 +181,12 @@ export async function maybeUpdateAdaptivePricingCheckoutSession() {
 	}
 
 	const generation = ++adaptivePricingSyncGeneration;
+	// WooCommerce's expired-session response removes the form, so there is nothing to resync.
+	// Checked after the bump so an in-flight resync is discarded too.
+	if ( ! document.querySelector( 'form.checkout' ) ) {
+		return;
+	}
+
 	const nativeSession = getNativeCheckoutSessionData();
 	// Only an element that actually holds a session can go stale. A store that fell back to
 	// standard elements has nothing to resync, so it must not be warned about a stale total.
