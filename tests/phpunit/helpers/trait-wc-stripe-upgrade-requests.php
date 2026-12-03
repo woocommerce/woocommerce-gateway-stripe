@@ -111,7 +111,12 @@ trait WC_Stripe_Upgrade_Requests {
 			delete_option( $name );
 		}
 		foreach ( [ 'live', 'test' ] as $mode ) {
-			foreach ( [ 'account', 'payment_method_configuration', 'webhook_status' ] as $key ) {
+			foreach ( [
+				WC_Stripe_Account::ACCOUNT_CACHE_KEY,
+				'payment_method_configuration',
+				'webhook_status',
+				WC_Stripe_Payment_Method_Configurations::FETCH_FAILURE_COOLDOWN_CACHE_KEY,
+			] as $key ) {
 				WC_Stripe_Database_Cache::delete_with_mode( $key, $mode );
 			}
 		}
