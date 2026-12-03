@@ -92,7 +92,7 @@ class WC_Stripe_Upgrade_HTTP_Fake {
 					]
 				);
 				$this->webhooks[ $mode ][ $id ] = $response;
-			} elseif ( 0 === strpos( $path, '/v1/webhook_endpoints/' ) && isset( $this->webhooks[ $mode ][ basename( $path ) ] ) ) {
+			} elseif ( '/v1/webhook_endpoints/' . basename( $path ) === $path && isset( $this->webhooks[ $mode ][ basename( $path ) ] ) ) {
 				$id = basename( $path );
 				if ( 'GET' === $method ) {
 					$response = $this->webhooks[ $mode ][ $id ];
