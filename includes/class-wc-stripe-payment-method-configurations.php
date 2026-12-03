@@ -989,6 +989,13 @@ class WC_Stripe_Payment_Method_Configurations {
 		self::sync_payment_methods_to_settings( self::get_payment_method_configuration_from_cache() );
 	}
 
+	/**
+	 * Fingerprint of the connection the review was built against.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @return string
+	 */
 	private static function connection_context(): string {
 		$settings = WC_Stripe_Helper::get_stripe_settings();
 		$prefix   = 'yes' === ( $settings['testmode'] ?? 'no' ) ? 'test_' : '';
@@ -998,6 +1005,8 @@ class WC_Stripe_Payment_Method_Configurations {
 	/**
 	 * Confirmation requires a complete configuration for the current Stripe mode.
 	 *
+	 * @since x.x.x
+	 * @version x.x.x
 	 * @param mixed $configuration Stripe response.
 	 * @phpstan-assert-if-true \stdClass $configuration
 	 */
@@ -1009,6 +1018,14 @@ class WC_Stripe_Payment_Method_Configurations {
 			&& in_array( $configuration->card->display_preference->value ?? null, [ 'on', 'off' ], true );
 	}
 
+	/**
+	 * Normalizes the locally saved selections for comparison.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @param array $settings Stripe settings array.
+	 * @return array
+	 */
 	private static function local_selections( array $settings ): array {
 		$methods = $settings['upe_checkout_experience_accepted_payments'] ?? [ WC_Stripe_Payment_Methods::CARD ];
 		$methods = is_array( $methods ) ? array_values( array_intersect( array_keys( WC_Stripe_UPE_Payment_Gateway::UPE_AVAILABLE_METHODS ), array_filter( $methods, 'is_string' ) ) ) : [];
@@ -1019,6 +1036,14 @@ class WC_Stripe_Payment_Method_Configurations {
 		];
 	}
 
+	/**
+	 * Normalizes a Stripe configuration's selections for comparison.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @param object $configuration Payment method configuration returned by Stripe.
+	 * @return array
+	 */
 	private static function configuration_selections( object $configuration ): array {
 		$methods = [];
 		foreach ( (array) $configuration as $id => $method ) {
@@ -1037,6 +1062,8 @@ class WC_Stripe_Payment_Method_Configurations {
 	/**
 	 * Bypass cached discovery without changing selection bookkeeping.
 	 *
+	 * @since x.x.x
+	 * @version x.x.x
 	 * @return \stdClass|WP_Error
 	 */
 	private static function retrieve_review_configuration() {
@@ -1056,6 +1083,15 @@ class WC_Stripe_Payment_Method_Configurations {
 		return $configuration;
 	}
 
+	/**
+	 * Builds the comparison payload shown to the merchant.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @param object $configuration Validated payment method configuration.
+	 * @param array  $settings      Stripe settings array.
+	 * @return array
+	 */
 	private static function review_data( object $configuration, array $settings ): array {
 		$local  = self::local_selections( $settings );
 		$stripe = self::configuration_selections( $configuration );
@@ -1080,6 +1116,7 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * Compare persisted local choices without adopting the remote configuration.
 	 *
 	 * @since x.x.x
+	 * @version x.x.x
 	 * @return array|WP_Error
 	 */
 	public static function get_sync_review() {
@@ -1091,6 +1128,8 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * Builds the comparison and keeps the configuration it was derived from, so a caller that
 	 * goes on to write to Stripe does not have to fetch the same configuration a second time.
 	 *
+	 * @since x.x.x
+	 * @version x.x.x
 	 * @return array{review: array, configuration: \stdClass|null}|WP_Error
 	 */
 	private static function build_sync_review() {
@@ -1120,6 +1159,7 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * Resolve a reviewed difference, then activate synchronization after verification.
 	 *
 	 * @since x.x.x
+	 * @version x.x.x
 	 * @param string $source Either woocommerce or stripe.
 	 * @param string $revision Revision returned by get_sync_review().
 	 * @return true|WP_Error
