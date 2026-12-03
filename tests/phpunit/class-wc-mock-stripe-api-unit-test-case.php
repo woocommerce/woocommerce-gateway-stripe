@@ -31,13 +31,17 @@ abstract class WC_Mock_Stripe_API_Unit_Test_Case extends WP_UnitTestCase {
 	 */
 	private $original_account = null;
 
+	/** @var WC_Stripe_Webhook_Settings */
+	private $original_webhook_settings;
+
 	/**
 	 * Set up.
 	 */
 	public function set_up() {
 		parent::set_up();
-		$this->original_account = WC_Stripe::get_instance()->account;
-		$this->stripe_api       = $this->createMock( WC_Stripe_API::class );
+		$this->original_account          = WC_Stripe::get_instance()->account;
+		$this->original_webhook_settings = WC_Stripe::get_instance()->webhook_settings;
+		$this->stripe_api                = $this->createMock( WC_Stripe_API::class );
 		$this->stripe_api->method( 'get_payment_method_configurations' )->willReturnCallback(
 			function () {
 				return $this->payment_method_configurations_response;
@@ -60,6 +64,8 @@ abstract class WC_Mock_Stripe_API_Unit_Test_Case extends WP_UnitTestCase {
 			$this->original_account            = null;
 		}
 
+		WC_Stripe::get_instance()->webhook_settings = $this->original_webhook_settings;
+
 		parent::tear_down();
 		$this->reset_payment_method_configuration_state();
 		// Restore the real API singleton: the mock's stub closure is bound to this test case, so
@@ -75,6 +81,8 @@ abstract class WC_Mock_Stripe_API_Unit_Test_Case extends WP_UnitTestCase {
 		WC_Stripe_Payment_Method_Configurations::clear_payment_method_configuration_cache();
 		WC_Stripe_Database_Cache::delete_with_mode( WC_Stripe_Payment_Method_Configurations::CONFIGURATION_CACHE_KEY, 'test' );
 		WC_Stripe_Database_Cache::delete_with_mode( WC_Stripe_Payment_Method_Configurations::CONFIGURATION_CACHE_KEY, 'live' );
+		WC_Stripe_Database_Cache::delete_with_mode( WC_Stripe_Payment_Method_Configurations::FETCH_FAILURE_COOLDOWN_CACHE_KEY, 'test' );
+		WC_Stripe_Database_Cache::delete_with_mode( WC_Stripe_Payment_Method_Configurations::FETCH_FAILURE_COOLDOWN_CACHE_KEY, 'live' );
 		delete_option( WC_Stripe_Payment_Method_Configurations::FETCH_COOLDOWN_OPTION_KEY );
 	}
 
@@ -108,12 +116,13 @@ abstract class WC_Mock_Stripe_API_Unit_Test_Case extends WP_UnitTestCase {
 	/**
 	 * Mock the payment method configurations.
 	 *
-	 * @param array $enabled_payment_method_ids
-	 * @param array $disabled_payment_method_ids
+	 * @param array $enabled_payment_method_ids  The payment method IDs to set as enabled.
+	 * @param array $disabled_payment_method_ids The payment method IDs to set as disabled.
+	 * @param string $mock_pmc_id                The ID to use for the mocked payment method configuration.
 	 */
-	protected function mock_payment_method_configurations( $enabled_payment_method_ids = [], $disabled_payment_method_ids = [] ) {
+	protected function mock_payment_method_configurations( $enabled_payment_method_ids = [], $disabled_payment_method_ids = [], string $mock_pmc_id = 'pmc_abcdef' ): void {
 		$payment_method_configuration = [
-			'id'       => 'pmc_abcdef',
+			'id'       => $mock_pmc_id,
 			'object'   => 'payment_method_configuration',
 			'active'   => true,
 			'parent'   => WC_Stripe_Payment_Method_Configurations::TEST_MODE_CONFIGURATION_PARENT_ID,
@@ -151,7 +160,7 @@ abstract class WC_Mock_Stripe_API_Unit_Test_Case extends WP_UnitTestCase {
 	protected function set_stripe_account_data( $account_data ) {
 		WC_Stripe::get_instance()->account = $this->getMockBuilder( 'WC_Stripe_Account' )
 												->disableOriginalConstructor()
-												->setMethods( [ 'get_cached_account_data' ] )
+												->onlyMethods( [ 'get_cached_account_data' ] )
 												->getMock();
 		WC_Stripe::get_instance()->account->method( 'get_cached_account_data' )->willReturn( $account_data );
 	}

@@ -44,43 +44,11 @@ class WC_Stripe_Account {
 	public const STATUS_RESTRICTED      = 'restricted';
 
 	/**
-	 * List of webhook events that this plugin listens to.
-	 * Based on WC_Stripe_Webhook_Handler::process_webhook()
-	 */
-	public const WEBHOOK_EVENTS = [
-		'account.updated',
-		'source.chargeable',
-		'source.canceled',
-		'charge.succeeded',
-		'charge.failed',
-		'charge.captured',
-		'charge.dispute.created',
-		'charge.dispute.closed',
-		'charge.refunded',
-		'charge.refund.updated',
-		'review.opened',
-		'review.closed',
-		'payment_intent.processing',
-		'payment_intent.succeeded',
-		'payment_intent.payment_failed',
-		'payment_intent.amount_capturable_updated',
-		'payment_intent.requires_action',
-		'setup_intent.succeeded',
-		'setup_intent.setup_failed',
-		'checkout.session.completed',
-		'checkout.session.expired',
-		'checkout.session.async_payment_succeeded',
-		'checkout.session.async_payment_failed',
-	];
-
-	/**
-	 * The webhook status cache key.
+	 * Retained for callers that read webhook events from the account class.
 	 *
-	 * @internal
-	 *
-	 * @var string
+	 * @deprecated 11.3.0 Use WC_Stripe_Webhook_Settings::WEBHOOK_EVENTS instead.
 	 */
-	protected const WEBHOOK_STATUS_CACHE_KEY = 'webhook_status';
+	public const WEBHOOK_EVENTS = WC_Stripe_Webhook_Settings::WEBHOOK_EVENTS;
 
 	/**
 	 * The Stripe connect instance.
@@ -202,8 +170,8 @@ class WC_Stripe_Account {
 	 * Wipes the cached webhook status for both modes.
 	 */
 	private function clear_webhook_status_cache(): void {
-		WC_Stripe_Database_Cache::delete_with_mode( self::WEBHOOK_STATUS_CACHE_KEY, 'live' );
-		WC_Stripe_Database_Cache::delete_with_mode( self::WEBHOOK_STATUS_CACHE_KEY, 'test' );
+		WC_Stripe_Database_Cache::delete_with_mode( WC_Stripe_Webhook_Settings::WEBHOOK_STATUS_CACHE_KEY, 'live' );
+		WC_Stripe_Database_Cache::delete_with_mode( WC_Stripe_Webhook_Settings::WEBHOOK_STATUS_CACHE_KEY, 'test' );
 	}
 
 	/**
@@ -326,304 +294,73 @@ class WC_Stripe_Account {
 	}
 
 	/**
-	 * Configures webhooks for the account.
+	 * Compatibility adapter for existing account-level webhook status callers.
 	 *
-	 * @param string $mode The mode to configure webhooks for. Either 'live' or 'test'. Default is 'live'.
-	 *
-	 * @throws Exception If there was a problem setting up the webhooks.
-	 * @return object The response from the API.
-	 */
-	public function configure_webhooks( $mode = 'live' ) {
-
-		$request = [
-			'enabled_events' => self::WEBHOOK_EVENTS,
-			'url'            => WC_Stripe_Helper::get_webhook_url(),
-			'api_version'    => self::get_webhooks_api_version(),
-		];
-
-		$response = WC_Stripe_API::request( $request, 'webhook_endpoints', 'POST' );
-
-		if ( isset( $response->error->message ) ) {
-			// Translators: %s is the error message from the Stripe API.
-			throw new Exception( sprintf( __( 'There was a problem setting up your webhooks. %s', 'woocommerce-gateway-stripe' ), $response->error->message ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-		}
-
-		if ( ! isset( $response->secret, $response->id ) ) {
-			throw new Exception( __( 'There was a problem setting up your webhooks, please try again later.', 'woocommerce-gateway-stripe' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-		}
-
-		// Delete any previously configured webhooks. Exclude the current webhook ID from the deletion.
-		$this->delete_previously_configured_webhooks( $response->id );
-
-		$settings = WC_Stripe_Helper::get_stripe_settings();
-
-		$webhook_secret_setting = 'live' === $mode ? 'webhook_secret' : 'test_webhook_secret';
-		$webhook_data_setting   = 'live' === $mode ? 'webhook_data' : 'test_webhook_data';
-
-		// Save the Webhook secret and ID.
-		$settings[ $webhook_secret_setting ] = wc_clean( $response->secret );
-		$settings[ $webhook_data_setting ]   = [
-			'id'     => wc_clean( $response->id ),
-			'url'    => wc_clean( $response->url ),
-			'secret' => WC_Stripe_API::get_secret_key(),
-		];
-
-		WC_Stripe_Helper::update_main_stripe_settings( $settings );
-
-		// After reconfiguring webhooks, clear the webhook state.
-		WC_Stripe_Webhook_State::clear_state();
-
-		return $response;
-	}
-
-	/**
-	 * Deletes any previously configured webhooks that are sent to the current site's webhook URL.
-	 *
-	 * @param string $exclude_webhook_id Webhook ID to exclude from deletion.
-	 */
-	public function delete_previously_configured_webhooks( $exclude_webhook_id = '' ) {
-		$webhooks = $this->stripe_api::retrieve( 'webhook_endpoints' );
-
-		if ( is_wp_error( $webhooks ) || ! isset( $webhooks->data ) || empty( $webhooks->data ) ) {
-			return;
-		}
-
-		$webhook_url = WC_Stripe_Helper::get_webhook_url();
-
-		WC_Stripe_Logger::info(
-			$exclude_webhook_id ? "Deleting all webhooks sent to {$webhook_url} except for {$exclude_webhook_id}" : "Deleting all webhooks sent to {$webhook_url}"
-		);
-
-		foreach ( $webhooks->data as $webhook ) {
-			if ( ! isset( $webhook->id, $webhook->url ) ) {
-				continue;
-			}
-
-			// Skip the webhook we're excluding from deletion.
-			if ( $exclude_webhook_id && $webhook->id === $exclude_webhook_id ) {
-				continue;
-			}
-
-			// Delete the webhook if it matches the current site's webhook URL.
-			if ( WC_Stripe_Helper::is_webhook_url( $webhook->url, $webhook_url ) ) {
-				$this->stripe_api::request(
-					[],
-					"webhook_endpoints/{$webhook->id}",
-					'DELETE'
-				);
-				WC_Stripe_Logger::info( "Deleted webhook {$webhook->id} because it was being sent to this site's webhook URL." );
-			}
-		}
-	}
-
-	/**
-	 * Decommissions a previously configured webhook endpoint when the secret key that
-	 * created it is being removed or replaced.
-	 *
-	 * @param mixed  $webhook_data   The previously stored webhook data. Expected to contain 'id' and 'secret'.
-	 * @param string $new_secret_key The secret key that is about to be saved. Empty when disconnecting.
-	 *
-	 * @return bool True if a webhook was decommissioned, false otherwise.
-	 */
-	public function maybe_decommission_webhook( $webhook_data, $new_secret_key ): bool {
-		// Nothing to delete unless we have a stored webhook ID and the secret key that created it.
-		if ( ! is_array( $webhook_data ) || empty( $webhook_data['id'] ) || empty( $webhook_data['secret'] ) ) {
-			return false;
-		}
-
-		// Only decommission when the secret key is being removed or has changed.
-		if ( ! empty( $new_secret_key ) && $new_secret_key === $webhook_data['secret'] ) {
-			return false;
-		}
-
-		try {
-			// Authenticate with the secret key that created the webhook so the deletion
-			// hits the originally connected account.
-			WC_Stripe_API::set_secret_key( $webhook_data['secret'] );
-			$this->stripe_api::request( [], 'webhook_endpoints/' . $webhook_data['id'], 'DELETE' );
-
-			WC_Stripe_Logger::info( "Decommissioned previously configured webhook {$webhook_data['id']} before saving new keys." );
-		} catch ( Exception $e ) {
-			// A failure here must not abort the connection flow, so we log and report that nothing was decommissioned.
-			WC_Stripe_Logger::error(
-				"Failed to decommission previously configured webhook {$webhook_data['id']}.",
-				[ 'error_message' => $e->getMessage() ]
-			);
-			return false;
-		} finally {
-			// Reset the key so later calls re-resolve it from the freshly saved settings.
-			WC_Stripe_API::set_secret_key( '' );
-		}
-
-		return true;
-	}
-
-	/**
-	 * Determine if the webhook is enabled by checking with Stripe.
-	 *
+	 * @deprecated 11.3.0 Use WC_Stripe_Webhook_Settings::is_webhook_enabled() instead.
 	 * @return bool
 	 */
 	public function is_webhook_enabled() {
-		$stripe_settings = WC_Stripe_Helper::get_stripe_settings();
-		$is_testmode     = ( ! empty( $stripe_settings['testmode'] ) && 'yes' === $stripe_settings['testmode'] ) ? true : false;
-		$key             = $is_testmode ? 'test_webhook_data' : 'webhook_data';
+		_deprecated_function( __METHOD__, '11.3.0', 'WC_Stripe_Webhook_Settings::is_webhook_enabled()' );
 
-		if ( empty( $stripe_settings[ $key ]['id'] ) || empty( $stripe_settings[ $key ]['secret'] ) ) {
-			return false;
-		}
-
-		// Check if we have a cached status.
-		$cached_status = WC_Stripe_Database_Cache::get( self::WEBHOOK_STATUS_CACHE_KEY );
-		if ( null !== $cached_status ) {
-			return 'enabled' === $cached_status;
-		}
-
-		try {
-			$webhook_id     = $stripe_settings[ $key ]['id'];
-			$webhook_secret = $stripe_settings[ $key ]['secret'];
-			WC_Stripe_API::set_secret_key( $webhook_secret );
-			$webhook = $this->stripe_api::request( [], 'webhook_endpoints/' . $webhook_id, 'GET' );
-
-			// Cache the status for 2 hours.
-			$webhook_status = ! empty( $webhook->status ) && 'enabled' === $webhook->status ?
-				'enabled' :
-				'disabled';
-			WC_Stripe_Database_Cache::set( self::WEBHOOK_STATUS_CACHE_KEY, $webhook_status, 2 * HOUR_IN_SECONDS );
-
-			return 'enabled' === $webhook_status;
-		} catch ( Exception $e ) {
-			WC_Stripe_Logger::error( 'Unable to determine webhook status', [ 'error_message' => $e->getMessage() ] );
-			return false;
-		} finally {
-			// Ensure the secret key is reset to ensure non-webhook API calls use the correct key.
-			WC_Stripe_API::set_secret_key( '' );
-		}
+		return WC_Stripe::get_instance()->webhook_settings->is_webhook_enabled();
 	}
 
 	/**
-	 * Checks if the enabled events in an existing webhook differ from our desired events.
+	 * Keeps legacy notice lookups available without requiring a service instance.
 	 *
-	 * @param object $existing_webhook The existing webhook object from Stripe.
-	 * @return bool True if events differ, false if they match.
+	 * @deprecated 11.3.0 Use WC_Stripe_Webhook_Settings::get_webhook_missing_notice_option() instead.
 	 */
-	private function do_webhook_events_differ( $existing_webhook ) {
-		$desired_events = self::WEBHOOK_EVENTS;
-		sort( $desired_events );
-		$existing_events = $existing_webhook->enabled_events;
-		sort( $existing_events );
+	public static function get_webhook_missing_notice_option( string $mode ): string {
+		_deprecated_function( __METHOD__, '11.3.0', 'WC_Stripe_Webhook_Settings::get_webhook_missing_notice_option()' );
 
-		return $desired_events !== $existing_events;
+		return WC_Stripe_Webhook_Settings::get_webhook_missing_notice_option( $mode );
 	}
 
 	/**
-	 * Checks if the API version of an existing webhook differs from our desired API version.
+	 * Keeps legacy notice lookups available without requiring a service instance.
 	 *
-	 * @param object $existing_webhook The existing webhook object from Stripe.
-	 * @return bool True if API version differs, false if they match.
+	 * @deprecated 11.3.0 Use WC_Stripe_Webhook_Settings::get_webhook_manual_secret_notice_option() instead.
 	 */
-	private function does_webhooks_api_version_differ( $existing_webhook ): bool {
-		return self::get_webhooks_api_version() !== $existing_webhook->api_version; // @phpstan-ignore property.notFound
+	public static function get_webhook_manual_secret_notice_option( string $mode ): string {
+		_deprecated_function( __METHOD__, '11.3.0', 'WC_Stripe_Webhook_Settings::get_webhook_manual_secret_notice_option()' );
+
+		return WC_Stripe_Webhook_Settings::get_webhook_manual_secret_notice_option( $mode );
 	}
 
 	/**
-	 * Returns the API version for the webhooks.
+	 * Compatibility adapter for existing account-level webhook setup callers.
 	 *
-	 * @return string The API version.
+	 * @deprecated 11.3.0 Use WC_Stripe_Webhook_Settings::maybe_autoconfigure_webhooks() instead.
+	 * @param string $mode Either 'live' or 'test'.
+	 * @return stdClass
 	 */
-	private static function get_webhooks_api_version(): string {
-		$version = WC_Stripe_API::STRIPE_API_VERSION;
+	public function configure_webhooks( $mode = 'live' ) {
+		_deprecated_function( __METHOD__, '11.3.0', 'WC_Stripe_Webhook_Settings::maybe_autoconfigure_webhooks()' );
 
-		/**
-		 * Agentic Commerce uses a different API version for webhooks.
-		 *
-		 * This method should be removed once we switch to
-		 * AGENTIC_COMMERCE_API_VERSION or higher.
-		 */
-		if ( WC_Stripe_Feature_Flags::is_agentic_commerce_enabled() ) {
-			$version = WC_Stripe_API::AGENTIC_COMMERCE_API_VERSION;
-		}
-
-		return $version;
+		return WC_Stripe::get_instance()->webhook_settings->maybe_autoconfigure_webhooks(
+			'live' === $mode ? 'live' : 'test',
+			true
+		);
 	}
 
 	/**
-	 * Gets the existing webhook for the site's URL.
+	 * A failure in one mode must not prevent legacy callers from updating the other.
 	 *
-	 * @return object|false The webhook object if found, false otherwise.
-	 */
-	public function get_existing_webhook() {
-		$webhooks = WC_Stripe_API::retrieve( 'webhook_endpoints' );
-
-		if ( is_wp_error( $webhooks ) || ! isset( $webhooks->data ) ) {
-			return false;
-		}
-
-		$webhook_url = WC_Stripe_Helper::get_webhook_url();
-
-		foreach ( $webhooks->data as $webhook ) {
-			if ( isset( $webhook->url ) && WC_Stripe_Helper::is_webhook_url( $webhook->url, $webhook_url ) ) {
-				return $webhook;
-			}
-		}
-
-		return false;
-	}
-
-	/**
-	 * Reconfigures webhooks during plugin update or when admin enables Adaptive Pricing in the settings.
-	 * This ensures webhooks are updated with any new events that may have been added.
-	 * Only reconfigures if there's an existing webhook and its events differ from desired events.
-	 *
-	 * @param string $update_type The type of update that is happening. Default is 'plugin'.
-	 * Possible values are:
-	 *  - 'plugin': Reconfigures webhooks during plugin update.
-	 *  - 'settings': Reconfigures webhooks when Adaptive Pricing is enabled in the settings.
+	 * @deprecated 11.3.0 Use WC_Stripe_Webhook_Settings::maybe_autoconfigure_webhooks() instead.
+	 * @param string $update_type Retained for compatibility with existing callers.
 	 * @return void
 	 */
 	public function maybe_reconfigure_webhooks_on_update( string $update_type = 'plugin' ) {
-		$settings = WC_Stripe_Helper::get_stripe_settings();
-		$modes    = [ 'live', 'test' ];
+		_deprecated_function( __METHOD__, '11.3.0', 'WC_Stripe_Webhook_Settings::maybe_autoconfigure_webhooks()' );
 
-		foreach ( $modes as $mode ) {
-			$secret_key_setting = 'live' === $mode ? 'secret_key' : 'test_secret_key';
-			$secret_key         = $settings[ $secret_key_setting ] ?? '';
-
-			if ( empty( $secret_key ) ) {
-				continue;
-			}
-
+		foreach ( [ 'live', 'test' ] as $mode ) {
 			try {
-				// Set the API key for this mode
-				$previous_secret = WC_Stripe_API::get_secret_key();
-				WC_Stripe_API::set_secret_key( $secret_key );
-
-				// Check for existing webhook
-				$existing_webhook = $this->get_existing_webhook();
-
-				if ( ! $existing_webhook ) {
-					continue;
-				}
-
-				// Check if events differ
-				if (
-					! $this->do_webhook_events_differ( $existing_webhook )
-					&& ! $this->does_webhooks_api_version_differ( $existing_webhook )
-				) {
-					continue;
-				}
-
-				// Events differ, reconfigure webhook
-				WC_Stripe_Logger::info( "Webhook events need updating for {$mode} mode - reconfiguring." );
-				$this->configure_webhooks( $mode );
-				WC_Stripe_Logger::info( "Successfully reconfigured webhooks for {$mode} mode after {$update_type} update." );
-
+				WC_Stripe::get_instance()->webhook_settings->maybe_autoconfigure_webhooks( $mode );
 			} catch ( Exception $e ) {
-				WC_Stripe_Logger::error( "Failed to check/reconfigure webhooks for {$mode} mode", [ 'error_message' => $e->getMessage() ] );
-			} finally {
-				// Restore the previous secret key if we changed it
-				if ( isset( $previous_secret ) ) {
-					WC_Stripe_API::set_secret_key( $previous_secret );
-				}
+				WC_Stripe_Logger::error(
+					"Failed to check/reconfigure webhooks for {$mode} mode",
+					[ 'error_message' => $e->getMessage() ]
+				);
 			}
 		}
 	}

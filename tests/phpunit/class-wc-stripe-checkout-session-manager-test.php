@@ -80,6 +80,9 @@ class WC_Stripe_Checkout_Session_Manager_Test extends WP_UnitTestCase {
 				'pmc_enabled'                => 'yes',
 				'capture'                    => 'yes',
 				'testmode'                   => 'yes',
+				'test_publishable_key'       => 'pk_test_1234567890',
+				'test_secret_key'            => 'sk_test_1234567890',
+				'test_connection_type'       => 'connect',
 				'webhook_data'               => [
 					'id'     => 'we_live',
 					'secret' => 'whsec_live',
@@ -91,11 +94,15 @@ class WC_Stripe_Checkout_Session_Manager_Test extends WP_UnitTestCase {
 			]
 		);
 
+		// should_render_optimized_checkout() requires a connected store and resolved PMC ID.
+		WC_Stripe_Payment_Method_Configurations::clear_payment_method_configuration_cache();
+		PMC_Test_Helper::cache_mocked_configuration();
+
 		$reflection = new ReflectionProperty( WC_Stripe::class, 'stripe_gateway' );
 		$reflection->setAccessible( true );
 		$reflection->setValue( WC_Stripe::get_instance(), null );
 
-		$webhook_status_cache_key = WC_Stripe_Test_Helper::get_class_const_value( WC_Stripe_Account::class, 'WEBHOOK_STATUS_CACHE_KEY', 'string' );
+		$webhook_status_cache_key = WC_Stripe_Webhook_Settings::WEBHOOK_STATUS_CACHE_KEY;
 		// is_webhook_enabled() short-circuits on a cached status, so we don't hit the Stripe API here.
 		WC_Stripe_Database_Cache::set_with_mode( $webhook_status_cache_key, 'enabled', HOUR_IN_SECONDS, 'live' );
 		WC_Stripe_Database_Cache::set_with_mode( $webhook_status_cache_key, 'enabled', HOUR_IN_SECONDS, 'test' );
@@ -114,6 +121,7 @@ class WC_Stripe_Checkout_Session_Manager_Test extends WP_UnitTestCase {
 		WC_Deposits_Product_Manager::set_deposits_enabled( false );
 
 		return function () use ( $original_settings, $original_account, $reflection, $webhook_status_cache_key ): void {
+			WC_Stripe_Payment_Method_Configurations::clear_payment_method_configuration_cache();
 			WC_Stripe_Helper::update_main_stripe_settings( $original_settings );
 			WC_Stripe_Database_Cache::delete_with_mode( $webhook_status_cache_key, 'live' );
 			WC_Stripe_Database_Cache::delete_with_mode( $webhook_status_cache_key, 'test' );
@@ -191,6 +199,239 @@ class WC_Stripe_Checkout_Session_Manager_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Stripe expires a session 24 hours after creation while the record can outlive it, so an
+	 * unchanged cart must get a new session once Stripe's expiry has passed, and keep reusing one
+	 * that is still live. A record stored before expires_at was tracked is never assumed expired,
+	 * however old its context is.
+	 *
+	 * @dataProvider provide_synchronize_expiry_data
+	 *
+	 * @param int|null $expires_at_offset     Seconds from now that the first session expires at, or null when Stripe's response omits it.
+	 * @param int      $expected_create_count Number of sessions created across both synchronizations.
+	 * @param int      $context_age           Seconds to backdate the first session's context creation by.
+	 */
+	public function test_synchronize_recreates_session_only_once_it_has_expired( ?int $expires_at_offset, int $expected_create_count, int $context_age = 0 ): void {
+		$product = WC_Helper_Product::create_simple_product( true, [ 'regular_price' => 10 ] );
+		WC()->cart->add_to_cart( $product->get_id(), 1 );
+		WC()->cart->calculate_totals();
+
+		$create_count = 0;
+		$mock_request = static function ( $return_value, $parsed_args, $url ) use ( &$create_count, $expires_at_offset ) {
+			if ( ! str_starts_with( $url, 'https://api.stripe.com/v1/checkout/sessions' ) ) {
+				return $return_value;
+			}
+
+			if ( 'https://api.stripe.com/v1/checkout/sessions' !== $url ) {
+				// Only creates are expected; anything else (e.g. an update) fails the assertions below.
+				return new WP_Error( 'unexpected_request', "Unexpected Stripe request: $url" );
+			}
+
+			++$create_count;
+			$body = [
+				'id'            => "cs_test_expiry_{$create_count}",
+				'client_secret' => "cs_test_expiry_secret_{$create_count}",
+			];
+			if ( null !== $expires_at_offset ) {
+				$body['expires_at'] = 1 === $create_count ? time() + $expires_at_offset : time() + DAY_IN_SECONDS;
+			}
+
+			return [
+				'response' => 200,
+				'headers'  => [ 'Content-Type' => 'application/json' ],
+				'body'     => wp_json_encode( (object) $body ),
+			];
+		};
+		add_filter( 'pre_http_request', $mock_request, 10, 3 );
+
+		try {
+			$manager = new WC_Stripe_Checkout_Session_Manager();
+			$manager->synchronize();
+
+			if ( $context_age > 0 ) {
+				$context               = WC_Stripe_Checkout_Session_Context::get_context( 'cs_test_expiry_1' );
+				$context['created_at'] = time() - $context_age;
+				WC_Stripe_Checkout_Session_Context::set_context( 'cs_test_expiry_1', $context );
+			}
+
+			$second = $manager->synchronize();
+		} finally {
+			remove_filter( 'pre_http_request', $mock_request, 10 );
+			WC_Stripe_Checkout_Session_Context::delete_context( 'cs_test_expiry_1' );
+			WC_Stripe_Checkout_Session_Context::delete_context( 'cs_test_expiry_2' );
+		}
+
+		$this->assertSame( $expected_create_count, $create_count );
+		$this->assertSame( "cs_test_expiry_{$expected_create_count}", $second['session_id'] );
+		$this->assertSame( 'success', $second['status'] );
+	}
+
+	/**
+	 * Data provider for test_synchronize_recreates_session_only_once_it_has_expired().
+	 *
+	 * @return array
+	 */
+	public function provide_synchronize_expiry_data(): array {
+		return [
+			'expired session is recreated'        => [ -1, 2 ],
+			'live session is reused'              => [ HOUR_IN_SECONDS, 1 ],
+			'record without expires_at is reused' => [ null, 1, DAY_IN_SECONDS + 1 ],
+		];
+	}
+
+	/**
+	 * Mock Stripe Checkout Sessions: creates hand out sequential IDs, updates fail with the given
+	 * error, and a lookup answers with the given status.
+	 *
+	 * @param array       $update_error   Stripe error body returned for an update.
+	 * @param string|null $lookup         Status a lookup reports, 'missing' for a 404, or null for a failed request.
+	 * @param array       $requested_urls Receives every Checkout Session request as "METHOD url", in order.
+	 * @return callable The pre_http_request filter callback.
+	 */
+	private function mock_finished_session_stripe( array $update_error, ?string $lookup, array &$requested_urls ): callable {
+		$create_count = 0;
+
+		return static function ( $return_value, $parsed_args, $url ) use ( $update_error, $lookup, &$requested_urls, &$create_count ) {
+			if ( ! str_starts_with( $url, 'https://api.stripe.com/v1/checkout/sessions' ) ) {
+				return $return_value;
+			}
+
+			$method           = strtoupper( (string) ( $parsed_args['method'] ?? 'GET' ) );
+			$requested_urls[] = "$method $url";
+
+			if ( 'GET' === $method ) {
+				if ( null === $lookup ) {
+					return new WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' );
+				}
+
+				$is_missing = 'missing' === $lookup;
+				$body       = $is_missing
+					? [
+						'error' => [
+							'type'    => 'invalid_request_error',
+							'code'    => 'resource_missing',
+							'message' => 'No such checkout.session',
+						],
+					]
+					: [
+						'id'     => 'cs_test_finished_1',
+						'status' => $lookup,
+					];
+
+				return [
+					'response' => [ 'code' => $is_missing ? 404 : 200 ],
+					'headers'  => [ 'Content-Type' => 'application/json' ],
+					'body'     => wp_json_encode( $body ),
+				];
+			}
+
+			if ( 'https://api.stripe.com/v1/checkout/sessions' !== $url ) {
+				return [
+					'response' => [ 'code' => 400 ],
+					'headers'  => [ 'Content-Type' => 'application/json' ],
+					'body'     => wp_json_encode( [ 'error' => $update_error ] ),
+				];
+			}
+
+			++$create_count;
+
+			return [
+				'response' => [ 'code' => 200 ],
+				'headers'  => [ 'Content-Type' => 'application/json' ],
+				'body'     => wp_json_encode(
+					[
+						'id'            => "cs_test_finished_{$create_count}",
+						'client_secret' => "cs_test_finished_secret_{$create_count}",
+						'expires_at'    => time() + DAY_IN_SECONDS,
+					]
+				),
+			];
+		};
+	}
+
+	/**
+	 * Stripe rejects updates to a finished session with the same generic error as a bad parameter,
+	 * so a rejected update recreates the session only when a lookup says it is finished; any other
+	 * answer keeps the session and surfaces the error as before.
+	 *
+	 * @dataProvider provide_rejected_update_data
+	 *
+	 * @param string      $error_type      Stripe error type of the rejected update.
+	 * @param string|null $lookup          What a lookup of the session answers.
+	 * @param bool        $expect_lookup   Whether the session should be looked up.
+	 * @param bool        $expect_recreate Whether a new session should be created.
+	 */
+	public function test_rejected_update_recreates_session_only_when_stripe_reports_it_finished( string $error_type, ?string $lookup, bool $expect_lookup, bool $expect_recreate ): void {
+		$product = WC_Helper_Product::create_simple_product( true, [ 'regular_price' => 10 ] );
+		WC()->cart->add_to_cart( $product->get_id(), 1 );
+		WC()->cart->calculate_totals();
+
+		$requested_urls = [];
+		$mock_request   = $this->mock_finished_session_stripe(
+			[
+				'type'    => $error_type,
+				'message' => 'This Checkout Session is no longer active and cannot be updated.',
+			],
+			$lookup,
+			$requested_urls
+		);
+		add_filter( 'pre_http_request', $mock_request, 10, 3 );
+
+		$result    = null;
+		$exception = null;
+		try {
+			$manager = new WC_Stripe_Checkout_Session_Manager();
+			$manager->synchronize();
+
+			try {
+				$result = $manager->update_session( 'cs_test_finished_1' );
+			} catch ( WC_Stripe_Exception $e ) {
+				$exception = $e;
+			}
+		} finally {
+			remove_filter( 'pre_http_request', $mock_request, 10 );
+			WC_Stripe_Checkout_Session_Context::delete_context( 'cs_test_finished_1' );
+			WC_Stripe_Checkout_Session_Context::delete_context( 'cs_test_finished_2' );
+		}
+
+		$expected_urls = [
+			'POST https://api.stripe.com/v1/checkout/sessions',
+			'POST https://api.stripe.com/v1/checkout/sessions/cs_test_finished_1',
+		];
+		if ( $expect_lookup ) {
+			$expected_urls[] = 'GET https://api.stripe.com/v1/checkout/sessions/cs_test_finished_1';
+		}
+		if ( $expect_recreate ) {
+			$expected_urls[] = 'POST https://api.stripe.com/v1/checkout/sessions';
+		}
+		$this->assertSame( $expected_urls, $requested_urls );
+
+		if ( $expect_recreate ) {
+			$this->assertNull( $exception );
+			$this->assertSame( 'cs_test_finished_2', $result['session_id'] );
+			$this->assertSame( 'success', $result['status'] );
+		} else {
+			$this->assertInstanceOf( WC_Stripe_Exception::class, $exception );
+			$this->assertSame( 'cs_test_finished_1', WC()->session->get( 'wc_stripe_checkout_session' )['session_id'] );
+		}
+	}
+
+	/**
+	 * Data provider for test_rejected_update_recreates_session_only_when_stripe_reports_it_finished().
+	 *
+	 * @return array
+	 */
+	public function provide_rejected_update_data(): array {
+		return [
+			'expired session is recreated'       => [ 'invalid_request_error', 'expired', true, true ],
+			'completed session is recreated'     => [ 'invalid_request_error', 'complete', true, true ],
+			'missing session is recreated'       => [ 'invalid_request_error', 'missing', true, true ],
+			'open session keeps the error'       => [ 'invalid_request_error', 'open', true, false ],
+			'failed lookup keeps the error'      => [ 'invalid_request_error', null, true, false ],
+			'non-request error skips the lookup' => [ 'api_error', 'expired', false, false ],
+		];
+	}
+
+	/**
 	 * We must create checkout sessions using the merchant's Payment Method Configuration ID.
 	 *
 	 * @param string|null $configuration_id The cached PMC ID, or null when PMC is disabled or unavailable.
@@ -264,6 +505,236 @@ class WC_Stripe_Checkout_Session_Manager_Test extends WP_UnitTestCase {
 		return [
 			'configuration available'   => [ 'pmc_test_123' ],
 			'configuration unavailable' => [ null ],
+		];
+	}
+
+	/**
+	 * Test that we correctly supply the logged-in user state to the `wc_stripe_checkout_session_payment_intent_data`
+	 * filter, and correctly include saved payment method options for logged-in shoppers.
+	 *
+	 * @dataProvider provide_payment_intent_data_filter_context_data
+	 *
+	 * @param bool $logged_in Whether the shopper is logged in when the session is created.
+	 */
+	public function test_create_session_passes_login_context_to_payment_intent_data_filter( bool $logged_in ): void {
+		$product = WC_Helper_Product::create_simple_product( true, [ 'regular_price' => 12.34 ] );
+		WC()->cart->add_to_cart( $product->get_id(), 1 );
+		WC()->cart->calculate_totals();
+
+		$original_customer = WC()->customer;
+		if ( $logged_in ) {
+			$user_id = self::factory()->user->create();
+			wp_set_current_user( $user_id );
+			WC()->customer = new WC_Customer( $user_id );
+		}
+
+		$captured_context = null;
+		$captured_request = null;
+		$save_for_guests  = static function ( $payment_intent_data, $context ) use ( &$captured_context ) {
+			$captured_context = $context;
+			if ( ! $context['is_shopper_logged_in'] ) {
+				$payment_intent_data['setup_future_usage'] = 'off_session';
+			}
+			return $payment_intent_data;
+		};
+		$capture_body     = static function ( $request, $api ) use ( &$captured_request ) {
+			if ( 'checkout/sessions' === $api ) {
+				$captured_request = $request;
+			}
+			return $request;
+		};
+		$mock_response    = static function ( $return_value, $parsed_args, $url ) {
+			if ( false !== strpos( $url, '/v1/customers' ) ) {
+				$body = [ 'id' => 'cus_test_filter_context' ];
+			} elseif ( 'https://api.stripe.com/v1/checkout/sessions' === $url ) {
+				$body = [
+					'id'            => 'cs_test_filter_context',
+					'client_secret' => 'cs_test_filter_context_secret',
+				];
+			} else {
+				return $return_value;
+			}
+
+			return [
+				'response' => 200,
+				'headers'  => [ 'Content-Type' => 'application/json' ],
+				'body'     => wp_json_encode( (object) $body ),
+			];
+		};
+		add_filter( 'wc_stripe_checkout_session_payment_intent_data', $save_for_guests, 10, 2 );
+		add_filter( 'wc_stripe_request_body', $capture_body, 10, 2 );
+		add_filter( 'pre_http_request', $mock_response, 10, 3 );
+
+		try {
+			( new WC_Stripe_Checkout_Session_Manager() )->create_session();
+		} finally {
+			remove_filter( 'wc_stripe_checkout_session_payment_intent_data', $save_for_guests, 10 );
+			remove_filter( 'wc_stripe_request_body', $capture_body, 10 );
+			remove_filter( 'pre_http_request', $mock_response, 10 );
+			wp_set_current_user( 0 );
+			WC()->customer = $original_customer;
+			$product->delete( true );
+			WC()->cart->empty_cart();
+		}
+
+		$this->assertSame( [ 'is_shopper_logged_in' => $logged_in ], $captured_context );
+		$this->assertIsArray( $captured_request );
+		$this->assertSame( $logged_in, isset( $captured_request['saved_payment_method_options'] ) );
+		$this->assertSame( $logged_in ? null : 'off_session', $captured_request['payment_intent_data']['setup_future_usage'] ?? null );
+	}
+
+	/**
+	 * Data provider for {@see test_create_session_passes_login_context_to_payment_intent_data_filter()}.
+	 *
+	 * @return array
+	 */
+	public function provide_payment_intent_data_filter_context_data(): array {
+		return [
+			'guest'     => [ false ],
+			'logged in' => [ true ],
+		];
+	}
+
+	/**
+	 * Test that build_payment_intent_data() handles bad outputs from the filters that it supports.
+	 *
+	 * @dataProvider provide_build_payment_intent_data
+	 *
+	 * @param callable|null $metadata_filter    Callback for wc_stripe_payment_metadata, or null to leave it unfiltered.
+	 * @param callable|null $intent_data_filter Callback for wc_stripe_checkout_session_payment_intent_data, or null to leave it unfiltered.
+	 * @param array         $expected           Expected payment_intent_data, without the required metadata keys, which are always added.
+	 */
+	public function test_build_payment_intent_data( ?callable $metadata_filter, ?callable $intent_data_filter, array $expected ): void {
+		if ( null !== $metadata_filter ) {
+			add_filter( 'wc_stripe_payment_metadata', $metadata_filter );
+		}
+		if ( null !== $intent_data_filter ) {
+			add_filter( 'wc_stripe_checkout_session_payment_intent_data', $intent_data_filter );
+		}
+
+		try {
+			$payment_intent_data = ( new WC_Stripe_Checkout_Session_Manager() )->build_payment_intent_data();
+		} finally {
+			if ( null !== $metadata_filter ) {
+				remove_filter( 'wc_stripe_payment_metadata', $metadata_filter );
+			}
+			if ( null !== $intent_data_filter ) {
+				remove_filter( 'wc_stripe_checkout_session_payment_intent_data', $intent_data_filter );
+			}
+		}
+
+		$expected['metadata'] = array_merge(
+			$expected['metadata'],
+			[
+				'site_url'      => esc_url_raw( get_site_url() ),
+				'checkout_type' => WC_Stripe_Checkout_Session_Manager::ADAPTIVE_PRICING_CHECKOUT_TYPE,
+			]
+		);
+
+		$this->assertEquals( $expected, $payment_intent_data );
+	}
+
+	/**
+	 * Data provider for {@see test_build_payment_intent_data()}.
+	 *
+	 * @return array
+	 */
+	public function provide_build_payment_intent_data(): array {
+		$default = [ 'metadata' => [ 'payment_type' => 'single' ] ];
+
+		return [
+			'no filters'                                        => [ null, null, $default ],
+			'metadata filter adds a field'                      => [
+				static function ( $metadata ) {
+					return array_merge( $metadata, [ 'source' => 'test' ] );
+				},
+				null,
+				[
+					'metadata' => [
+						'payment_type' => 'single',
+						'source'       => 'test',
+					],
+				],
+			],
+			'metadata filter returns a non-array'               => [
+				static function () {
+					return 'invalid';
+				},
+				null,
+				$default,
+			],
+			'metadata filter drops required fields'             => [
+				static function () {
+					return [ 'source' => 'test' ];
+				},
+				null,
+				[ 'metadata' => [ 'source' => 'test' ] ],
+			],
+			'intent data filter adds a field'                   => [
+				null,
+				static function ( $payment_intent_data ) {
+					$payment_intent_data['statement_descriptor_suffix'] = 'TEST';
+					return $payment_intent_data;
+				},
+				[
+					'metadata'                    => [ 'payment_type' => 'single' ],
+					'statement_descriptor_suffix' => 'TEST',
+				],
+			],
+			'intent data filter returns a non-array'            => [
+				null,
+				static function () {
+					return null;
+				},
+				$default,
+			],
+			'intent data filter drops metadata'                 => [
+				null,
+				static function () {
+					return [ 'description' => 'Test order' ];
+				},
+				[
+					'description' => 'Test order',
+					'metadata'    => [ 'payment_type' => 'single' ],
+				],
+			],
+			'intent data filter returns non-array metadata'     => [
+				null,
+				static function ( $payment_intent_data ) {
+					$payment_intent_data['metadata'] = 'invalid';
+					return $payment_intent_data;
+				},
+				$default,
+			],
+			'intent data filter overwrites required metadata'   => [
+				null,
+				static function () {
+					return [
+						'metadata' => [
+							'site_url'      => 'https://example.org',
+							'checkout_type' => 'other',
+							'source'        => 'test',
+						],
+					];
+				},
+				[ 'metadata' => [ 'source' => 'test' ] ],
+			],
+			'intent data filter sees already-filtered metadata' => [
+				static function ( $metadata ) {
+					return array_merge( $metadata, [ 'source' => 'metadata_filter' ] );
+				},
+				static function ( $payment_intent_data ) {
+					$payment_intent_data['metadata']['seen_source'] = $payment_intent_data['metadata']['source'] ?? '';
+					return $payment_intent_data;
+				},
+				[
+					'metadata' => [
+						'payment_type' => 'single',
+						'source'       => 'metadata_filter',
+						'seen_source'  => 'metadata_filter',
+					],
+				],
+			],
 		];
 	}
 
@@ -572,6 +1043,125 @@ class WC_Stripe_Checkout_Session_Manager_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Stripe only accepts excluded_payment_method_types at creation, and the list follows the
+	 * billing country, so a changed list must recreate the session for a method hidden for the
+	 * earlier country (e.g. iDEAL) to surface. An equal list in another order, or a record stored
+	 * before the list was tracked, must keep reusing the session. The replaced session must stop
+	 * being linkable to an order, or a page still holding it could pay the cart a second time.
+	 *
+	 * @dataProvider provide_synchronize_exclusions_data
+	 *
+	 * @param string[] $later_exclusions      Exclusions the gateway reports on the second synchronization.
+	 * @param bool     $legacy_record         Whether a record without stored exclusions exists beforehand.
+	 * @param int      $expected_create_count Number of sessions created across both synchronizations.
+	 */
+	public function test_synchronize_recreates_session_only_when_exclusions_change( array $later_exclusions, bool $legacy_record, int $expected_create_count ): void {
+		$product = WC_Helper_Product::create_simple_product( true, [ 'regular_price' => 42 ] );
+		WC()->cart->add_to_cart( $product->get_id(), 1 );
+		WC()->cart->calculate_totals();
+
+		if ( $legacy_record ) {
+			WC()->session->set(
+				'wc_stripe_checkout_session',
+				[
+					'session_id'    => 'cs_test_exclusions_legacy',
+					'client_secret' => 'cs_test_exclusions_legacy_secret',
+					'revision'      => 'legacy-revision',
+					'status'        => 'success',
+				]
+			);
+			WC_Stripe_Checkout_Session_Context::store_for_cart(
+				'cs_test_exclusions_legacy',
+				[
+					'amount'   => WC_Stripe_Helper::get_stripe_amount( (float) WC()->cart->get_total( 'edit' ), get_woocommerce_currency() ),
+					'currency' => strtolower( get_woocommerce_currency() ),
+				]
+			);
+		}
+
+		$exclusions = [ 'ideal', 'amazon_pay' ];
+		$gateway    = $this->getMockBuilder( WC_Stripe_UPE_Payment_Gateway::class )
+			->disableOriginalConstructor()
+			->onlyMethods( [ 'get_excluded_payment_method_types' ] )
+			->getMock();
+		$gateway->method( 'get_excluded_payment_method_types' )->willReturnCallback(
+			static function () use ( &$exclusions ): array {
+				return $exclusions;
+			}
+		);
+		$gateway_property = new ReflectionProperty( WC_Stripe::class, 'stripe_gateway' );
+		$gateway_property->setAccessible( true );
+		$original_gateway = $gateway_property->getValue( WC_Stripe::get_instance() );
+		$gateway_property->setValue( WC_Stripe::get_instance(), $gateway );
+
+		$captured_creates = [];
+		$capture_body     = static function ( $request, $api ) use ( &$captured_creates ) {
+			if ( 'checkout/sessions' === $api ) {
+				$captured_creates[] = $request;
+			}
+			return $request;
+		};
+		$mock_request     = static function ( $return_value, $parsed_args, $url ) use ( &$captured_creates ) {
+			if ( 'https://api.stripe.com/v1/checkout/sessions' !== $url ) {
+				return $return_value;
+			}
+			$count = count( $captured_creates );
+			return [
+				'response' => 200,
+				'headers'  => [ 'Content-Type' => 'application/json' ],
+				'body'     => wp_json_encode(
+					(object) [
+						'id'            => "cs_test_exclusions_{$count}",
+						'client_secret' => "cs_test_exclusions_secret_{$count}",
+					]
+				),
+			];
+		};
+		add_filter( 'wc_stripe_request_body', $capture_body, 10, 2 );
+		add_filter( 'pre_http_request', $mock_request, 10, 3 );
+
+		try {
+			$manager    = new WC_Stripe_Checkout_Session_Manager();
+			$before     = $manager->synchronize();
+			$exclusions = $later_exclusions;
+			$after      = $manager->synchronize();
+
+			$creates_after_change     = count( $captured_creates );
+			$repeated                 = $manager->synchronize();
+			$first_session_is_retired = null === WC_Stripe_Checkout_Session_Context::get_context( (string) $before['session_id'] );
+		} finally {
+			remove_filter( 'wc_stripe_request_body', $capture_body, 10 );
+			remove_filter( 'pre_http_request', $mock_request, 10 );
+			$gateway_property->setValue( WC_Stripe::get_instance(), $original_gateway );
+			foreach ( [ 'cs_test_exclusions_legacy', 'cs_test_exclusions_1', 'cs_test_exclusions_2' ] as $session_id ) {
+				WC_Stripe_Checkout_Session_Context::delete_context( $session_id );
+			}
+		}
+
+		$this->assertSame( $expected_create_count, $creates_after_change );
+		$this->assertCount( $expected_create_count, $captured_creates, 'An unchanged list must keep reusing the session it was last synchronized to.' );
+		$this->assertSame( $after, $repeated );
+		$this->assertSame( 2 === $expected_create_count, $first_session_is_retired );
+		if ( 2 === $expected_create_count ) {
+			$this->assertSame( $later_exclusions, $captured_creates[1]['excluded_payment_method_types'] );
+			$this->assertSame( 'cs_test_exclusions_2', $after['session_id'] );
+		} else {
+			$this->assertSame( $before, $after );
+		}
+	}
+
+	/**
+	 * @return array
+	 */
+	public function provide_synchronize_exclusions_data(): array {
+		return [
+			'country-restricted method becomes available' => [ [ 'amazon_pay' ], false, 2 ],
+			'same exclusions in a different order'        => [ [ 'amazon_pay', 'ideal' ], false, 1 ],
+			'legacy record without stored exclusions'     => [ [ 'amazon_pay' ], true, 0 ],
+		];
+	}
+
+	/**
 	 * Classic checkout refreshes arrive as wc-ajax requests against the home URL, so is_checkout()
 	 * is false. Eligibility must still resolve or the fragment never carries a usable session.
 	 */
@@ -723,7 +1313,7 @@ class WC_Stripe_Checkout_Session_Manager_Test extends WP_UnitTestCase {
 		$this->assertSame( 'error', $record['status'] );
 	}
 
-	public function test_classic_fragment_reports_an_empty_cart_before_calling_stripe(): void {
+	public function test_classic_fragment_skips_synchronization_when_the_cart_is_empty(): void {
 		$product = WC_Helper_Product::create_simple_product( true, [ 'regular_price' => 25 ] );
 		WC()->cart->add_to_cart( $product->get_id(), 1 );
 		WC()->cart->calculate_totals();
@@ -753,24 +1343,57 @@ class WC_Stripe_Checkout_Session_Manager_Test extends WP_UnitTestCase {
 		};
 		add_filter( 'pre_http_request', $mock_request, 10, 3 );
 
+		$original_logger = WC_Stripe_Logger::$logger;
+		$mock_logger     = $this->createMock( WC_Logger::class );
+		$mock_logger->expects( $this->never() )->method( 'error' );
+		WC_Stripe_Logger::$logger = $mock_logger;
+
+		$expired_fragments = [ 'form.woocommerce-checkout' => '<div class="woocommerce-error">Session expired</div>' ];
+
 		try {
-			$lifecycle = new WC_Stripe_Checkout_Session_Lifecycle();
+			$manager   = WC_Stripe_Checkout_Session_Manager::get_instance();
+			$lifecycle = new WC_Stripe_Checkout_Session_Lifecycle( $manager );
 			$lifecycle->add_classic_fragment( [] );
 
 			WC()->cart->empty_cart();
-			$fragments = $lifecycle->add_classic_fragment( [] );
+			$current   = $manager->get_current_data();
+			$fragments = $lifecycle->add_classic_fragment( $expired_fragments );
+
+			$this->assertSame( $current, $manager->get_current_data() );
 		} finally {
+			WC_Stripe_Logger::$logger = $original_logger;
 			remove_filter( 'pre_http_request', $mock_request, 10 );
 			$restore();
 		}
 
 		$this->assertSame( 1, $request_count, 'Only initial call should call Stripe; an empty cart should not call Stripe.' );
+		$this->assertSame( $expired_fragments, $fragments );
+	}
 
-		$data = json_decode( $this->get_fragment_session_data( $fragments['#wc-stripe-checkout-session-data'] ), true );
-		$this->assertSame( 'error', $data['status'] );
-		$this->assertSame( 'Your cart is currently empty.', $data['message'] );
+	public function test_store_api_data_preserves_the_session_when_the_cart_is_empty(): void {
+		$restore = $this->enable_adaptive_pricing();
+		$record  = [
+			'session_id'    => 'cs_test_store_api_empty_cart',
+			'client_secret' => 'cs_test_store_api_empty_cart_secret',
+			'revision'      => 'rev_1',
+			'status'        => 'success',
+		];
+		WC()->session->set( 'wc_stripe_checkout_session', $record );
 
-		$this->assertSame( $session_id, $data['session_id'] );
+		$manager         = WC_Stripe_Checkout_Session_Manager::get_instance();
+		$current         = $manager->get_current_data();
+		$original_logger = WC_Stripe_Logger::$logger;
+		$mock_logger     = $this->createMock( WC_Logger::class );
+		$mock_logger->expects( $this->never() )->method( 'error' );
+		WC_Stripe_Logger::$logger = $mock_logger;
+
+		try {
+			$this->assertSame( $current, WC_Stripe_Checkout_Session_Lifecycle::get_store_api_data() );
+			$this->assertSame( $record, WC()->session->get( 'wc_stripe_checkout_session' ) );
+		} finally {
+			WC_Stripe_Logger::$logger = $original_logger;
+			$restore();
+		}
 	}
 
 	public function test_store_api_data_stays_uninitialized_until_sync_is_requested(): void {
@@ -1050,6 +1673,10 @@ class WC_Stripe_Checkout_Session_Manager_Test extends WP_UnitTestCase {
 	 * @param string|null $expected_public_message Expected shopper-facing message, or null for the generic runtime error message.
 	 */
 	public function test_classic_fragment_handles_errors( Throwable $error, ?string $expected_public_message ): void {
+		$product = WC_Helper_Product::create_simple_product( true, [ 'regular_price' => 25 ] );
+		WC()->cart->add_to_cart( $product->get_id(), 1 );
+		WC()->cart->calculate_totals();
+
 		$expected_message = $expected_public_message ?? WC_Stripe_Checkout_Session_Manager::get_runtime_error_message();
 		$restore          = $this->enable_adaptive_pricing();
 
@@ -1088,6 +1715,10 @@ class WC_Stripe_Checkout_Session_Manager_Test extends WP_UnitTestCase {
 	 * @param string|null $expected_public_message Expected shopper-facing message, or null for the generic runtime error message.
 	 */
 	public function test_store_api_data_handles_errors( Throwable $error, ?string $expected_public_message ): void {
+		$product = WC_Helper_Product::create_simple_product( true, [ 'regular_price' => 25 ] );
+		WC()->cart->add_to_cart( $product->get_id(), 1 );
+		WC()->cart->calculate_totals();
+
 		$expected_message = $expected_public_message ?? WC_Stripe_Checkout_Session_Manager::get_runtime_error_message();
 		$restore          = $this->enable_adaptive_pricing();
 		$this->set_store_api_sync_requested( true );

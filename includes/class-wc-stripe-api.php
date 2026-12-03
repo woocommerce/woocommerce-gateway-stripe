@@ -347,16 +347,20 @@ class WC_Stripe_API {
 
 		$response_body = json_decode( $response_body_raw );
 
-		$response_body_to_log = self::should_log_response_body( $api, $method ) ? $response_body : self::REDACTED_RESPONSE_BODY_PLACEHOLDER;
+		if ( WC_Stripe_Logger::can_log( 'debug' ) ) {
+			$response_body_to_log = self::should_log_response_body( $api, $method )
+				? WC_Stripe_Connect::redact_sensitive_data( $response_body )
+				: self::REDACTED_RESPONSE_BODY_PLACEHOLDER;
 
-		WC_Stripe_Logger::debug(
-			"Stripe API response: {$method} {$api}",
-			[
-				'stripe_api_key'    => $masked_secret_key,
-				'stripe_request_id' => self::get_stripe_request_id( $response ),
-				'response'          => $response_body_to_log,
-			]
-		);
+			WC_Stripe_Logger::debug(
+				"Stripe API response: {$method} {$api}",
+				[
+					'stripe_api_key'    => $masked_secret_key,
+					'stripe_request_id' => self::get_stripe_request_id( $response ),
+					'response'          => $response_body_to_log,
+				]
+			);
+		}
 
 		if ( $with_headers ) {
 			return [
@@ -475,16 +479,20 @@ class WC_Stripe_API {
 
 		$response_body = json_decode( $response_body_raw );
 
-		$response_body_to_log = self::should_log_response_body( $api, 'GET' ) ? $response_body : self::REDACTED_RESPONSE_BODY_PLACEHOLDER;
+		if ( WC_Stripe_Logger::can_log( 'debug' ) ) {
+			$response_body_to_log = self::should_log_response_body( $api, 'GET' )
+				? WC_Stripe_Connect::redact_sensitive_data( $response_body )
+				: self::REDACTED_RESPONSE_BODY_PLACEHOLDER;
 
-		WC_Stripe_Logger::debug(
-			"Stripe API response: GET {$api}",
-			[
-				'stripe_api_key'    => $masked_secret_key,
-				'stripe_request_id' => self::get_stripe_request_id( $response ),
-				'response'          => $response_body_to_log,
-			]
-		);
+			WC_Stripe_Logger::debug(
+				"Stripe API response: GET {$api}",
+				[
+					'stripe_api_key'    => $masked_secret_key,
+					'stripe_request_id' => self::get_stripe_request_id( $response ),
+					'response'          => $response_body_to_log,
+				]
+			);
+		}
 
 		return $response_body;
 	}

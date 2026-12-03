@@ -20,8 +20,12 @@ class WC_Stripe_Account_Test extends WP_UnitTestCase {
 	 */
 	private $mock_connect;
 
+	/** @var WC_Stripe_Webhook_Settings */
+	private $original_webhook_settings;
+
 	public function set_up() {
 		parent::set_up();
+		$this->original_webhook_settings = WC_Stripe::get_instance()->webhook_settings;
 
 		$stripe_settings                         = WC_Stripe_Helper::get_stripe_settings();
 		$stripe_settings['enabled']              = 'yes';
@@ -45,6 +49,7 @@ class WC_Stripe_Account_Test extends WP_UnitTestCase {
 	}
 
 	public function tear_down() {
+		WC_Stripe::get_instance()->webhook_settings = $this->original_webhook_settings;
 		WC_Stripe_Database_Cache::delete_with_mode( WC_Stripe_Account::ACCOUNT_CACHE_KEY, 'test' );
 		WC_Stripe_Database_Cache::delete_with_mode( WC_Stripe_Account::ACCOUNT_CACHE_KEY, 'live' );
 		$this->clear_webhook_status_cache();
@@ -364,425 +369,89 @@ class WC_Stripe_Account_Test extends WP_UnitTestCase {
 		$this->assertSame( $account_data, WC_Stripe_Database_Cache::get_with_mode( WC_Stripe_Account::ACCOUNT_CACHE_KEY, $mode ) );
 	}
 
-	/**
-	 * Tests for delete_previously_configured_webhooks() with an excluded webhook.
-	 */
-	public function test_delete_previously_configured_webhooks_with_exclusion() {
-		$webhook_url = WC_Stripe_Helper::get_webhook_url();
+	/** @dataProvider provide_deprecated_webhook_status_results */
+	public function test_deprecated_webhook_status( $enabled ) {
+		$this->setExpectedDeprecated( 'WC_Stripe_Account::is_webhook_enabled' );
+		$webhook_settings                           = $this->createMock( WC_Stripe_Webhook_Settings::class );
+		WC_Stripe::get_instance()->webhook_settings = $webhook_settings;
+		$webhook_settings->expects( $this->once() )->method( 'is_webhook_enabled' )
+			->with( null )->willReturn( $enabled );
 
-		// Mock the API retrieve.
-		WC_Helper_Stripe_Api::$retrieve_response = (object) [
-			'data' => [
-				(object) [
-					'id' => 'wh_000', // Invalid data - no URL.
-				],
-				(object) [
-					'id'  => 'wh_123',
-					'url' => $webhook_url, // Should be deleted.
-				],
-				(object) [
-					'id'  => 'wh_456',
-					'url' => $webhook_url, // Should not be deleted - excluded.
-				],
-				(object) [
-					'id'  => 'wh_789',
-					'url' => 'https://some-other-site.com', // Should not be deleted - different URL.
-				],
-				(object) [
-					'id'  => 'wh_101112',
-					'url' => $webhook_url . '&foo=bar', // Should be deleted.
-				],
-				(object) [
-					'url' => $webhook_url, // Invalid data - no ID.
-				],
-				(object) [
-					'id'  => 'wh_131415',
-					'url' => str_replace( 'https', 'http', $webhook_url ), // Should be deleted - different protocol.
-				],
-				(object) [
-					'id'  => 'wh_161718',
-					'url' => explode( '?', $webhook_url )[0], // Should be deleted - matching host with empty path.
-				],
-			],
-		];
-
-		// Assert that the webhooks are deleted.
-		WC_Helper_Stripe_Api::$expected_request_call_params = [
-			[ [], 'webhook_endpoints/wh_123', 'DELETE' ],
-			[ [], 'webhook_endpoints/wh_101112', 'DELETE' ],
-			[ [], 'webhook_endpoints/wh_131415', 'DELETE' ],
-			[ [], 'webhook_endpoints/wh_161718', 'DELETE' ],
-		];
-
-		$this->account->delete_previously_configured_webhooks( 'wh_456' );
-
-		// Confirm that all expected request call params were called.
-		$this->assertEmpty( WC_Helper_Stripe_Api::$expected_request_call_params );
+		$this->assertSame( $enabled, $this->account->is_webhook_enabled() );
 	}
 
-	/**
-	 * Tests for delete_previously_configured_webhooks()
-	 */
-	public function test_delete_previously_configured_webhooks_without_exclusion() {
-		$webhook_url = WC_Stripe_Helper::get_webhook_url();
-
-		// Mock the API retrieve.
-		WC_Helper_Stripe_Api::$retrieve_response = (object) [
-			'data' => [
-				(object) [
-					'id' => 'wh_000', // Invalid data - no URL.
-				],
-				(object) [
-					'id'  => 'wh_123',
-					'url' => $webhook_url, // Should be deleted.
-				],
-				(object) [
-					'id'  => 'wh_456',
-					'url' => $webhook_url, // Should be deleted.
-				],
-				(object) [
-					'id'  => 'wh_789',
-					'url' => 'https://some-other-site.com', // Should not be deleted - different URL.
-				],
-				(object) [
-					'id'  => 'wh_101112',
-					'url' => $webhook_url, // Should be deleted.
-				],
-				(object) [
-					'url' => $webhook_url, // Invalid data - no ID.
-				],
-			],
-		];
-
-		// Assert that the webhooks are deleted.
-		WC_Helper_Stripe_Api::$expected_request_call_params = [
-			[ [], 'webhook_endpoints/wh_123', 'DELETE' ],
-			[ [], 'webhook_endpoints/wh_456', 'DELETE' ],
-			[ [], 'webhook_endpoints/wh_101112', 'DELETE' ],
-		];
-
-		$this->account->delete_previously_configured_webhooks();
-
-		// Confirm that all expected request call params were called.
-		$this->assertEmpty( WC_Helper_Stripe_Api::$expected_request_call_params );
+	public function provide_deprecated_webhook_status_results() {
+		return [ [ true ], [ false ] ];
 	}
 
-	/**
-	 * Tests for is_webhook_enabled().
-	 */
-	public function test_is_webhook_enabled() {
-		$stripe_settings = WC_Stripe_Helper::get_stripe_settings();
+	/** @dataProvider provide_deprecated_webhook_notice_options */
+	public function test_deprecated_webhook_notice_options( $method, $mode, $expected ) {
+		$this->setExpectedDeprecated( 'WC_Stripe_Account::' . $method );
 
-		$wc_stripe_api_reflection = new ReflectionClass( WC_Stripe_API::class );
+		$this->assertSame( $expected, WC_Stripe_Account::$method( $mode ) );
+	}
 
-		$wc_stripe_api_secret_key_reflection = $wc_stripe_api_reflection->getProperty( 'secret_key' );
-		$wc_stripe_api_secret_key_reflection->setAccessible( true );
-		$wc_stripe_api_secret_key_reflection->setValue( '', '' );
-
-		// False if webhook secrets are not set.
-		$stripe_settings['testmode']          = 'yes';
-		$stripe_settings['test_webhook_data'] = [
-			'id'     => 'wh_123_test',
-			'secret' => '',
+	public function provide_deprecated_webhook_notice_options() {
+		return [
+			[ 'get_webhook_missing_notice_option', 'live', 'wc_stripe_show_webhook_missing_notice_live' ],
+			[ 'get_webhook_missing_notice_option', 'test', 'wc_stripe_show_webhook_missing_notice_test' ],
+			[ 'get_webhook_missing_notice_option', 'other', 'wc_stripe_show_webhook_missing_notice_test' ],
+			[ 'get_webhook_manual_secret_notice_option', 'live', 'wc_stripe_show_webhook_manual_secret_notice_live' ],
+			[ 'get_webhook_manual_secret_notice_option', 'test', 'wc_stripe_show_webhook_manual_secret_notice_test' ],
+			[ 'get_webhook_manual_secret_notice_option', 'other', 'wc_stripe_show_webhook_manual_secret_notice_test' ],
 		];
-		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
-		$this->clear_webhook_status_cache();
-		$this->assertFalse( $this->account->is_webhook_enabled() );
-		$this->assertSame( '', $wc_stripe_api_secret_key_reflection->getValue( null ) );
+	}
 
-		$stripe_settings['test_webhook_data'] = [];
-		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
-		$this->clear_webhook_status_cache();
-		$this->assertFalse( $this->account->is_webhook_enabled() );
-		$this->assertSame( '', $wc_stripe_api_secret_key_reflection->getValue( null ) );
-
-		unset( $stripe_settings['test_webhook_data'] );
-		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
-		$this->clear_webhook_status_cache();
-		$this->assertFalse( $this->account->is_webhook_enabled() );
-		$this->assertSame( '', $wc_stripe_api_secret_key_reflection->getValue( null ) );
-
-		$stripe_settings['testmode']          = 'yes';
-		$stripe_settings['webhook_data']      = [
-			'id'     => 'wh_123',
-			'secret' => 'wh_secret_123',
+	/** @dataProvider provide_deprecated_webhook_configuration_modes */
+	public function test_deprecated_webhook_configuration( $arguments, $expected_mode ) {
+		$this->setExpectedDeprecated( 'WC_Stripe_Account::configure_webhooks' );
+		$endpoint                                   = (object) [
+			'id'     => 'we_new',
+			'secret' => 'whsec_new',
 		];
-		$stripe_settings['test_webhook_data'] = [
-			'id'     => 'wh_123_test',
-			'secret' => 'wh_secret_123_test',
-		];
-		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+		$webhook_settings                           = $this->createMock( WC_Stripe_Webhook_Settings::class );
+		WC_Stripe::get_instance()->webhook_settings = $webhook_settings;
+		$webhook_settings->expects( $this->once() )->method( 'maybe_autoconfigure_webhooks' )
+			->with( $expected_mode, true )->willReturn( $endpoint );
 
-		WC_Helper_Stripe_Api::$expected_request_call_params = [
-			[ [], 'webhook_endpoints/wh_123_test', 'GET' ],
-			[ [], 'webhook_endpoints/wh_123_test', 'GET' ],
-		];
+		$this->assertSame( $endpoint, $this->account->configure_webhooks( ...$arguments ) );
+	}
 
-		// Assert that it correctly reads the webhook status field.
-		WC_Helper_Stripe_Api::$request_response = (object) [
-			'id'     => 'wh_123_test',
-			'status' => 'disabled',
+	public function provide_deprecated_webhook_configuration_modes() {
+		return [
+			'default' => [ [], 'live' ],
+			'live'    => [ [ 'live' ], 'live' ],
+			'test'    => [ [ 'test' ], 'test' ],
+			'other'   => [ [ 'other' ], 'test' ],
 		];
-		$this->clear_webhook_status_cache();
-		$this->assertFalse( $this->account->is_webhook_enabled() );
-		$this->assertSame( '', $wc_stripe_api_secret_key_reflection->getValue( null ) );
+	}
 
-		WC_Helper_Stripe_Api::$request_response = (object) [
-			'id'     => 'wh_123_test',
-			'status' => 'enabled',
-		];
-		$this->clear_webhook_status_cache();
-		$this->assertTrue( $this->account->is_webhook_enabled() );
-		$this->assertSame( '', $wc_stripe_api_secret_key_reflection->getValue( null ) );
+	/** @dataProvider provide_deprecated_webhook_update_failures */
+	public function test_deprecated_webhook_update( $live_fails ) {
+		$this->setExpectedDeprecated( 'WC_Stripe_Account::maybe_reconfigure_webhooks_on_update' );
+		$webhook_settings                           = $this->createMock( WC_Stripe_Webhook_Settings::class );
+		WC_Stripe::get_instance()->webhook_settings = $webhook_settings;
+		$webhook_settings->expects( $this->exactly( 2 ) )->method( 'maybe_autoconfigure_webhooks' )
+			->withConsecutive( [ 'live', false ], [ 'test', false ] )
+			->willReturnCallback(
+				static function ( $mode ) use ( $live_fails ) {
+					if ( $live_fails && 'live' === $mode ) {
+						throw new Exception( 'Live webhook configuration failed.' );
+					}
+					return null;
+				}
+			);
 
-		// Assert that it queries the correct webhook (live).
-		$stripe_settings['testmode'] = 'no';
-		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
-		WC_Helper_Stripe_Api::$expected_request_call_params = [
-			[ [], 'webhook_endpoints/wh_123', 'GET' ],
-		];
-		WC_Helper_Stripe_Api::$request_response             = (object) [
-			'id'     => 'wh_123_test',
-			'status' => 'enabled',
-		];
-		$this->clear_webhook_status_cache();
-		$this->assertTrue( $this->account->is_webhook_enabled() );
-		$this->assertSame( '', $wc_stripe_api_secret_key_reflection->getValue( null ) );
+		$this->assertNull( $this->account->maybe_reconfigure_webhooks_on_update( 'settings' ) );
+	}
 
-		// Assert that it uses the cached status.
-		$this->assertTrue( $this->account->is_webhook_enabled() );
-		$this->assertSame( '', $wc_stripe_api_secret_key_reflection->getValue( null ) );
+	public function provide_deprecated_webhook_update_failures() {
+		return [ [ false ], [ true ] ];
 	}
 
 	private function clear_webhook_status_cache() {
-		$webhook_status_cache_key = WC_Stripe_Test_Helper::get_class_const_value( WC_Stripe_Account::class, 'WEBHOOK_STATUS_CACHE_KEY', 'string' );
+		$webhook_status_cache_key = WC_Stripe_Webhook_Settings::WEBHOOK_STATUS_CACHE_KEY;
 		WC_Stripe_Database_Cache::delete_with_mode( $webhook_status_cache_key, 'test' );
 		WC_Stripe_Database_Cache::delete_with_mode( $webhook_status_cache_key, 'live' );
-	}
-
-	/**
-	 * Test webhook reconfiguration on update with no existing webhooks.
-	 */
-	public function test_reconfigure_webhooks_on_update_no_existing_webhooks() {
-		// Mock that no existing webhook is found
-		$this->account = $this->getMockBuilder( WC_Stripe_Account::class )
-			->setConstructorArgs( [ $this->mock_connect, WC_Helper_Stripe_Api::class ] )
-			->onlyMethods( [ 'get_existing_webhook' ] )
-			->getMock();
-		$this->account->method( 'get_existing_webhook' )->willReturn( false );
-
-		// Set up expectations that no webhook configuration will be attempted
-		WC_Helper_Stripe_Api::$expected_request_call_params = [];
-
-		// Run the update
-		$this->account->maybe_reconfigure_webhooks_on_update();
-
-		// Verify no webhook configuration was attempted
-		$this->assertEmpty(
-			WC_Helper_Stripe_Api::$expected_request_call_params,
-			'Should not configure webhooks when no existing webhooks found'
-		);
-	}
-
-	/**
-	 * Test webhook reconfiguration on update with existing webhooks that need updating.
-	 */
-	public function test_reconfigure_webhooks_on_update_with_outdated_webhooks() {
-		// Mock an existing webhook with different events
-		$outdated_webhook = (object) [
-			'id'             => 'we_123',
-			'url'            => WC_Stripe_Helper::get_webhook_url(),
-			'enabled_events' => [ 'charge.succeeded', 'charge.failed' ],
-			'api_version'    => \WC_Stripe_API::STRIPE_API_VERSION,
-			'status'         => 'enabled',
-		];
-
-		// Setup the account mock
-		$this->account = $this->getMockBuilder( WC_Stripe_Account::class )
-			->setConstructorArgs( [ $this->mock_connect, WC_Helper_Stripe_Api::class ] )
-			->onlyMethods( [ 'get_existing_webhook', 'configure_webhooks' ] )
-			->getMock();
-
-		$this->account->method( 'get_existing_webhook' )->willReturn( $outdated_webhook );
-		$this->account->expects( $this->once() )
-			->method( 'configure_webhooks' )
-			->with(
-				$this->equalTo( 'test' )
-			);
-
-		// Run the update
-		$this->account->maybe_reconfigure_webhooks_on_update();
-	}
-
-	/**
-	 * Test webhook reconfiguration on update with existing webhooks that are up to date.
-	 */
-	public function test_reconfigure_webhooks_on_update_with_outdated_api_version() {
-		// Mock an existing webhook with current events but outdated API version
-		$outdated_webhook = (object) [
-			'id'             => 'we_123',
-			'url'            => WC_Stripe_Helper::get_webhook_url(),
-			'enabled_events' => WC_Stripe_Account::WEBHOOK_EVENTS,
-			'api_version'    => '2020-01-01',
-			'status'         => 'enabled',
-		];
-
-		// Setup the account mock
-		$this->account = $this->getMockBuilder( WC_Stripe_Account::class )
-			->setConstructorArgs( [ $this->mock_connect, WC_Helper_Stripe_Api::class ] )
-			->onlyMethods( [ 'get_existing_webhook', 'configure_webhooks' ] )
-			->getMock();
-
-		$this->account->method( 'get_existing_webhook' )->willReturn( $outdated_webhook );
-		$this->account->expects( $this->once() )
-			->method( 'configure_webhooks' )
-			->with(
-				$this->equalTo( 'test' )
-			);
-
-		// Run the update
-		$this->account->maybe_reconfigure_webhooks_on_update();
-	}
-
-	/**
-	 * Tests that webhook reconfiguration is triggered when the agentic flag
-	 * causes the desired API version to differ from the existing webhook.
-	 */
-	public function test_reconfigure_webhooks_on_update_with_agentic_flag_enabled() {
-		add_filter( 'wc_stripe_is_agentic_commerce_enabled', '__return_true' );
-
-		try {
-			// Mock a webhook that has current events but the non-agentic API version.
-			$outdated_webhook = (object) [
-				'id'             => 'we_123',
-				'url'            => WC_Stripe_Helper::get_webhook_url(),
-				'enabled_events' => WC_Stripe_Account::WEBHOOK_EVENTS,
-				'api_version'    => \WC_Stripe_API::STRIPE_API_VERSION,
-				'status'         => 'enabled',
-			];
-
-			$this->account = $this->getMockBuilder( WC_Stripe_Account::class )
-				->setConstructorArgs( [ $this->mock_connect, WC_Helper_Stripe_Api::class ] )
-				->onlyMethods( [ 'get_existing_webhook', 'configure_webhooks' ] )
-				->getMock();
-
-			$this->account->method( 'get_existing_webhook' )->willReturn( $outdated_webhook );
-			$this->account->expects( $this->once() )
-				->method( 'configure_webhooks' )
-				->with( $this->equalTo( 'test' ) );
-
-			$this->account->maybe_reconfigure_webhooks_on_update();
-		} finally {
-			remove_filter( 'wc_stripe_is_agentic_commerce_enabled', '__return_true' );
-		}
-	}
-
-	/**
-	 * Test webhook reconfiguration on update with existing webhooks that are up to date.
-	 */
-	public function test_reconfigure_webhooks_on_update_with_current_webhooks() {
-		// Mock an existing webhook with current events and API version
-		$current_webhook = (object) [
-			'id'             => 'we_123',
-			'url'            => WC_Stripe_Helper::get_webhook_url(),
-			'enabled_events' => WC_Stripe_Account::WEBHOOK_EVENTS,
-			'api_version'    => \WC_Stripe_API::STRIPE_API_VERSION,
-			'status'         => 'enabled',
-		];
-
-		// Setup the account mock
-		$this->account = $this->getMockBuilder( WC_Stripe_Account::class )
-			->setConstructorArgs( [ $this->mock_connect, WC_Helper_Stripe_Api::class ] )
-			->onlyMethods( [ 'get_existing_webhook', 'configure_webhooks' ] )
-			->getMock();
-
-		$this->account->method( 'get_existing_webhook' )->willReturn( $current_webhook );
-		$this->account->expects( $this->never() )
-			->method( 'configure_webhooks' );
-
-		// Run the update
-		$this->account->maybe_reconfigure_webhooks_on_update();
-	}
-
-	/**
-	 * Tests that maybe_decommission_webhook() only deletes the previously configured
-	 * webhook when the secret key that created it is being removed or replaced.
-	 *
-	 * @param mixed  $webhook_data      The previously stored webhook data.
-	 * @param string $new_secret_key    The secret key about to be saved.
-	 * @param bool   $expected_return   Whether a webhook should be decommissioned.
-	 * @param array  $expected_requests The Stripe API requests expected to be made.
-	 *
-	 * @dataProvider provide_maybe_decommission_webhook
-	 */
-	public function test_maybe_decommission_webhook( $webhook_data, $new_secret_key, $expected_return, $expected_requests ) {
-		WC_Helper_Stripe_Api::$expected_request_call_params = $expected_requests;
-
-		$result = $this->account->maybe_decommission_webhook( $webhook_data, $new_secret_key );
-
-		$this->assertSame( $expected_return, $result );
-		$this->assertEmpty(
-			WC_Helper_Stripe_Api::$expected_request_call_params,
-			'All expected webhook requests should have been made.'
-		);
-	}
-
-	/**
-	 * Data provider for test_maybe_decommission_webhook().
-	 *
-	 * @return array
-	 */
-	public function provide_maybe_decommission_webhook() {
-		$webhook = [
-			'id'     => 'wh_old',
-			'url'    => 'https://example.com',
-			'secret' => 'rk_live_old',
-		];
-
-		return [
-			'changed secret key decommissions the old webhook'              => [
-				$webhook,
-				'rk_live_new',
-				true,
-				[ [ [], 'webhook_endpoints/wh_old', 'DELETE' ] ],
-			],
-			'removed secret key (disconnect) decommissions the old webhook' => [
-				$webhook,
-				'',
-				true,
-				[ [ [], 'webhook_endpoints/wh_old', 'DELETE' ] ],
-			],
-			'unchanged secret key is left untouched'                        => [
-				$webhook,
-				'rk_live_old',
-				false,
-				[],
-			],
-			'missing/invalid webhook data is a no-op'                       => [
-				'',
-				'rk_live_new',
-				false,
-				[],
-			],
-		];
-	}
-
-	/**
-	 * Tests that maybe_decommission_webhook() returns false and does not raise when the
-	 * Stripe DELETE request fails (e.g. invalid old credentials or a network error), so
-	 * the best-effort cleanup never aborts the (re)connect flow.
-	 */
-	public function test_maybe_decommission_webhook_returns_false_when_deletion_fails() {
-		WC_Helper_Stripe_Api::$request_exception = new Exception( 'Network error' );
-
-		$result = $this->account->maybe_decommission_webhook(
-			[
-				'id'     => 'wh_old',
-				'secret' => 'rk_live_old',
-			],
-			'rk_live_new'
-		);
-
-		$this->assertFalse( $result );
 	}
 }
