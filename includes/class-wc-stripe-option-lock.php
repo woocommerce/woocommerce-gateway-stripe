@@ -59,16 +59,6 @@ final class WC_Stripe_Option_Lock {
 	];
 
 	/**
-	 * Minimum length of a custom lock prefix.
-	 */
-	private const MIN_CUSTOM_LOCK_PREFIX_LENGTH = 15;
-
-	/**
-	 * Minimum length of a custom lock name.
-	 */
-	private const MIN_CUSTOM_LOCK_LENGTH = 15;
-
-	/**
 	 * Age in seconds after which a lock row counts as abandoned.
 	 *
 	 * Far above every lock TTL (minutes), so the cleanup can never remove a lock that is still in use.
@@ -262,10 +252,8 @@ final class WC_Stripe_Option_Lock {
 		$cutoff  = time() - self::CLEANUP_STALE_AFTER;
 		$deleted = 0;
 
-		$supported_lock_names = self::get_supported_lock_names();
-
 		// Fixed names are matched by equality so a look-alike option is never touched.
-		foreach ( $supported_lock_names['exact'] as $name ) {
+		foreach ( self::SUPPORTED_LOCK_NAMES as $name ) {
 			if ( $deleted >= $limit ) {
 				break;
 			}
@@ -285,7 +273,7 @@ final class WC_Stripe_Option_Lock {
 		}
 
 		// Per-entity locks are matched by prefix with a LIKE wildcard.
-		foreach ( $supported_lock_names['prefix'] as $prefix ) {
+		foreach ( self::SUPPORTED_LOCK_PREFIXES as $prefix ) {
 			if ( $deleted >= $limit ) {
 				break;
 			}
@@ -364,120 +352,16 @@ final class WC_Stripe_Option_Lock {
 	 * @return bool True if the lock name is supported, false otherwise.
 	 */
 	private static function is_supported_lock_name( string $name ): bool {
-		if ( '' === $name ) {
-			return false;
-		}
-
-		$supported_lock_names = self::get_supported_lock_names();
-
-		if ( in_array( $name, $supported_lock_names['exact'], true ) ) {
+		if ( in_array( $name, self::SUPPORTED_LOCK_NAMES, true ) ) {
 			return true;
 		}
 
-		foreach ( $supported_lock_names['prefix'] as $lock_prefix ) {
+		foreach ( self::SUPPORTED_LOCK_PREFIXES as $lock_prefix ) {
 			if ( str_starts_with( $name, $lock_prefix ) ) {
 				return true;
 			}
 		}
 
 		return false;
-	}
-
-	/**
-	 * Gets the supported lock names.
-	 *
-	 * @since x.x.x
-	 *
-	 * @return array{exact: string[], prefix: string[]} Supported lock names with 'exact' and 'prefix' keys.
-	 */
-	private static function get_supported_lock_names(): array {
-		$default_lock_names = [
-			'exact'  => self::SUPPORTED_LOCK_NAMES,
-			'prefix' => self::SUPPORTED_LOCK_PREFIXES,
-		];
-
-		if ( ! has_filter( 'wc_stripe_supported_option_lock_names' ) ) {
-			return $default_lock_names;
-		}
-
-		/**
-		 * Filters the lock names supported by the WC_Stripe_Option_Lock class.
-		 *
-		 * @param array $lock_names An array of custom lock names. The keys are 'exact' and 'prefix'.
-		 *                          The values are arrays of lock names.
-		 */
-		$extra_lock_names = apply_filters(
-			'wc_stripe_supported_option_lock_names',
-			[
-				'exact'  => [],
-				'prefix' => [],
-			]
-		);
-
-		if ( ! is_array( $extra_lock_names ) ) {
-			return $default_lock_names;
-		}
-
-		$lock_names = $default_lock_names;
-
-		if ( is_array( $extra_lock_names['exact'] ?? null ) ) {
-			$extra_exact_lock_names = array_filter( $extra_lock_names['exact'], [ self::class, 'is_valid_custom_lock_name' ] );
-			if ( [] !== $extra_exact_lock_names ) {
-				$lock_names['exact'] = array_merge( $default_lock_names['exact'], $extra_exact_lock_names );
-			}
-		}
-
-		if ( is_array( $extra_lock_names['prefix'] ?? null ) ) {
-			$extra_prefix_lock_names = array_filter( $extra_lock_names['prefix'], [ self::class, 'is_valid_custom_lock_prefix' ] );
-			if ( [] !== $extra_prefix_lock_names ) {
-				$lock_names['prefix'] = array_merge( $default_lock_names['prefix'], $extra_prefix_lock_names );
-			}
-		}
-
-		return $lock_names;
-	}
-
-	/**
-	 * Checks if a custom lock prefix is valid.
-	 *
-	 * @since x.x.x
-	 *
-	 * @param string $prefix The prefix of the lock to check.
-	 * @return bool True if the lock prefix is valid, false otherwise.
-	 */
-	public static function is_valid_custom_lock_prefix( $prefix ): bool {
-		if ( ! is_string( $prefix ) ) {
-			return false;
-		}
-
-		if ( ! str_ends_with( $prefix, '_' ) ) {
-			return false;
-		}
-
-		if ( strlen( $prefix ) < self::MIN_CUSTOM_LOCK_PREFIX_LENGTH ) {
-			return false;
-		}
-
-		return true;
-	}
-
-	/**
-	 * Checks if a custom lock name is valid.
-	 *
-	 * @since x.x.x
-	 *
-	 * @param string $name The name of the lock to check.
-	 * @return bool True if the lock name is valid, false otherwise.
-	 */
-	public static function is_valid_custom_lock_name( $name ): bool {
-		if ( ! is_string( $name ) ) {
-			return false;
-		}
-
-		if ( strlen( $name ) < self::MIN_CUSTOM_LOCK_LENGTH ) {
-			return false;
-		}
-
-		return true;
 	}
 }
