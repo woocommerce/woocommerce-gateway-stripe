@@ -371,6 +371,24 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	}
 
 	/**
+	 * A retained settings row without the flag identifies a store whose choices predate the
+	 * confirmation flow; a first connection must not decide for it — the flag stays absent so
+	 * the comparison flow runs. Only a brand-new row receives 'yes', via the creation seed.
+	 */
+	public function test_first_connection_leaves_unset_pmc_preference_to_the_row(): void {
+		$this->mock_stripe_account( [ 'country' => 'US' ] );
+		$this->mock_payment_method_configurations( [ 'card' ] );
+		$this->stripe_api->expects( $this->never() )->method( 'update_payment_method_configurations' );
+		WC_Stripe_Helper::update_main_stripe_settings( [ 'upe_checkout_experience_accepted_payments' => [ 'klarna' ] ] );
+
+		$this->invoke_save_stripe_keys( 'pk_test_first', 'sk_test_first' );
+
+		$settings = WC_Stripe_Helper::get_stripe_settings();
+		$this->assertArrayNotHasKey( 'pmc_enabled', $settings );
+		$this->assertSame( [ 'klarna' ], $settings['upe_checkout_experience_accepted_payments'] );
+	}
+
+	/**
 	 * Without the confirmation feature flag, a Connect OAuth enables sync and force-runs the
 	 * DB-to-PMC migration, writing to Stripe. The gateway instantiation that precedes the forced
 	 * run already mirrored the fetched configuration over the saved list, so the push reflects

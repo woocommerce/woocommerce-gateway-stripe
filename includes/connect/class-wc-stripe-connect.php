@@ -296,10 +296,16 @@ if ( ! class_exists( 'WC_Stripe_Connect' ) ) {
 			$options[ $prefix . 'secret_key' ]          = $secret_key;
 			$options[ $prefix . 'connection_type' ]     = $type;
 			if ( WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() ) {
-				$options['pmc_enabled'] = $is_first_connection || ( 'connect' === $type
-					&& ( $current_options['testmode'] ?? 'no' ) === $options['testmode']
-					&& ( $current_options[ $prefix . 'publishable_key' ] ?? '' ) === $publishable_key )
-					? ( $current_options['pmc_enabled'] ?? 'no' ) : 'no';
+				// A first connection writes no flag at all: $options already carries any stored
+				// value, a brand-new settings row gets 'yes' from the creation seed in
+				// gateway_settings_update(), and a retained row without the flag stays
+				// unconfirmed. An explicit fallback here would override the seed.
+				if ( ! $is_first_connection ) {
+					$options['pmc_enabled'] = 'connect' === $type
+						&& ( $current_options['testmode'] ?? 'no' ) === $options['testmode']
+						&& ( $current_options[ $prefix . 'publishable_key' ] ?? '' ) === $publishable_key
+						? ( $current_options['pmc_enabled'] ?? 'no' ) : 'no';
+				}
 			} else {
 				$options['pmc_enabled'] = 'connect' === $type ? 'yes' : 'no'; // When not connected via Connect OAuth, the PMC is disabled.
 			}
