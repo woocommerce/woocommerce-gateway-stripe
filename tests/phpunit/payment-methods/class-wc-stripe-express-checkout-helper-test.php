@@ -3044,4 +3044,71 @@ class WC_Stripe_Express_Checkout_Helper_Test extends WP_UnitTestCase {
 		}
 		return $cases;
 	}
+	/**
+	 * @since x.x.x
+	 * @dataProvider wallet_button_settings_provider
+	 */
+	public function test_wallet_button_settings( array $overrides, array $expected ): void {
+		$helper                  = new WC_Stripe_Express_Checkout_Helper();
+		$helper->stripe_settings = array_merge(
+			[
+				'express_checkout_button_type'  => 'book',
+				'express_checkout_button_theme' => 'light',
+			],
+			$overrides
+		);
+		$button                  = $helper->get_button_settings();
+		$this->assertSame( 'book', $button['type'] );
+		$this->assertSame( 'light', $button['theme'] );
+		foreach ( [ 'apple_pay', 'google_pay' ] as $wallet ) {
+			if ( isset( $expected[ $wallet ] ) ) {
+				$this->assertSame( $expected[ $wallet ], $button[ $wallet ] );
+			} else {
+				$this->assertArrayNotHasKey( $wallet, $button );
+			}
+		}
+	}
+
+	public function wallet_button_settings_provider(): array {
+		return [
+			'legacy settings only'                     => [ [], [] ],
+			'empty or invalid optional values inherit' => [
+				[
+					'apple_pay_button_type'   => '',
+					'apple_pay_button_theme'  => null,
+					'google_pay_button_type'  => false,
+					'google_pay_button_theme' => [],
+				],
+				[],
+			],
+			'sparse overrides'                         => [
+				[
+					'apple_pay_button_type'   => 'default',
+					'google_pay_button_theme' => 'dark',
+				],
+				[
+					'apple_pay'  => [ 'type' => 'default' ],
+					'google_pay' => [ 'theme' => 'dark' ],
+				],
+			],
+			'independent overrides'                    => [
+				[
+					'apple_pay_button_type'   => 'donate',
+					'apple_pay_button_theme'  => 'light-outline',
+					'google_pay_button_type'  => 'buy',
+					'google_pay_button_theme' => 'dark',
+				],
+				[
+					'apple_pay'  => [
+						'type'  => 'donate',
+						'theme' => 'light-outline',
+					],
+					'google_pay' => [
+						'type'  => 'buy',
+						'theme' => 'dark',
+					],
+				],
+			],
+		];
+	}
 }

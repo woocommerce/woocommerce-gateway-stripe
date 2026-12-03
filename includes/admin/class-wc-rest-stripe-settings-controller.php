@@ -161,6 +161,30 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 						'enum'              => array_keys( $form_fields['express_checkout_button_theme']['options'] ),
 						'validate_callback' => 'rest_validate_request_arg',
 					],
+					'apple_pay_button_type'                 => [
+						'description'       => __( 'Apple Pay button label.', 'woocommerce-gateway-stripe' ),
+						'type'              => 'string',
+						'enum'              => array_keys( $form_fields['express_checkout_button_type']['options'] ),
+						'validate_callback' => 'rest_validate_request_arg',
+					],
+					'apple_pay_button_theme'                => [
+						'description'       => __( 'Apple Pay button theme.', 'woocommerce-gateway-stripe' ),
+						'type'              => 'string',
+						'enum'              => array_keys( $form_fields['express_checkout_button_theme']['options'] ),
+						'validate_callback' => 'rest_validate_request_arg',
+					],
+					'google_pay_button_type'                => [
+						'description'       => __( 'Google Pay button label.', 'woocommerce-gateway-stripe' ),
+						'type'              => 'string',
+						'enum'              => array_keys( $form_fields['express_checkout_button_type']['options'] ),
+						'validate_callback' => 'rest_validate_request_arg',
+					],
+					'google_pay_button_theme'               => [
+						'description'       => __( 'Google Pay button theme.', 'woocommerce-gateway-stripe' ),
+						'type'              => 'string',
+						'enum'              => array_keys( $form_fields['express_checkout_button_theme']['options'] ),
+						'validate_callback' => 'rest_validate_request_arg',
+					],
 					'express_checkout_button_size'          => [
 						'description'       => __( 'Express checkout button sizes.', 'woocommerce-gateway-stripe' ),
 						'type'              => 'string',
@@ -285,6 +309,8 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 
 		// Derives the per-method button locations from the unified map, keeping the flat-array response contract.
 		$express_checkout_helper = new WC_Stripe_Express_Checkout_Helper();
+		$button_type             = $this->gateway->get_validated_option( 'express_checkout_button_type' );
+		$button_theme            = $this->gateway->get_validated_option( 'express_checkout_button_theme' );
 
 		return new WP_REST_Response(
 			[
@@ -309,8 +335,12 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 				'is_google_pay_enabled'                 => $this->gateway->is_google_pay_enabled(),
 				'apple_pay_button_locations'            => $express_checkout_helper->get_button_locations( 'apple_pay' ),
 				'google_pay_button_locations'           => $express_checkout_helper->get_button_locations( 'google_pay' ),
-				'express_checkout_button_type'          => $this->gateway->get_validated_option( 'express_checkout_button_type' ),
-				'express_checkout_button_theme'         => $this->gateway->get_validated_option( 'express_checkout_button_theme' ),
+				'express_checkout_button_type'          => $button_type,
+				'express_checkout_button_theme'         => $button_theme,
+				'apple_pay_button_type'                 => $express_checkout_helper->get_wallet_button_setting( 'apple_pay', 'type' ) ?? $button_type,
+				'apple_pay_button_theme'                => $express_checkout_helper->get_wallet_button_setting( 'apple_pay', 'theme' ) ?? $button_theme,
+				'google_pay_button_type'                => $express_checkout_helper->get_wallet_button_setting( 'google_pay', 'type' ) ?? $button_type,
+				'google_pay_button_theme'               => $express_checkout_helper->get_wallet_button_setting( 'google_pay', 'theme' ) ?? $button_theme,
 				'express_checkout_button_size'          => $this->gateway->get_validated_option( 'express_checkout_button_size' ),
 				// Deprecated aliases: per-method sizes collapsed into the shared size.
 				'link_button_size'                      => $this->gateway->get_validated_option( 'express_checkout_button_size' ),
@@ -749,18 +779,35 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 	 * @return void
 	 */
 	private function update_express_checkout_settings( WP_REST_Request $request ) {
-		$attributes = [
-			'express_checkout_button_type'  => 'express_checkout_button_type',
-			'express_checkout_button_theme' => 'express_checkout_button_theme',
-		];
+		$helper = new WC_Stripe_Express_Checkout_Helper();
 
-		foreach ( $attributes as $request_key => $attribute ) {
-			if ( null === $request->get_param( $request_key ) ) {
-				continue;
+		foreach ( [ 'type', 'theme' ] as $attribute ) {
+			$settings           = WC_Stripe::get_instance()->get_settings();
+			$legacy_key         = 'express_checkout_button_' . $attribute;
+			$legacy_value       = $this->gateway->get_validated_option( $legacy_key );
+			$uses_wallet_fields = $this->uses_wallet_fields( $request, $legacy_key );
+			if ( $uses_wallet_fields ) {
+				foreach ( [ 'apple_pay', 'google_pay' ] as $wallet ) {
+					$key     = $wallet . '_button_' . $attribute;
+					$value   = $request->get_param( $key );
+					$current = $helper->get_wallet_button_setting( $wallet, $attribute ) ?? $legacy_value;
+					// Full-object saves echo inherited values; only an actual edit should create an override.
+					if ( null !== $value && $value !== $current ) {
+						$settings[ $key ] = $value;
+					}
+				}
+			} elseif ( $request->get_param( $legacy_key ) !== $legacy_value ) {
+				// An older client deliberately changing the shared value must still change both wallets.
+				unset( $settings[ 'apple_pay_button_' . $attribute ], $settings[ 'google_pay_button_' . $attribute ] );
 			}
 
-			$value = $request->get_param( $request_key );
-			$this->gateway->update_validated_option( $attribute, $value );
+			if ( WC_Stripe::get_instance()->get_settings() !== $settings ) {
+				WC_Stripe::get_instance()->update_settings( $settings );
+				$this->gateway->init_settings();
+			}
+			if ( ! $uses_wallet_fields ) {
+				$this->gateway->update_validated_option( $legacy_key, $request->get_param( $legacy_key ) );
+			}
 		}
 
 		// Deprecated aliases: pre-unification clients may still send a per-method

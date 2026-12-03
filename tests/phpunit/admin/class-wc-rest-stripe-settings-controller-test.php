@@ -1207,6 +1207,10 @@ class WC_REST_Stripe_Settings_Controller_Test extends WC_Mock_Stripe_API_Unit_Te
 				'book',
 				'foo',
 			],
+			'apple_pay_button_type'         => [ 'apple_pay_button_type', 'apple_pay_button_type', 'buy', 'book', 'foo' ],
+			'apple_pay_button_theme'        => [ 'apple_pay_button_theme', 'apple_pay_button_theme', 'dark', 'light', 'foo' ],
+			'google_pay_button_type'        => [ 'google_pay_button_type', 'google_pay_button_type', 'buy', 'book', 'foo' ],
+			'google_pay_button_theme'       => [ 'google_pay_button_theme', 'google_pay_button_theme', 'dark', 'light', 'foo' ],
 			'optimized_checkout_layout'     => [
 				'oc_layout',
 				'optimized_checkout_layout',
@@ -1413,13 +1417,13 @@ class WC_REST_Stripe_Settings_Controller_Test extends WC_Mock_Stripe_API_Unit_Te
 		$request = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
 		$request->set_body_params(
 			[
-				'uses_wallet_fields'            => true,
-				'enabled_payment_method_ids'    => [ 'card' ],
-				'is_upe_enabled'                => true,
-				'is_apple_pay_enabled'          => false,
-				'is_google_pay_enabled'         => true,
-				'apple_pay_button_locations'    => [ 'checkout' ],
-				'express_checkout_button_theme' => 'light',
+				'uses_wallet_fields'         => true,
+				'enabled_payment_method_ids' => [ 'card' ],
+				'is_upe_enabled'             => true,
+				'is_apple_pay_enabled'       => false,
+				'is_google_pay_enabled'      => true,
+				'apple_pay_button_locations' => [ 'checkout' ],
+				'apple_pay_button_theme'     => 'light',
 			]
 		);
 		$this->assertSame( 502, $this->controller->update_settings( $request )->get_status() );
@@ -1428,6 +1432,168 @@ class WC_REST_Stripe_Settings_Controller_Test extends WC_Mock_Stripe_API_Unit_Te
 		$this->assertSame( 'no', $settings['google_pay_enabled'] );
 		$this->assertSame( [ 'checkout' ], $settings['apple_pay_button_locations'] );
 		$this->assertSame( [ 'product', 'cart' ], $settings['google_pay_button_locations'] );
-		$this->assertSame( 'light', $settings['express_checkout_button_theme'] );
+		$this->assertSame( 'light', $settings['apple_pay_button_theme'] );
+	}
+
+	/**
+	 * @since x.x.x
+	 * @dataProvider wallet_appearance_save_provider
+	 */
+	public function test_wallet_appearance_save( string $attribute, array $overrides, array $params, array $expected_overrides, string $expected_shared ): void {
+		$settings                                  = WC_Stripe::get_instance()->get_settings();
+		$settings['express_checkout_button_type']  = 'buy';
+		$settings['express_checkout_button_theme'] = 'dark';
+		$settings['express_checkout_button_size']  = 'large';
+		$other_attribute                           = 'type' === $attribute ? 'theme' : 'type';
+		$other_value                               = 'type' === $attribute ? 'light' : 'book';
+		foreach ( [ 'apple_pay', 'google_pay' ] as $wallet ) {
+			$key = $wallet . '_button_' . $attribute;
+			unset( $settings[ $key ] );
+			if ( array_key_exists( $wallet, $overrides ) ) {
+				$settings[ $key ] = $overrides[ $wallet ];
+			}
+			$settings[ $wallet . '_button_' . $other_attribute ] = $other_value;
+			$this->assertArrayNotHasKey( $key, $this->get_gateway()->get_form_fields() );
+		}
+		WC_Stripe::get_instance()->update_settings( $settings );
+		$this->get_gateway()->init_settings();
+
+		$data = $this->rest_get_settings()->get_data();
+		foreach ( [ 'apple_pay', 'google_pay' ] as $wallet ) {
+			$this->assertSame( $overrides[ $wallet ] ?? $settings[ 'express_checkout_button_' . $attribute ], $data[ $wallet . '_button_' . $attribute ] );
+		}
+
+		$request = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		$request->set_body_params( $params );
+		$this->assertSame( 200, rest_do_request( $request )->get_status() );
+		$saved = WC_Stripe::get_instance()->get_settings();
+		$data  = $this->rest_get_settings()->get_data();
+		foreach ( [ 'apple_pay', 'google_pay' ] as $wallet ) {
+			$key = $wallet . '_button_' . $attribute;
+			if ( array_key_exists( $wallet, $expected_overrides ) ) {
+				$this->assertSame( $expected_overrides[ $wallet ], $saved[ $key ] );
+			} else {
+				$this->assertArrayNotHasKey( $key, $saved );
+			}
+			$this->assertSame( $expected_overrides[ $wallet ] ?? $expected_shared, $data[ $key ] );
+			$this->assertSame( $other_value, $saved[ $wallet . '_button_' . $other_attribute ] );
+		}
+		$this->assertSame( $expected_shared, $saved[ 'express_checkout_button_' . $attribute ] );
+		$this->assertSame( 'large', $data['express_checkout_button_size'] );
+		$this->assertSame( 'large', $data['link_button_size'] );
+		$this->assertSame( 'large', $data['amazon_pay_button_size'] );
+	}
+
+	public function wallet_appearance_save_provider(): array {
+		$cases = [];
+		foreach ( [
+			'type'  => [ 'buy', 'book', 'donate' ],
+			'theme' => [ 'dark', 'light', 'light-outline' ],
+		] as $attribute => $values ) {
+			list( $original, $apple_value, $google_value ) = $values;
+			$legacy                                        = 'express_checkout_button_' . $attribute;
+			$apple                                    = 'apple_pay_button_' . $attribute;
+			$google                                   = 'google_pay_button_' . $attribute;
+			$overrides                                = [
+				'apple_pay'  => $apple_value,
+				'google_pay' => $google_value,
+			];
+			$cases[ $attribute . ': missing fields' ] = [ $attribute, $overrides, [], $overrides, $original ];
+			$cases[ $attribute . ': unchanged modern save' ]   = [
+				$attribute,
+				[],
+				[
+					'uses_wallet_fields' => true,
+					$legacy              => $apple_value,
+					$apple               => $original,
+					$google              => $original,
+				],
+				[],
+				$original,
+			];
+			$cases[ $attribute . ': independent modern save' ] = [
+				$attribute,
+				[],
+				[
+					'uses_wallet_fields' => true,
+					$legacy              => $google_value,
+					$apple               => $apple_value,
+					$google              => $google_value,
+				],
+				$overrides,
+				$original,
+			];
+			$cases[ $attribute . ': Apple-only save' ]         = [ $attribute, [ 'google_pay' => $google_value ], [ $apple => $apple_value ], $overrides, $original ];
+			$cases[ $attribute . ': Google-only save' ]        = [ $attribute, [ 'apple_pay' => $apple_value ], [ $google => $google_value ], $overrides, $original ];
+			$cases[ $attribute . ': repeat modern save' ]      = [
+				$attribute,
+				[ 'apple_pay' => $apple_value ],
+				[
+					'uses_wallet_fields' => true,
+					$legacy              => $google_value,
+					$apple               => $apple_value,
+					$google              => $original,
+				],
+				[ 'apple_pay' => $apple_value ],
+				$original,
+			];
+			$cases[ $attribute . ': unchanged legacy save' ]   = [
+				$attribute,
+				$overrides,
+				[
+					$legacy => $original,
+					$apple  => $apple_value,
+					$google => $google_value,
+				],
+				$overrides,
+				$original,
+			];
+			$cases[ $attribute . ': changed legacy save' ]     = [
+				$attribute,
+				$overrides,
+				[
+					$legacy => $apple_value,
+					$apple  => $apple_value,
+					$google => $google_value,
+				],
+				[],
+				$apple_value,
+			];
+			$cases[ $attribute . ': explicit legacy save' ]    = [
+				$attribute,
+				$overrides,
+				[
+					'uses_wallet_fields' => false,
+					$legacy              => $google_value,
+					$apple               => $apple_value,
+					$google              => $google_value,
+				],
+				[],
+				$google_value,
+			];
+		}
+		return $cases;
+	}
+
+	public function test_full_settings_save_does_not_seed_wallet_appearance(): void {
+		$settings                = WC_Stripe::get_instance()->get_settings();
+		$settings['pmc_enabled'] = 'no';
+		$keys                    = [ 'apple_pay_button_type', 'apple_pay_button_theme', 'google_pay_button_type', 'google_pay_button_theme' ];
+		foreach ( $keys as $key ) {
+			unset( $settings[ $key ] );
+		}
+		WC_Stripe::get_instance()->update_settings( $settings );
+		$this->get_gateway()->init_settings();
+		$data                         = $this->rest_get_settings()->get_data();
+		$data['uses_wallet_fields']   = true;
+		$data['is_debug_log_enabled'] = ! $data['is_debug_log_enabled'];
+		$request                      = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		$request->set_body_params( $data );
+		$this->assertSame( 200, rest_do_request( $request )->get_status() );
+		$saved = WC_Stripe::get_instance()->get_settings();
+		foreach ( $keys as $key ) {
+			$this->assertArrayNotHasKey( $key, $saved );
+		}
+		$this->assertSame( $data['is_debug_log_enabled'] ? 'yes' : 'no', $saved['logging'] );
 	}
 }

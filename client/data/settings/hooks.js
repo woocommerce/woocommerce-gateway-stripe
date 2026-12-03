@@ -127,6 +127,22 @@ export const useExpressCheckoutButtonTheme = makeSettingsHook(
 	'express_checkout_button_theme',
 	''
 );
+export const useApplePayButtonType = makeSettingsHook(
+	'apple_pay_button_type',
+	''
+);
+export const useApplePayButtonTheme = makeSettingsHook(
+	'apple_pay_button_theme',
+	''
+);
+export const useGooglePayButtonType = makeSettingsHook(
+	'google_pay_button_type',
+	''
+);
+export const useGooglePayButtonTheme = makeSettingsHook(
+	'google_pay_button_theme',
+	''
+);
 export const useExpressCheckoutLocations = makeSettingsHook(
 	'express_checkout_button_locations',
 	EMPTY_ARR

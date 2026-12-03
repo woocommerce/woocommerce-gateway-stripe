@@ -4,10 +4,13 @@ import ExpressCheckoutSettingsSection from '../express-checkout-settings-section
 import {
 	useApplePayEnabledSettings,
 	useApplePayLocations,
-	useExpressCheckoutButtonType,
+	useApplePayButtonType,
+	useGooglePayButtonType,
+	useGooglePayButtonTheme,
 	useExpressCheckoutButtonSize,
-	useExpressCheckoutButtonTheme,
+	useApplePayButtonTheme,
 } from 'wcstripe/data';
+import ExpressCheckoutPreview from 'wcstripe/settings/express-checkout-preview';
 import ExpressCheckoutButtonPreview from 'wcstripe/entrypoints/express-checkout-settings/express-checkout-button-preview';
 
 const realPathToA11yModule =
@@ -24,9 +27,11 @@ jest.mock( 'wcstripe/data', () => ( {
 		.mockReturnValue( [ false, jest.fn() ] ),
 	useApplePayLocations: jest.fn(),
 	useGooglePayLocations: jest.fn().mockReturnValue( [ [], jest.fn() ] ),
-	useExpressCheckoutButtonType: jest.fn().mockReturnValue( [ 'buy' ] ),
+	useApplePayButtonType: jest.fn().mockReturnValue( [ 'buy' ] ),
 	useExpressCheckoutButtonSize: jest.fn().mockReturnValue( [ 'default' ] ),
-	useExpressCheckoutButtonTheme: jest.fn().mockReturnValue( [ 'dark' ] ),
+	useApplePayButtonTheme: jest.fn().mockReturnValue( [ 'dark' ] ),
+	useGooglePayButtonType: jest.fn().mockReturnValue( [ 'donate' ] ),
+	useGooglePayButtonTheme: jest.fn().mockReturnValue( [ 'light-outline' ] ),
 	useEnabledPaymentMethodIds: jest.fn().mockReturnValue( [ [] ] ),
 } ) );
 jest.mock( 'wcstripe/data/account/hooks', () => ( {
@@ -39,6 +44,9 @@ jest.mock( 'wcstripe/data/account-keys/hooks', () => ( {
 } ) );
 jest.mock( '@woocommerce/blocks-checkout', () => {}, { virtual: true } );
 
+jest.mock( 'wcstripe/settings/express-checkout-preview', () =>
+	jest.fn( () => null )
+);
 jest.mock( '../express-checkout-button-preview' );
 ExpressCheckoutButtonPreview.mockImplementation( () => '<></>' );
 
@@ -72,6 +80,13 @@ const getMockExpressCheckoutLocations = (
 describe( 'ExpressCheckoutSettingsSection', () => {
 	const globalValues = global.wc_stripe_express_checkout_settings_params;
 	beforeEach( () => {
+		useApplePayButtonType.mockReturnValue( [ 'buy', jest.fn() ] );
+		useApplePayButtonTheme.mockReturnValue( [ 'dark', jest.fn() ] );
+		useGooglePayButtonType.mockReturnValue( [ 'donate', jest.fn() ] );
+		useGooglePayButtonTheme.mockReturnValue( [
+			'light-outline',
+			jest.fn(),
+		] );
 		useApplePayEnabledSettings.mockReturnValue(
 			getMockExpressCheckoutEnabledSettings( true, jest.fn() )
 		);
@@ -93,7 +108,7 @@ describe( 'ExpressCheckoutSettingsSection', () => {
 	} );
 
 	it( 'renders settings with defaults', () => {
-		render( <ExpressCheckoutSettingsSection /> );
+		render( <ExpressCheckoutSettingsSection wallet="apple_pay" /> );
 
 		// confirm settings headings.
 		expect(
@@ -129,21 +144,18 @@ describe( 'ExpressCheckoutSettingsSection', () => {
 		const setButtonSizeMock = jest.fn();
 		const setButtonThemeMock = jest.fn();
 
-		useExpressCheckoutButtonType.mockReturnValue( [
-			'buy',
-			setButtonTypeMock,
-		] );
+		useApplePayButtonType.mockReturnValue( [ 'buy', setButtonTypeMock ] );
 		useExpressCheckoutButtonSize.mockReturnValue( [
 			'default',
 			setButtonSizeMock,
 		] );
-		useExpressCheckoutButtonTheme.mockReturnValue( [
+		useApplePayButtonTheme.mockReturnValue( [
 			'dark',
 			setButtonThemeMock,
 		] );
 		useApplePayEnabledSettings.mockReturnValue( [ true, jest.fn() ] );
 
-		render( <ExpressCheckoutSettingsSection /> );
+		render( <ExpressCheckoutSettingsSection wallet="apple_pay" /> );
 
 		expect( setButtonTypeMock ).not.toHaveBeenCalled();
 		expect( setButtonSizeMock ).not.toHaveBeenCalled();
@@ -165,7 +177,7 @@ describe( 'ExpressCheckoutSettingsSection', () => {
 	it( 'shows the appearance override notice when an override is in effect', () => {
 		global.wc_stripe_express_checkout_settings_params.is_button_style_overridden = true;
 
-		render( <ExpressCheckoutSettingsSection /> );
+		render( <ExpressCheckoutSettingsSection wallet="apple_pay" /> );
 
 		expect( screen.getByText( /may be overridden/ ) ).toBeInTheDocument();
 	} );
@@ -173,10 +185,96 @@ describe( 'ExpressCheckoutSettingsSection', () => {
 	it( 'hides the appearance override notice when there is no override', () => {
 		global.wc_stripe_express_checkout_settings_params.is_button_style_overridden = false;
 
-		render( <ExpressCheckoutSettingsSection /> );
+		render( <ExpressCheckoutSettingsSection wallet="apple_pay" /> );
 
 		expect(
 			screen.queryByText( /may be overridden/ )
 		).not.toBeInTheDocument();
+	} );
+	it.each( [
+		[
+			'apple_pay',
+			'Buy',
+			/Dark/,
+			'buy',
+			'dark',
+			useApplePayButtonType,
+			useApplePayButtonTheme,
+			useGooglePayButtonType,
+			useGooglePayButtonTheme,
+		],
+		[
+			'google_pay',
+			'Donate',
+			/Outline/,
+			'donate',
+			'light-outline',
+			useGooglePayButtonType,
+			useGooglePayButtonTheme,
+			useApplePayButtonType,
+			useApplePayButtonTheme,
+		],
+	] )(
+		'uses only %s appearance settings and preview',
+		async (
+			wallet,
+			label,
+			themeLabel,
+			buttonType,
+			theme,
+			typeHook,
+			themeHook,
+			otherTypeHook,
+			otherThemeHook
+		) => {
+			const setType = jest.fn();
+			const setTheme = jest.fn();
+			const setOtherType = jest.fn();
+			const setOtherTheme = jest.fn();
+			typeHook.mockReturnValue( [ buttonType, setType ] );
+			themeHook.mockReturnValue( [ theme, setTheme ] );
+			otherTypeHook.mockReturnValue( [ 'default', setOtherType ] );
+			otherThemeHook.mockReturnValue( [ 'light', setOtherTheme ] );
+			render( <ExpressCheckoutSettingsSection wallet={ wallet } /> );
+			expect( screen.getByLabelText( label ) ).toBeChecked();
+			expect( screen.getByLabelText( themeLabel ) ).toBeChecked();
+			expect( ExpressCheckoutPreview.mock.calls.at( -1 )[ 0 ] ).toEqual(
+				expect.objectContaining( {
+					buttonType,
+					theme,
+					size: 'default',
+				} )
+			);
+			await userEvent.click( screen.getByLabelText( 'Book' ) );
+			await userEvent.click( screen.getByLabelText( /Light/ ) );
+			expect( setType ).toHaveBeenCalledWith( 'book' );
+			expect( setTheme ).toHaveBeenCalledWith( 'light' );
+			expect( setOtherType ).not.toHaveBeenCalled();
+			expect( setOtherTheme ).not.toHaveBeenCalled();
+		}
+	);
+
+	it( 'shows separate appearance controls and previews on the combined page with one shared size', () => {
+		render( <ExpressCheckoutSettingsSection /> );
+		expect( screen.getAllByLabelText( 'Buy' )[ 0 ] ).toBeChecked();
+		expect( screen.getAllByLabelText( 'Donate' )[ 1 ] ).toBeChecked();
+		expect( screen.getAllByLabelText( /Dark/ )[ 0 ] ).toBeChecked();
+		expect( screen.getAllByLabelText( /Outline/ )[ 1 ] ).toBeChecked();
+		expect( screen.getAllByLabelText( 'Default (48 px)' ) ).toHaveLength(
+			1
+		);
+		expect(
+			screen.queryByText( /The button label and theme apply to both/ )
+		).not.toBeInTheDocument();
+		const previews = ExpressCheckoutPreview.mock.calls.map(
+			( [ props ] ) => props
+		);
+		expect( previews ).toEqual( [
+			expect.objectContaining( { buttonType: 'buy', theme: 'dark' } ),
+			expect.objectContaining( {
+				buttonType: 'donate',
+				theme: 'light-outline',
+			} ),
+		] );
 	} );
 } );

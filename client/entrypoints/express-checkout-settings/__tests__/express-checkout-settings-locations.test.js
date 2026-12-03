@@ -18,9 +18,11 @@ jest.mock( 'wcstripe/data', () => ( {
 		.mockReturnValue( [ false, jest.fn() ] ),
 	useApplePayLocations: jest.fn(),
 	useGooglePayLocations: jest.fn().mockReturnValue( [ [], jest.fn() ] ),
-	useExpressCheckoutButtonType: jest.fn().mockReturnValue( [ 'buy' ] ),
+	useApplePayButtonType: jest.fn().mockReturnValue( [ 'buy' ] ),
 	useExpressCheckoutButtonSize: jest.fn().mockReturnValue( [ 'default' ] ),
-	useExpressCheckoutButtonTheme: jest.fn().mockReturnValue( [ 'dark' ] ),
+	useApplePayButtonTheme: jest.fn().mockReturnValue( [ 'dark' ] ),
+	useGooglePayButtonType: jest.fn().mockReturnValue( [ 'donate' ] ),
+	useGooglePayButtonTheme: jest.fn().mockReturnValue( [ 'light-outline' ] ),
 	useEnabledPaymentMethodIds: jest.fn().mockReturnValue( [ [] ] ),
 } ) );
 

@@ -1775,7 +1775,7 @@ class WC_Stripe_Express_Checkout_Helper {
 	 */
 	public function get_button_settings() {
 		$button_type = $this->get_button_type();
-		return [
+		$settings    = [
 			'type'   => $button_type,
 			'theme'  => $this->get_button_theme(),
 			'height' => $this->get_button_height(),
@@ -1788,6 +1788,31 @@ class WC_Stripe_Express_Checkout_Helper {
 			 */
 			'locale' => apply_filters( 'wc_stripe_payment_request_button_locale', substr( get_locale(), 0, 2 ) ),
 		];
+
+		// Keep inherited values absent so filters of the shared fields still apply until a wallet is customized.
+		foreach ( [ 'apple_pay', 'google_pay' ] as $wallet ) {
+			foreach ( [ 'type', 'theme' ] as $attribute ) {
+				$value = $this->get_wallet_button_setting( $wallet, $attribute );
+				if ( null !== $value ) {
+					$settings[ $wallet ][ $attribute ] = $value;
+				}
+			}
+		}
+
+		return $settings;
+	}
+
+	/**
+	 * Read optional overrides without the gateway getter, which seeds missing keys into its settings.
+	 *
+	 * @since x.x.x
+	 * @param string $wallet Wallet ID.
+	 * @param string $attribute Button attribute (type or theme).
+	 * @return string|null The override, or null to inherit the shared setting.
+	 */
+	public function get_wallet_button_setting( string $wallet, string $attribute ): ?string {
+		$value = $this->stripe_settings[ $wallet . '_button_' . $attribute ] ?? null;
+		return is_string( $value ) && '' !== $value ? $value : null;
 	}
 
 	/**
