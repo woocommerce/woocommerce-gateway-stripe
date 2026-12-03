@@ -2,9 +2,9 @@
 
 class Sepa_Tokens_For_Other_Methods_Settings_Update_Test extends WP_UnitTestCase {
 	/** @dataProvider provide_stored_sepa_settings */
-	public function test_preserves_other_stored_settings( string $ideal, string $bancontact, string $expected_ideal, string $expected_bancontact ): void {
+	public function test_preserves_other_stored_settings( string $legacy, string $ideal, string $bancontact, string $expected_ideal, string $expected_bancontact ): void {
 		$before = [
-			'sepa_tokens_for_other_methods' => 'yes',
+			'sepa_tokens_for_other_methods' => $legacy,
 			'sepa_tokens_for_ideal'         => $ideal,
 			'sepa_tokens_for_bancontact'    => $bancontact,
 			'saved_cards'                   => 'no',
@@ -29,9 +29,10 @@ class Sepa_Tokens_For_Other_Methods_Settings_Update_Test extends WP_UnitTestCase
 
 	public function provide_stored_sepa_settings(): array {
 		return [
-			'empty targets inherit the legacy choice' => [ '', '', 'yes', 'yes' ],
-			'merchant opt-outs are preserved'         => [ 'no', 'no', 'no', 'no' ],
-			'independent choices are preserved'       => [ 'yes', 'no', 'yes', 'no' ],
+			'empty targets inherit the legacy opt-in'  => [ 'yes', '', '', 'yes', 'yes' ],
+			'empty targets inherit the legacy opt-out' => [ 'no', '', '', 'no', 'no' ],
+			'merchant opt-outs are preserved'          => [ 'yes', 'no', 'no', 'no', 'no' ],
+			'independent choices are preserved'        => [ 'yes', 'yes', 'no', 'yes', 'no' ],
 		];
 	}
 }
