@@ -608,8 +608,16 @@ describe( 'payment-processing', () => {
 	} );
 
 	describe( 'adaptive pricing enabled (isAdaptivePricingEnabled = true)', () => {
+		let checkoutForm;
+
 		beforeEach( () => {
 			setNativeCheckoutSessionData();
+			checkoutForm = document.createElement( 'form' );
+			checkoutForm.className = 'checkout';
+			checkoutForm.appendChild(
+				document.getElementById( 'wc-stripe-checkout-session-data' )
+			);
+			document.body.appendChild( checkoutForm );
 			stripeUtils.getStripeServerData.mockReturnValue( {
 				...BASE_SERVER_DATA,
 				isAdaptivePricingEnabled: true,
@@ -618,6 +626,7 @@ describe( 'payment-processing', () => {
 		} );
 
 		afterEach( () => {
+			checkoutForm.remove();
 			document
 				.getElementById( 'wc-stripe-checkout-session-data' )
 				?.remove();
@@ -1498,6 +1507,47 @@ describe( 'payment-processing', () => {
 				expect(
 					checkoutElements.checkoutActions.runServerUpdate
 				).not.toHaveBeenCalled();
+			} );
+
+			it( 'skips resync without a notice when the checkout form is removed', async () => {
+				const checkoutElements = createMockElements();
+				const api = createMockApi( checkoutElements );
+				await mountElement( api, checkoutElements );
+				checkoutForm.remove();
+
+				await paymentProcessing.maybeUpdateAdaptivePricingCheckoutSession();
+
+				expect(
+					checkoutElements.checkoutActions.runServerUpdate
+				).not.toHaveBeenCalled();
+				expect( stripeUtils.showErrorCheckout ).not.toHaveBeenCalled();
+			} );
+
+			it( 'shows a notice and blocks payment when only the session data is removed', async () => {
+				const checkoutElements = createMockElements();
+				const api = createMockApi( checkoutElements );
+				await mountElement( api, checkoutElements );
+				document
+					.getElementById( 'wc-stripe-checkout-session-data' )
+					.remove();
+
+				await paymentProcessing.maybeUpdateAdaptivePricingCheckoutSession();
+
+				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
+					STALE_TOTAL_MESSAGE
+				);
+
+				paymentProcessing.processPayment(
+					api,
+					createMockForm(),
+					'card'
+				);
+				await flushPromises();
+
+				expect(
+					stripeUtils.appendCheckoutSessionIdToForm
+				).not.toHaveBeenCalled();
+				expect( mockJQueryAjax ).not.toHaveBeenCalled();
 			} );
 
 			it( 'remounts against the session the server replaced the bound one with', async () => {
