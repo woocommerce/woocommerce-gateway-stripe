@@ -643,7 +643,7 @@ class WC_Stripe_Intent_Controller {
 		if ( '' !== $intent_customer_id ) {
 			$customer->set_id( $intent_customer_id );
 		} elseif ( ! $customer->get_id() ) {
-			// The order decides the customer's required fields, and maybe_create_customer() cannot take one.
+			// The order controls the customer's required fields, and maybe_create_customer() does not accept an order argument.
 			$customer->create_customer( [], null, $order );
 		} else {
 			$customer->maybe_create_customer();
