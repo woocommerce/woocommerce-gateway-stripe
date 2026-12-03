@@ -136,6 +136,11 @@ class WC_Stripe_Upgrade_Preservation_Test extends WP_UnitTestCase {
 			$this->assertSame( $this->sort_keys( $visible ), $this->sort_keys( array_intersect_key( $response, $visible ) ), "$attempt: merchant-visible settings" );
 			$this->assertSame( [], $this->http->unexpected, "$attempt: unexpected HTTP" );
 			$this->assertSame( [], $this->http->writes(), "$attempt: unexpected Stripe writes" );
+			foreach ( $this->http->requests as $request ) {
+				if ( '/v1/payment_method_configurations' === $request['path'] ) {
+					$this->assertSame( 'yes' === $merchant_settings['testmode'] ? 'test' : 'live', $request['mode'], "$attempt: PMC request mode" );
+				}
+			}
 			if ( 'upgrade' === $attempt ) {
 				$paths = array_column( $this->http->requests, 'path' );
 				$this->assertContains( '/v1/account', $paths );
