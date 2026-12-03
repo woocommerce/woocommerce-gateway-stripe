@@ -2358,6 +2358,39 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 		);
 	}
 
+	/**
+	 * A transient failure retrieving a pinned PMC must not durably disable sync: checkout keeps
+	 * serving the mirrored selections and the fetch is retried after the failure cooldown. Only
+	 * a response confirming the pin is unusable may disable synchronization.
+	 */
+	public function test_pinned_pmc_transient_failure_preserves_sync(): void {
+		$this->configure_sync_settings( 'yes', [ 'card', 'klarna' ] );
+		$this->stripe_api->expects( $this->never() )->method( 'get_payment_method_configurations' );
+
+		$preselect_filter = function () {
+			return 'pmc_pinned_for_test';
+		};
+		$http_filter      = function ( $preempt, $args, $url ) {
+			if ( false !== strpos( $url, 'payment_method_configurations/pmc_pinned_for_test' ) ) {
+				return new WP_Error( 'http_request_failed', 'timeout' );
+			}
+			return $preempt;
+		};
+		add_filter( 'wc_stripe_preselect_payment_method_configuration', $preselect_filter );
+		add_filter( 'pre_http_request', $http_filter, 10, 3 );
+
+		try {
+			$enabled = WC_Stripe_Payment_Method_Configurations::get_upe_enabled_payment_method_ids();
+		} finally {
+			remove_filter( 'wc_stripe_preselect_payment_method_configuration', $preselect_filter );
+			remove_filter( 'pre_http_request', $http_filter, 10 );
+		}
+
+		$this->assertSame( [ 'card', 'klarna' ], $enabled );
+		$this->assertSame( 'yes', WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
+		$this->assertNotNull( WC_Stripe_Database_Cache::get( WC_Stripe_Payment_Method_Configurations::FETCH_FAILURE_COOLDOWN_CACHE_KEY ) );
+	}
+
 	public function test_off_state_comparison_does_not_modify_settings(): void {
 		$this->configure_sync_settings();
 		$before                = WC_Stripe_Helper::get_stripe_settings();

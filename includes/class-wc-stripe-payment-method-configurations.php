@@ -220,10 +220,16 @@ class WC_Stripe_Payment_Method_Configurations {
 				self::set_payment_method_configuration_cache( $preselected_pmc['configuration'] );
 				return $preselected_pmc['configuration'];
 			}
-			// A pinned PMC is authoritative under the confirmation flow, so lookup failures
-			// must not fall through to a different configuration.
+			// A pinned PMC is authoritative under the confirmation flow, so lookup results
+			// must not fall through to a different configuration. A failed retrieval is
+			// retryable after the cooldown — checkout serves the mirrored selections meanwhile —
+			// while only a response that confirms the pin is unusable disables sync durably.
 			if ( WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() ) {
-				self::disable_payment_method_configuration_sync();
+				if ( null !== $preselected_pmc['error'] ) {
+					WC_Stripe_Database_Cache::set( self::FETCH_FAILURE_COOLDOWN_CACHE_KEY, true, MINUTE_IN_SECONDS );
+				} else {
+					self::disable_payment_method_configuration_sync();
+				}
 				return null;
 			}
 			// If the preselected Payment Method Configuration is not found, we continue with the default logic below.
