@@ -91,7 +91,7 @@ jobs:
             ./assets
             ./release/woocommerce-gateway-stripe/vendor
           if-no-files-found: error
-          retention-days: 2
+          retention-days: 5
           # "Re-run all jobs" re-runs this job within the same run, where artifact names must be unique.
           overwrite: true
 
