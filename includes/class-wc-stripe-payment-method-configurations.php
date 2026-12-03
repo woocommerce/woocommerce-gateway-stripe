@@ -1028,7 +1028,12 @@ class WC_Stripe_Payment_Method_Configurations {
 	 */
 	private static function local_selections( array $settings ): array {
 		$methods = $settings['upe_checkout_experience_accepted_payments'] ?? [ WC_Stripe_Payment_Methods::CARD ];
-		$methods = is_array( $methods ) ? array_values( array_intersect( array_keys( WC_Stripe_UPE_Payment_Gateway::UPE_AVAILABLE_METHODS ), array_filter( $methods, 'is_string' ) ) ) : [];
+		if ( ! is_array( $methods ) ) {
+			// Checkout serves card for an invalid stored value ({@see self::get_saved_upe_enabled_payment_method_ids()}),
+			// so the review must compare — and "Use WooCommerce" must write — card, not an empty selection.
+			$methods = [ WC_Stripe_Payment_Methods::CARD ];
+		}
+		$methods = array_values( array_intersect( array_keys( WC_Stripe_UPE_Payment_Gateway::UPE_AVAILABLE_METHODS ), array_filter( $methods, 'is_string' ) ) );
 		sort( $methods );
 		return [
 			'upe_checkout_experience_accepted_payments' => $methods,

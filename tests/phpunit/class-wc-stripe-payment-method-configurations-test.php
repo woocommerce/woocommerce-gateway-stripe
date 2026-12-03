@@ -2372,6 +2372,32 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 		$this->assertFalse( get_option( WC_Stripe_Payment_Method_Configurations::FETCH_COOLDOWN_OPTION_KEY ) );
 	}
 
+	/**
+	 * An invalid stored selection serves card at checkout, so the review must compare card
+	 * too — not an empty selection that "Use WooCommerce" would push to Stripe as all-off.
+	 *
+	 * @dataProvider invalid_local_selection_provider
+	 */
+	public function test_review_normalizes_invalid_local_selections_like_checkout( $stored, array $expected ): void {
+		$this->configure_sync_settings();
+		$settings = WC_Stripe_Helper::get_stripe_settings();
+		$settings['upe_checkout_experience_accepted_payments'] = $stored;
+		WC_Stripe_Helper::update_main_stripe_settings( $settings );
+		$this->mock_get_payment_method_configurations_response( (object) [ 'data' => [ $this->sync_configuration( [ 'klarna' ] ) ] ] );
+
+		$review = WC_Stripe_Payment_Method_Configurations::get_sync_review();
+
+		$this->assertSame( $expected, $review['local']['upe_checkout_experience_accepted_payments'] );
+	}
+
+	public function invalid_local_selection_provider(): array {
+		return [
+			'string'      => [ 'card', [ 'card' ] ],
+			'false'       => [ false, [ 'card' ] ],
+			'empty array' => [ [], [] ],
+		];
+	}
+
 	/** @dataProvider resolution_provider */
 	public function test_resolution_verifies_before_enabling( string $source, bool $accept_update ): void {
 		$this->configure_sync_settings();
