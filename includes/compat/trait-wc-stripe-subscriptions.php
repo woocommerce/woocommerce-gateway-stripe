@@ -484,23 +484,16 @@ trait WC_Stripe_Subscriptions_Trait {
 		$name = is_string( $details->name ?? null ) ? sanitize_text_field( $details->name ) : '';
 
 		try {
-			$targets = [ $subscription ];
-			if ( $subscription->get_customer_id() ) {
-				$targets[] = new WC_Customer( $subscription->get_customer_id() );
+			// Preserve compound first/last names when Stripe returns the same full name.
+			if ( '' !== $name && trim( $subscription->get_billing_first_name() . ' ' . $subscription->get_billing_last_name() ) !== $name ) {
+				[ $billing['billing_first_name'], $billing['billing_last_name'] ] = array_pad( explode( ' ', $name, 2 ), 2, '' );
 			}
-			foreach ( $targets as $target ) {
-				$props = $billing;
-				// Preserve compound first/last names when Stripe returns the same full name.
-				if ( '' !== $name && trim( $target->get_billing_first_name() . ' ' . $target->get_billing_last_name() ) !== $name ) {
-					[ $props['billing_first_name'], $props['billing_last_name'] ] = array_pad( explode( ' ', $name, 2 ), 2, '' );
-				}
-				$result = $target->set_props( $props );
-				if ( is_wp_error( $result ) ) {
-					throw new Exception( 'Invalid subscription billing details.' );
-				}
-				if ( $target->get_changes() ) {
-					$target->save();
-				}
+			$result = $subscription->set_props( $billing );
+			if ( is_wp_error( $result ) ) {
+				throw new Exception( 'Invalid subscription billing details.' );
+			}
+			if ( $subscription->get_changes() ) {
+				$subscription->save();
 			}
 		} catch ( Exception $e ) {
 			// Payment setup has already succeeded; a billing save failure must not report a payment failure.

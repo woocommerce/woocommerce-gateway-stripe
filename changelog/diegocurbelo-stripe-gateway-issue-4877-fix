@@ -1,4 +1,4 @@
 Significance: patch
 Type: fix
 
-Update subscription and customer billing details when changing to a new Stripe payment method
+Update subscription billing details when changing to a new Stripe payment method

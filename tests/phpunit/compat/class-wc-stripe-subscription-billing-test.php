@@ -13,6 +13,9 @@ class WC_Stripe_Subscription_Billing_Test extends WP_UnitTestCase {
 	/** @var int */
 	private $customer_id;
 
+	/** @var array */
+	private $customer_billing;
+
 	public function set_up(): void {
 		parent::set_up();
 		$this->customer_id = $this->factory->user->create( [ 'role' => 'customer' ] );
@@ -41,7 +44,13 @@ class WC_Stripe_Subscription_Billing_Test extends WP_UnitTestCase {
 		foreach ( $this->subscription->get_address( 'billing' ) as $field => $value ) {
 			$customer->{ 'set_billing_' . $field }( $value );
 		}
+		$customer->set_billing_email( 'customer@example.com' );
+		$customer->set_billing_address_1( 'Customer street' );
+		$customer->set_billing_city( 'Boston' );
+		$customer->set_billing_state( 'MA' );
+		$customer->set_billing_postcode( '02110' );
 		$customer->save();
+		$this->customer_billing = $customer->get_billing();
 		WC_Subscriptions::set_wcs_get_subscription( fn() => $this->subscription );
 
 		$this->gateway     = $this->getMockBuilder( WC_Stripe_UPE_Payment_Gateway::class )
@@ -70,9 +79,7 @@ class WC_Stripe_Subscription_Billing_Test extends WP_UnitTestCase {
 		$saved    = new WC_Subscription( $this->subscription->get_id() );
 		$customer = new WC_Customer( $this->customer_id );
 		$this->assertSame( array_merge( $original, $changes ), $saved->get_address( 'billing' ) );
-		foreach ( array_merge( $original, $changes ) as $field => $value ) {
-			$this->assertSame( $value, $customer->{ 'get_billing_' . $field }(), $field );
-		}
+		$this->assertSame( $this->customer_billing, $customer->get_billing() );
 		$this->assertSame( $shipping, $saved->get_address( 'shipping' ) );
 		$this->assertSame( $user_email, get_userdata( $this->customer_id )->user_email );
 	}
@@ -213,7 +220,7 @@ class WC_Stripe_Subscription_Billing_Test extends WP_UnitTestCase {
 		}
 		$saved_subscription = new WC_Subscription( $this->subscription->get_id() );
 		$this->assertSame( $expected_update ? 'new@example.com' : 'old@example.com', $saved_subscription->get_billing_email() );
-		$this->assertSame( $saved_subscription->get_billing_email(), ( new WC_Customer( $this->customer_id ) )->get_billing_email() );
+		$this->assertSame( $this->customer_billing, ( new WC_Customer( $this->customer_id ) )->get_billing() );
 		$this->assertSame( $expected_pending ? 'seti_current' : '', $saved_subscription->get_meta( '_wc_stripe_billing_update_intent' ) );
 	}
 
@@ -277,7 +284,7 @@ class WC_Stripe_Subscription_Billing_Test extends WP_UnitTestCase {
 		$this->assertSame( $owner && $valid_nonce && 'seti_current' === $marker ? 1 : 0, $api_calls );
 		$subscription = new WC_Subscription( $this->subscription->get_id() );
 		$this->assertSame( $expected_update ? 'new@example.com' : 'old@example.com', $subscription->get_billing_email() );
-		$this->assertSame( $subscription->get_billing_email(), ( new WC_Customer( $this->customer_id ) )->get_billing_email() );
+		$this->assertSame( $this->customer_billing, ( new WC_Customer( $this->customer_id ) )->get_billing() );
 		$this->assertSame( $expected_update ? '' : $marker, $subscription->get_meta( '_wc_stripe_billing_update_intent' ) );
 	}
 
