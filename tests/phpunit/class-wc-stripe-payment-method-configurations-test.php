@@ -2467,6 +2467,27 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 		return [ [ 'local' ], [ 'identity' ], [ 'remote' ] ];
 	}
 
+	/**
+	 * Swapping which wallet is enabled changes the displayed comparison but not the
+	 * normalized selections, so it must still invalidate an already-issued review.
+	 */
+	public function test_wallet_identity_change_invalidates_review(): void {
+		$this->configure_sync_settings();
+		$configuration = $this->sync_configuration( [ 'card', 'apple_pay' ] );
+		$api           = $this->createMock( WC_Stripe_API::class );
+		$api->method( 'get_payment_method_configurations' )->willReturn( (object) [ 'data' => [ $configuration ] ] );
+		$api->expects( $this->never() )->method( 'update_payment_method_configurations' );
+		WC_Stripe_API::set_instance( $api );
+		$review = WC_Stripe_Payment_Method_Configurations::get_sync_review();
+
+		$configuration->apple_pay->display_preference->value  = 'off';
+		$configuration->google_pay->display_preference->value = 'on';
+
+		$result = WC_Stripe_Payment_Method_Configurations::resolve_sync_review( 'stripe', $review['revision'] );
+		$this->assertWPError( $result );
+		$this->assertSame( 409, $result->get_error_data()['status'] );
+	}
+
 	public function test_review_routes_require_payment_settings_permission(): void {
 		global $wp_rest_server;
 		// A cached server skips rest_api_init after WordPress resets the action counts between tests.

@@ -1098,22 +1098,25 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * @return array
 	 */
 	private static function review_data( object $configuration, array $settings ): array {
-		$local  = self::local_selections( $settings );
-		$stripe = self::configuration_selections( $configuration );
+		$local   = self::local_selections( $settings );
+		$stripe  = self::configuration_selections( $configuration );
+		$wallets = [
+			'apple_pay'  => 'on' === ( $configuration->apple_pay->display_preference->value ?? null ),
+			'google_pay' => 'on' === ( $configuration->google_pay->display_preference->value ?? null ),
+		];
 		return [
 			'configuration_id' => $configuration->id ?? '',
 			'local'            => $local,
 			'stripe'           => $stripe,
-			'wallets'          => [
-				'apple_pay'  => 'on' === ( $configuration->apple_pay->display_preference->value ?? null ),
-				'google_pay' => 'on' === ( $configuration->google_pay->display_preference->value ?? null ),
-			],
+			'wallets'          => $wallets,
 			'differs'          => $local !== $stripe,
 			// Proves the merchant acted on the comparison they were shown; it is recomputed and
 			// compared server-side, never trusted, so it needs no keyed digest. Per-method
 			// `overridable` is re-checked against Stripe before each write instead of being bound
 			// here, where an unrelated flip would only invalidate a review the merchant can act on.
-			'revision'         => hash( 'sha256', (string) wp_json_encode( [ self::connection_context(), $configuration->id ?? '', $local, $stripe ] ) ),
+			// Wallet identity is hashed separately: swapping Apple Pay for Google Pay changes the
+			// displayed comparison without changing the normalized selections.
+			'revision'         => hash( 'sha256', (string) wp_json_encode( [ self::connection_context(), $configuration->id ?? '', $local, $stripe, $wallets ] ) ),
 		];
 	}
 
