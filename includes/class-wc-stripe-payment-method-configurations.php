@@ -346,12 +346,14 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * the platform-child PMC if present, otherwise the fallback PMC.
 	 *
 	 * @param array $configurations The list of payment method configurations returned from Stripe.
+	 * @param bool  $persist        Whether selection may update the stored fallback-PMC bookkeeping.
+	 *                              A read-only comparison must not.
 	 * @return array {
 	 *     @type object|null $pmc    The selected Payment Method Configuration, or null if none is usable.
 	 *     @type string|null $reason The reason for the selection (or for not finding one).
 	 * }
 	 */
-	private static function select_platform_or_fallback_pmc( array $configurations ): array {
+	private static function select_platform_or_fallback_pmc( array $configurations, bool $persist = true ): array {
 		$is_test_mode     = WC_Stripe_Mode::is_test();
 		$fallback_pmc_key = $is_test_mode ? 'woocommerce_stripe_pmc_fallback_id_test' : 'woocommerce_stripe_pmc_fallback_id_live';
 
@@ -360,7 +362,9 @@ class WC_Stripe_Payment_Method_Configurations {
 		foreach ( $configurations as $configuration ) {
 			// The API returns data for the corresponding mode of the api keys used, so we'll get either test or live PMCs, but never both.
 			if ( ( $configuration->parent ?? null ) && ( self::LIVE_MODE_CONFIGURATION_PARENT_ID === $configuration->parent || self::TEST_MODE_CONFIGURATION_PARENT_ID === $configuration->parent ) ) {
-				delete_option( $fallback_pmc_key );
+				if ( $persist ) {
+					delete_option( $fallback_pmc_key );
+				}
 				return [
 					'pmc'    => $configuration,
 					'reason' => 'platform_child_used',
@@ -373,7 +377,7 @@ class WC_Stripe_Payment_Method_Configurations {
 		[
 			'pmc'    => $fallback_pmc,
 			'reason' => $fallback_reason,
-		] = self::get_fallback_payment_method_configuration( $configurations );
+		] = self::get_fallback_payment_method_configuration( $configurations, $persist );
 
 		if ( null !== $fallback_pmc ) {
 			WC_Stripe_Logger::debug(
@@ -400,12 +404,13 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * find the fallback Payment Method Configuration to use.
 	 *
 	 * @param array $payment_method_configurations The list of payment method configurations returned from Stripe.
+	 * @param bool  $persist                       Whether the stored fallback-PMC bookkeeping may be updated.
 	 * @return array {
 	 *     @type object|null $pmc    The fallback Payment Method Configuration.
 	 *     @type string      $reason The reason for using the fallback Payment Method Configuration.
 	 * }
 	 */
-	private static function get_fallback_payment_method_configuration( array $payment_method_configurations ): array {
+	private static function get_fallback_payment_method_configuration( array $payment_method_configurations, bool $persist = true ): array {
 		$active_non_child_payment_method_configurations = array_filter(
 			$payment_method_configurations,
 			function ( $configuration ) {
@@ -422,7 +427,7 @@ class WC_Stripe_Payment_Method_Configurations {
 		$fallback_pmc     = null;
 
 		if ( [] === $active_non_child_payment_method_configurations ) {
-			if ( $fallback_pmc_id ) {
+			if ( $fallback_pmc_id && $persist ) {
 				WC_Stripe_Logger::debug(
 					'No eligible Payment Method Configurations returned from Stripe; deleting fallback ID option',
 					[
@@ -451,15 +456,17 @@ class WC_Stripe_Payment_Method_Configurations {
 			}
 
 			// If we get here and don't have our fallback yet, we need to delete the fallback ID option.
-			WC_Stripe_Logger::debug(
-				'Fallback Payment Method Configuration not returned from Stripe, deleting fallback ID option',
-				[
-					'fallback_pmc_id' => $fallback_pmc_id,
-					'stripe_mode'     => $is_test_mode ? 'test' : 'live',
-					'option_name'     => $fallback_pmc_key,
-				]
-			);
-			delete_option( $fallback_pmc_key );
+			if ( $persist ) {
+				WC_Stripe_Logger::debug(
+					'Fallback Payment Method Configuration not returned from Stripe, deleting fallback ID option',
+					[
+						'fallback_pmc_id' => $fallback_pmc_id,
+						'stripe_mode'     => $is_test_mode ? 'test' : 'live',
+						'option_name'     => $fallback_pmc_key,
+					]
+				);
+				delete_option( $fallback_pmc_key );
+			}
 			$fallback_pmc_id = null;
 		}
 
@@ -497,7 +504,9 @@ class WC_Stripe_Payment_Method_Configurations {
 					'option_name' => $fallback_pmc_key,
 				]
 			);
-			update_option( $fallback_pmc_key, $fallback_pmc->id );
+			if ( $persist ) {
+				update_option( $fallback_pmc_key, $fallback_pmc->id );
+			}
 
 			return [
 				'pmc'    => $fallback_pmc,
@@ -1088,7 +1097,7 @@ class WC_Stripe_Payment_Method_Configurations {
 			}
 			// An inactive platform child would win selection ahead of an active one and then fail
 			// validation on every retry, so only active configurations are review candidates.
-			$candidates                 = array_values(
+			$candidates = array_values(
 				array_filter(
 					$response->data,
 					function ( $configuration ) {
@@ -1096,7 +1105,8 @@ class WC_Stripe_Payment_Method_Configurations {
 					}
 				)
 			);
-			[ 'pmc' => $configuration ] = self::select_platform_or_fallback_pmc( $candidates );
+			// An unconfirmed comparison must not change which fallback normal discovery uses.
+			[ 'pmc' => $configuration ] = self::select_platform_or_fallback_pmc( $candidates, false );
 		}
 		if ( ! self::is_valid_configuration( $configuration ) ) {
 			return new WP_Error( 'pmc_unavailable', __( 'No usable Stripe payment method configuration is available.', 'woocommerce-gateway-stripe' ), [ 'status' => 502 ] );

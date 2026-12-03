@@ -2411,6 +2411,7 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 
 	public function test_off_state_comparison_does_not_modify_settings(): void {
 		$this->configure_sync_settings();
+		update_option( 'woocommerce_stripe_pmc_fallback_id_test', 'pmc_previous_fallback' );
 		$before                = WC_Stripe_Helper::get_stripe_settings();
 		$configuration         = $this->sync_configuration();
 		$configuration->parent = null;
@@ -2421,6 +2422,22 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 		// Comparing must not prime the configuration cache either, or the next real fetch would
 		// skip Stripe and serve a configuration the merchant has not confirmed.
 		$this->assertFalse( get_option( WC_Stripe_Payment_Method_Configurations::FETCH_COOLDOWN_OPTION_KEY ) );
+		// Nor may it repoint the fallback that normal discovery uses.
+		$this->assertSame( 'pmc_previous_fallback', get_option( 'woocommerce_stripe_pmc_fallback_id_test' ) );
+	}
+
+	/**
+	 * Discovery clears the stored fallback when a platform child appears; an unconfirmed
+	 * comparison must not.
+	 */
+	public function test_review_preserves_saved_fallback_when_platform_child_found(): void {
+		$this->configure_sync_settings();
+		update_option( 'woocommerce_stripe_pmc_fallback_id_test', 'pmc_previous_fallback' );
+		$this->mock_get_payment_method_configurations_response( (object) [ 'data' => [ $this->sync_configuration() ] ] );
+
+		WC_Stripe_Payment_Method_Configurations::get_sync_review();
+
+		$this->assertSame( 'pmc_previous_fallback', get_option( 'woocommerce_stripe_pmc_fallback_id_test' ) );
 	}
 
 	/**
