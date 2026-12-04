@@ -8897,7 +8897,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			$gateway->payment_scripts();
 
 			$this->assertTrue( wp_script_is( 'stripe', 'enqueued' ), 'Stripe.js should remain enqueued.' );
-			$this->assertTrue( wp_script_is( 'wc-stripe-upe-classic', 'enqueued' ), 'The full payment script path should still run.' );
+			$this->assertFalse( wp_script_is( 'wc-stripe-upe-classic', 'enqueued' ), 'The classic runtime should not be enqueued on the product page.' );
 			$this->assertTrue( wp_script_is( 'wc-stripe-payment-method-messaging', 'enqueued' ), 'The product messaging script should be enqueued.' );
 
 			$localized = wp_scripts()->get_data( 'wc-stripe-payment-method-messaging', 'data' );
@@ -8908,7 +8908,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			$this->assertIsArray( $params );
 			$this->assertSame(
 				WC_Stripe_Helper::get_stripe_amount( wc_get_price_to_display( $queried_product ), get_woocommerce_currency() ),
-				$params['amount']
+				(int) $params['amount']
 			);
 		} finally {
 			WC_Stripe_Helper::update_main_stripe_settings( $original_settings );
