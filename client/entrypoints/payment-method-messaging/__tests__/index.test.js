@@ -51,6 +51,15 @@ it( 'uses the initial amount and follows variation changes and resets', () => {
 	variationHandlers[ 'reset_data.wcStripeMessaging' ]();
 	expect( container.hidden ).toBe( true );
 	expect( messaging.update ).toHaveBeenLastCalledWith( { amount: 29900 } );
+
+	window.wc_stripe_payment_method_messaging.currencyDecimals = 0;
+	variationHandlers[ 'found_variation.wcStripeMessaging' ](
+		{},
+		{
+			display_price: 18.6,
+		}
+	);
+	expect( messaging.update ).toHaveBeenLastCalledWith( { amount: 18 } );
 } );
 
 it( 'initializes payment messaging when UPE params are absent', () => {
