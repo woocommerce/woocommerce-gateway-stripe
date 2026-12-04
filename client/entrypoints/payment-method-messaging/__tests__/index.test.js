@@ -53,17 +53,35 @@ it( 'uses the initial amount and follows variation changes and resets', () => {
 	expect( messaging.update ).toHaveBeenLastCalledWith( { amount: 29900 } );
 } );
 
-it( 'does not throw when UPE params are absent', () => {
+it( 'initializes payment messaging when UPE params are absent', () => {
 	jest.resetModules();
+	const {
+		getSharedStripeInstance: getSharedStripeInstanceMock,
+	} = require( '../../../stripe-utils/shared-stripe-instance' );
 	document.body.innerHTML = '<div class="wc-stripe-bnpl-messaging"></div>';
+	const container = document.querySelector( '.wc-stripe-bnpl-messaging' );
 	delete window.wc_stripe_upe_params;
 	window.wc_stripe_payment_method_messaging = {
 		key: 'pk_test_example',
 		amount: '29900',
 		currency: 'RON',
 		currencyDecimals: 2,
-		paymentMethodTypes: [],
+		paymentMethodTypes: [ 'klarna' ],
 	};
+	const messaging = { mount: jest.fn(), update: jest.fn() };
+	const create = jest.fn( () => messaging );
+	getSharedStripeInstanceMock.mockReturnValue( {
+		elements: () => ( { create } ),
+	} );
 
 	expect( () => require( '../index' ) ).not.toThrow();
+	expect( getSharedStripeInstanceMock ).toHaveBeenCalledWith(
+		'pk_test_example',
+		expect.objectContaining( { locale: undefined } )
+	);
+	expect( create ).toHaveBeenCalledWith(
+		'paymentMethodMessaging',
+		expect.objectContaining( { paymentMethodTypes: [ 'klarna' ] } )
+	);
+	expect( messaging.mount ).toHaveBeenCalledWith( container );
 } );
