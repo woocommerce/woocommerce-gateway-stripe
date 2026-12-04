@@ -5,15 +5,28 @@ jest.mock( '../../../stripe-utils/get-stripe-dev-widget-options', () => ( {
 	getStripeDevWidgetOptions: () => ( {} ),
 } ) );
 
-it( 'passes the localized minor-unit amount to Stripe as a number', () => {
+it( 'uses the initial amount and follows variation changes and resets', () => {
 	document.body.innerHTML = '<div class="wc-stripe-bnpl-messaging"></div>';
-	window.wc_stripe_upe_params = { key: 'pk_test_example' };
+	const container = document.querySelector( '.wc-stripe-bnpl-messaging' );
+	const variationHandlers = {};
+	const variationsForm = {
+		length: 1,
+		find: jest.fn( () => ( { val: () => '0' } ) ),
+		on: jest.fn( function ( eventName, handler ) {
+			variationHandlers[ eventName ] = handler;
+			return this;
+		} ),
+	};
+	window.jQuery = jest.fn( () => variationsForm );
 	window.wc_stripe_payment_method_messaging = {
+		key: 'pk_test_example',
 		amount: '29900',
 		currency: 'RON',
+		currencyDecimals: 2,
 		paymentMethodTypes: [ 'klarna' ],
 	};
-	const create = jest.fn( () => ( { mount: jest.fn() } ) );
+	const messaging = { mount: jest.fn(), update: jest.fn() };
+	const create = jest.fn( () => messaging );
 	getSharedStripeInstance.mockReturnValue( {
 		elements: () => ( { create } ),
 	} );
@@ -24,4 +37,33 @@ it( 'passes the localized minor-unit amount to Stripe as a number', () => {
 		'paymentMethodMessaging',
 		expect.objectContaining( { amount: 29900 } )
 	);
+	expect( container.hidden ).toBe( true );
+
+	variationHandlers[ 'found_variation.wcStripeMessaging' ](
+		{},
+		{
+			display_price: 49.95,
+		}
+	);
+	expect( container.hidden ).toBe( false );
+	expect( messaging.update ).toHaveBeenLastCalledWith( { amount: 4995 } );
+
+	variationHandlers[ 'reset_data.wcStripeMessaging' ]();
+	expect( container.hidden ).toBe( true );
+	expect( messaging.update ).toHaveBeenLastCalledWith( { amount: 29900 } );
+} );
+
+it( 'does not throw when UPE params are absent', () => {
+	jest.resetModules();
+	document.body.innerHTML = '<div class="wc-stripe-bnpl-messaging"></div>';
+	delete window.wc_stripe_upe_params;
+	window.wc_stripe_payment_method_messaging = {
+		key: 'pk_test_example',
+		amount: '29900',
+		currency: 'RON',
+		currencyDecimals: 2,
+		paymentMethodTypes: [],
+	};
+
+	expect( () => require( '../index' ) ).not.toThrow();
 } );
