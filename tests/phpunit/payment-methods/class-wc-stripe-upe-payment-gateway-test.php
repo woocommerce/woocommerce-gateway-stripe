@@ -2386,6 +2386,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$payment_method_mock                     = self::MOCK_CARD_PAYMENT_METHOD_TEMPLATE;
 		$payment_method_mock['id']               = 'pm_mock';
 		$payment_method_mock['card']['exp_year'] = '2099';
+		$payment_method_mock['billing_details']  = [ 'email' => 'new@example.com' ];
 
 		$setup_intent_mock                   = self::MOCK_CARD_SETUP_INTENT_TEMPLATE;
 		$setup_intent_mock['id']             = 'seti_mock';
@@ -2427,6 +2428,37 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			$this->assertNull( $token );
 			$this->assertEmpty( WC_Payment_Tokens::get_customer_tokens( $user->ID ) );
 		}
+	}
+
+	/** @dataProvider provide_setup_intent_customers */
+	public function test_create_token_from_setup_intent_exposes_responses_only_after_success( $user_customer_id, $intent_customer_id, $should_save ): void {
+		$user = self::factory()->user->create_and_get();
+		update_user_option( $user->ID, '_stripe_customer_id', $user_customer_id );
+		$this->mock_setup_intent_requests( $intent_customer_id, $should_save );
+
+		$result = new stdClass();
+		$token  = $this->mock_gateway->create_token_from_setup_intent( 'seti_mock', $user, null, $result );
+
+		if ( $should_save ) {
+			$this->assertInstanceOf( WC_Payment_Token::class, $token );
+			$this->assertSame( 'seti_mock', $result->setup_intent->id );
+			$this->assertSame( $token->get_token(), $result->setup_intent->payment_method );
+			$this->assertSame( $token->get_token(), $result->payment_method->id );
+			$this->assertSame( 'new@example.com', $result->payment_method->billing_details->email );
+		} else {
+			$this->assertNull( $token );
+			$this->assertEquals( new stdClass(), $result );
+		}
+	}
+
+	public function test_create_token_from_setup_intent_api_failure_leaves_result_empty(): void {
+		$user = self::factory()->user->create_and_get();
+		$this->mock_gateway->expects( $this->once() )->method( 'stripe_request' )
+			->willReturn( new WP_Error( 'http_request_failed', 'Request timed out' ) );
+
+		$result = new stdClass();
+		$this->assertNull( $this->mock_gateway->create_token_from_setup_intent( 'seti_mock', $user, null, $result ) );
+		$this->assertEquals( new stdClass(), $result );
 	}
 
 	/**

@@ -4025,8 +4025,9 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	 * Adds a token to current user from a setup intent id.
 	 *
 	 * When a subscription's payment method is changing, callers pass the subscription as a third
-	 * argument. It is read with func_get_arg() instead of a declared parameter, so subclasses that
-	 * override this method with the original two parameters keep working.
+	 * argument. An optional fourth stdClass lets callers reuse the fetched Stripe responses without
+	 * changing the token return value. These arguments use func_get_arg() so subclasses that override
+	 * this method with the original two parameters keep working.
 	 *
 	 * @param string  $setup_intent_id ID of the setup intent.
 	 * @param WP_User $user            User to add token to.
@@ -4078,7 +4079,14 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			$customer = new WC_Stripe_Customer( wp_get_current_user()->ID );
 			$customer->clear_cache();
 
-			return $payment_method->create_payment_token_for_user( $user->ID, $payment_method_object );
+			$token  = $payment_method->create_payment_token_for_user( $user->ID, $payment_method_object );
+			$result = func_num_args() > 3 ? func_get_arg( 3 ) : null;
+			if ( $token instanceof WC_Payment_Token && $result instanceof stdClass ) {
+				$result->setup_intent   = $setup_intent;
+				$result->payment_method = $payment_method_object;
+			}
+
+			return $token;
 		} catch ( Exception $e ) {
 			wc_add_notice( $e->getMessage(), 'error', [ 'icon' => 'error' ] );
 			WC_Stripe_Logger::error( 'Error in creating token from setup intent.', [ 'error_message' => $e->getMessage() ] );

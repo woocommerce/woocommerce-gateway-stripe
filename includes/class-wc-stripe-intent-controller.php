@@ -1886,8 +1886,9 @@ class WC_Stripe_Intent_Controller {
 				throw new WC_Stripe_Exception( 'intent_not_found', __( "We're not able to process this subscription change payment request payment. Please try again later.", 'woocommerce-gateway-stripe' ) );
 			}
 
-			$gateway = $this->get_upe_gateway();
-			$token   = $gateway->create_token_from_setup_intent( $setup_intent_id, $subscription->get_user(), $subscription );
+			$gateway             = $this->get_upe_gateway();
+			$setup_intent_result = new stdClass();
+			$token               = $gateway->create_token_from_setup_intent( $setup_intent_id, $subscription->get_user(), $subscription, $setup_intent_result );
 
 			if ( ! $token ) {
 				throw new WC_Stripe_Exception( 'token_creation_failed', __( "We can't process your payment method change at this time. Please try again later.", 'woocommerce-gateway-stripe' ) );
@@ -1904,9 +1905,19 @@ class WC_Stripe_Intent_Controller {
 			$gateway->set_payment_method_id_for_subscription( $subscription, $token->get_token() );
 
 			if ( $setup_intent_id === $subscription->get_meta( '_wc_stripe_billing_update_intent' ) ) {
-				$intent = WC_Stripe_API::retrieve( 'setup_intents/' . $setup_intent_id . '?expand[]=payment_method' );
-				if ( WC_Stripe_Intent_Status::SUCCEEDED === ( $intent->status ?? null ) && $token->get_token() === ( $intent->payment_method->id ?? null ) ) {
-					$gateway->update_subscription_billing_details( $subscription, $intent->payment_method );
+				$intent                   = $setup_intent_result->setup_intent ?? null;
+				$payment_method           = $setup_intent_result->payment_method ?? null;
+				$intent_payment_method_id = $intent->payment_method ?? null;
+				if ( ! isset( $intent, $payment_method ) ) {
+					// Older gateway overrides may return a token without exposing the Stripe responses.
+					$intent                   = WC_Stripe_API::retrieve( 'setup_intents/' . $setup_intent_id . '?expand[]=payment_method' );
+					$payment_method           = $intent->payment_method ?? null;
+					$intent_payment_method_id = $payment_method->id ?? null;
+				}
+				if ( ! is_object( $payment_method ) ) {
+					wc_add_notice( __( 'Your payment method was updated, but the billing details could not be saved.', 'woocommerce-gateway-stripe' ), 'notice' );
+				} elseif ( WC_Stripe_Intent_Status::SUCCEEDED === ( $intent->status ?? null ) && $token->get_token() === $intent_payment_method_id && $token->get_token() === ( $payment_method->id ?? null ) ) {
+					$gateway->update_subscription_billing_details( $subscription, $payment_method );
 					$subscription->delete_meta_data( '_wc_stripe_billing_update_intent' );
 					$subscription->save_meta_data();
 				}

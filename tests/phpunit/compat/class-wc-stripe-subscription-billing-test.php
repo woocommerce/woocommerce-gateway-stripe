@@ -238,20 +238,44 @@ class WC_Stripe_Subscription_Billing_Test extends WP_UnitTestCase {
 	}
 
 	/** @dataProvider provide_confirmations */
-	public function test_confirmation_updates_only_the_pending_successful_change( string $marker, string $status, string $payment_method_id, bool $owner, bool $valid_nonce, bool $expected_update ): void {
+	public function test_confirmation_updates_only_the_pending_successful_change( string $marker, string $status, string $payment_method_id, bool $owner, bool $valid_nonce, bool $expected_update, string $response_source = 'token', ?string $intent_payment_method_id = null ): void {
+		wc_clear_notices();
 		$this->subscription->update_meta_data( '_wc_stripe_billing_update_intent', $marker );
 		$this->subscription->save();
 		$token = new WC_Stripe_Payment_Token_CC();
 		$token->set_gateway_id( 'stripe' );
 		$token->set_token( 'pm_new' );
-		$this->gateway->method( 'create_token_from_setup_intent' )->willReturn( $token );
+		if ( 'token' === $response_source ) {
+			$this->gateway->method( 'create_token_from_setup_intent' )->willReturnCallback(
+				static function ( $intent_id, $user, $subscription, $result ) use ( $token, $status, $payment_method_id, $intent_payment_method_id ) {
+					$result->setup_intent   = (object) [
+						'status'         => $status,
+						'payment_method' => $intent_payment_method_id ?? $payment_method_id,
+					];
+					$result->payment_method = (object) [
+						'id'              => $payment_method_id,
+						'billing_details' => (object) [ 'email' => 'new@example.com' ],
+					];
+					return $token;
+				}
+			);
+		} else {
+			$this->gateway->method( 'create_token_from_setup_intent' )->willReturnCallback(
+				static function ( $intent_id, $user ) use ( $token ) {
+					return $token;
+				}
+			);
+		}
 		$controller = $this->getMockBuilder( WC_Stripe_Intent_Controller::class )
 			->disableOriginalConstructor()->onlyMethods( [ 'get_upe_gateway' ] )->getMock();
 		$controller->method( 'get_upe_gateway' )->willReturn( $this->gateway );
 		$api_calls     = 0;
-		$mock_response = function ( $preempt, $args, $url ) use ( $status, $payment_method_id, &$api_calls ) {
+		$mock_response = function ( $preempt, $args, $url ) use ( $status, $payment_method_id, $response_source, &$api_calls ) {
 			$this->assertStringContainsString( 'setup_intents/seti_current?expand[]=payment_method', $url );
 			++$api_calls;
+			if ( 'failed_fallback' === $response_source ) {
+				return new WP_Error( 'http_request_failed', 'Request timed out' );
+			}
 			return [
 				'response' => [ 'code' => 200 ],
 				'body'     => wp_json_encode(
@@ -281,7 +305,8 @@ class WC_Stripe_Subscription_Billing_Test extends WP_UnitTestCase {
 			remove_filter( 'pre_http_request', $mock_response, 10 );
 		}
 		$this->assertSame( $owner && $valid_nonce, $response['success'] );
-		$this->assertSame( $owner && $valid_nonce && 'seti_current' === $marker ? 1 : 0, $api_calls );
+		$this->assertSame( $owner && $valid_nonce && 'seti_current' === $marker && 'token' !== $response_source ? 1 : 0, $api_calls );
+		$this->assertSame( 'failed_fallback' === $response_source ? 1 : 0, wc_notice_count( 'notice' ) );
 		$subscription = new WC_Subscription( $this->subscription->get_id() );
 		$this->assertSame( $expected_update ? 'new@example.com' : 'old@example.com', $subscription->get_billing_email() );
 		$this->assertSame( $this->customer_billing, ( new WC_Customer( $this->customer_id ) )->get_billing() );
@@ -299,6 +324,10 @@ class WC_Stripe_Subscription_Billing_Test extends WP_UnitTestCase {
 			'saved card or repeated callback' => [ '', 'succeeded', 'pm_new', true, true, false ],
 			'non owner'                       => [ 'seti_current', 'succeeded', 'pm_new', false, true, false ],
 			'invalid nonce'                   => [ 'seti_current', 'succeeded', 'pm_new', true, false, false ],
+			'generated SEPA payment method'   => [ 'seti_current', 'succeeded', 'pm_new', true, true, false, 'token', 'pm_redirect' ],
+			'override without response data'  => [ 'seti_current', 'succeeded', 'pm_new', true, true, true, 'fallback' ],
+			'override lookup fails'           => [ 'seti_current', 'succeeded', 'pm_new', true, true, false, 'failed_fallback' ],
+			'override with a saved card'      => [ '', 'succeeded', 'pm_new', true, true, false, 'fallback' ],
 		];
 	}
 }
