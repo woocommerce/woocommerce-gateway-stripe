@@ -1264,19 +1264,25 @@ class WC_Stripe_Order_Helper {
 			return;
 		}
 
-		// Already long enough. An unchanged re-reservation would also make WooCommerce drop the hold.
-		if ( (int) get_option( 'woocommerce_hold_stock_minutes', 60 ) >= self::BANK_VERIFICATION_WINDOW_MINUTES ) {
-			return;
-		}
-
 		$extend_hold = static function ( $minutes ) {
 			// Zero means the store does not hold stock.
 			return (int) $minutes > 0 ? max( (int) $minutes, self::BANK_VERIFICATION_WINDOW_MINUTES ) : $minutes;
 		};
 
-		add_filter( 'woocommerce_order_hold_stock_minutes', $extend_hold );
+		// Same calculation as WooCommerce's checkout reservation, so store filters are included.
+		$get_hold_minutes = static function () use ( $order ): int {
+			return (int) apply_filters( 'woocommerce_order_hold_stock_minutes', (int) get_option( 'woocommerce_hold_stock_minutes', 60 ), $order );
+		};
 
 		try {
+			$checkout_hold_minutes = $get_hold_minutes();
+			add_filter( 'woocommerce_order_hold_stock_minutes', $extend_hold );
+
+			// WooCommerce drops a hold that is repeated unchanged.
+			if ( $get_hold_minutes() === $checkout_hold_minutes ) {
+				return;
+			}
+
 			wc_reserve_stock_for_order( $order );
 		} catch ( Throwable $e ) {
 			// The intent is already confirmed, so the checkout must not fail over the hold.

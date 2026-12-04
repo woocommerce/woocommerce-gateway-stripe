@@ -491,6 +491,47 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * A store filter that already sets checkout's hold leaves nothing to extend, and repeating
+	 * that hold unchanged would make WooCommerce drop it.
+	 *
+	 * @param int $filter_priority Priority of the store's filter.
+	 * @param int $filter_minutes  Minutes the store's filter holds stock for.
+	 * @dataProvider provide_filtered_store_holds
+	 */
+	public function test_filtered_store_hold_is_kept( int $filter_priority, int $filter_minutes ): void {
+		update_option( 'woocommerce_hold_stock_minutes', '60' );
+		$order        = $this->create_pending_order_for_last_unit();
+		$store_filter = static function () use ( $filter_minutes ) {
+			return $filter_minutes;
+		};
+		add_filter( 'woocommerce_order_hold_stock_minutes', $store_filter, $filter_priority );
+
+		try {
+			wc_reserve_stock_for_order( $order );
+			$this->helper->maybe_extend_stock_hold_for_bank_verification(
+				$order,
+				(object) [ 'next_action' => (object) [ 'type' => 'verify_with_microdeposits' ] ]
+			);
+		} finally {
+			remove_filter( 'woocommerce_order_hold_stock_minutes', $store_filter, $filter_priority );
+		}
+
+		$this->assertSame( $filter_minutes, $this->get_stock_hold_minutes( $order ) );
+	}
+
+	/**
+	 * Data provider for `test_filtered_store_hold_is_kept`.
+	 *
+	 * @return array
+	 */
+	public function provide_filtered_store_holds(): array {
+		return [
+			'filter already holds stock for longer' => [ 10, 43200 ],
+			'later filter overrides the extension'  => [ 20, 60 ],
+		];
+	}
+
+	/**
 	 * The next checkout still gets the store's own hold.
 	 */
 	public function test_stock_hold_extension_does_not_apply_to_other_orders(): void {
