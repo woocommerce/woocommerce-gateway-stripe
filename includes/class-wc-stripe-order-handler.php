@@ -581,17 +581,32 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 			return false;
 		}
 
-		$intent = $this->get_intent_from_order( $order );
-
-		// Bail if the order doesn't have an intent yet.
-		if ( ! $intent ) {
-			// get_intent_from_order() also returns false when fetching a stored intent fails. Such an order
-			// was settled from its intent, not its session, so the session can't tell whether it was paid.
-			if ( $order_helper->get_stripe_intent_id( $order ) || $order_helper->get_stripe_setup_intent_id( $order ) ) {
-				return $cancel_order;
+		try {
+			$intent = $this->get_stored_intent( $order );
+		} catch ( Exception $e ) {
+			// Stripe may hold a payment the webhook never delivered, so keep the order for the next run.
+			if ( WC_Stripe_API_Outage_Status::is_in_outage() ) {
+				WC_Stripe_Logger::info( "Order {$order->get_id()} was not cancelled as unpaid: Stripe is in a recorded outage, so its intent was not checked.", [ 'order_id' => $order->get_id() ] );
+				return false;
 			}
 
+			WC_Stripe_Logger::error(
+				"Could not check the intent of order {$order->get_id()}; it was not cancelled as unpaid.",
+				[
+					'order_id'      => $order->get_id(),
+					'error_message' => $e->getMessage(),
+				]
+			);
+			return false;
+		}
+
+		// Bail if the order doesn't have an intent yet.
+		if ( null === $intent ) {
 			return $this->is_checkout_session_order_cancellable( $order ) ? $cancel_order : false;
+		}
+
+		if ( ! empty( $intent->error ) ) {
+			return $this->is_order_with_unfetchable_intent_cancellable( $order, $intent->error ) ? $cancel_order : false;
 		}
 
 		// Before cancelling, check with Stripe if the payment intent has already been paid or
@@ -693,6 +708,87 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	}
 
 	/**
+	 * Fetches the order's stored intent from Stripe, keeping any error in the response, or null when the order has none.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $order The pending order about to be cancelled as unpaid.
+	 * @return object|null
+	 * @throws WC_Stripe_Exception When Stripe can't be reached, or during a recorded outage without calling Stripe.
+	 */
+	protected function get_stored_intent( WC_Order $order ): ?object {
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$intent_type  = 'payment_intents';
+		$intent_id    = $order_helper->get_stripe_intent_id( $order );
+		if ( ! $intent_id ) {
+			$intent_type = 'setup_intents';
+			$intent_id   = $order_helper->get_stripe_setup_intent_id( $order );
+		}
+
+		if ( ! is_string( $intent_id ) || '' === $intent_id ) {
+			return null;
+		}
+
+		// A cleanup run can reach many orders, and each lookup during an outage waits for its own timeout.
+		if ( WC_Stripe_API_Outage_Status::is_in_outage() ) {
+			throw new WC_Stripe_Exception( "Stripe is in a recorded outage, so {$intent_id} was not checked." ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+
+		// Not get_intent_from_order(): it turns every Stripe error into false, which can't tell a rate limit from a missing intent.
+		// The payment method is expanded because settling the order validates it.
+		$intent = WC_Stripe_API::request( [], "{$intent_type}/{$intent_id}?expand[]=payment_method", 'GET' );
+		if ( ! is_object( $intent ) ) {
+			throw new WC_Stripe_Exception( "Unexpected response for {$intent_id}." ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+
+		return $intent;
+	}
+
+	/**
+	 * Whether an order may be cancelled when its intent lookup failed: only a permanent error, or the stock is never released.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $order The pending order about to be cancelled as unpaid.
+	 * @param mixed    $error The error Stripe returned.
+	 * @return bool
+	 */
+	private function is_order_with_unfetchable_intent_cancellable( WC_Order $order, $error ): bool {
+		$error_type   = is_string( $error->type ?? null ) ? $error->type : '';
+		$error_code   = is_string( $error->code ?? null ) ? $error->code : '';
+		$is_temporary = self::is_temporary_stripe_error( $error_type, $error_code );
+
+		WC_Stripe_Logger::error(
+			$is_temporary
+				? "Could not check the intent of order {$order->get_id()}; it was not cancelled as unpaid."
+				: "Stripe rejected the lookup of the intent of order {$order->get_id()}; it is cancelled as unpaid.",
+			[
+				'order_id'      => $order->get_id(),
+				'error_type'    => $error_type,
+				'error_code'    => $error_code,
+				'error_message' => $error->message ?? '',
+			]
+		);
+
+		return ! $is_temporary;
+	}
+
+	/**
+	 * Whether a Stripe error may clear up on its own. An error without a type or code isn't a documented rejection.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param string $error_type The error's type, or an empty string.
+	 * @param string $error_code The error's code, or an empty string.
+	 * @return bool
+	 */
+	private static function is_temporary_stripe_error( string $error_type, string $error_code ): bool {
+		return in_array( $error_type, self::TEMPORARY_STRIPE_ERROR_TYPES, true )
+			|| in_array( $error_code, self::TEMPORARY_STRIPE_ERROR_CODES, true )
+			|| ( '' === $error_type && '' === $error_code );
+	}
+
+	/**
 	 * Whether an order with no intent on record may be cancelled as unpaid, judged by its Checkout Session.
 	 *
 	 * A Checkout Session order only gets its intent when checkout.session.completed is processed, so a
@@ -741,12 +837,9 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 		}
 
 		if ( is_object( $session ) && ! empty( $session->error ) ) {
-			// An error without a type or code isn't a rejection Stripe documents, so it can't prove the session is gone.
 			$error_type   = is_string( $session->error->type ?? null ) ? $session->error->type : '';
 			$error_code   = is_string( $session->error->code ?? null ) ? $session->error->code : '';
-			$is_temporary = in_array( $error_type, self::TEMPORARY_STRIPE_ERROR_TYPES, true )
-				|| in_array( $error_code, self::TEMPORARY_STRIPE_ERROR_CODES, true )
-				|| ( '' === $error_type && '' === $error_code );
+			$is_temporary = self::is_temporary_stripe_error( $error_type, $error_code );
 
 			WC_Stripe_Logger::error(
 				$is_temporary

@@ -85,10 +85,23 @@ class WC_Stripe_Payment_Settlement_Test extends WP_UnitTestCase {
 		$matches = 'unchanged' === $change;
 
 		if ( 'sweep' === $path ) {
-			$handler = $this->createPartialMock( WC_Stripe_Order_Handler::class, [ 'get_intent_from_order', 'get_latest_charge_from_intent' ] );
-			$handler->method( 'get_intent_from_order' )->willReturn( $intent );
+			$handler = $this->createPartialMock( WC_Stripe_Order_Handler::class, [ 'get_latest_charge_from_intent' ] );
 			$handler->method( 'get_latest_charge_from_intent' )->willReturn( $charge );
-			$this->assertFalse( $handler->prevent_cancelling_orders_awaiting_action( true, $order ) );
+			// Served over HTTP so the guard's real intent lookup runs.
+			$request = function ( $preempt, $args, $url ) use ( $intent ) {
+				$this->assertStringEndsWith( 'payment_intents/' . $intent->id . '?expand[]=payment_method', $url );
+				return [
+					'headers'  => [],
+					'response' => [ 'code' => 200 ],
+					'body'     => wp_json_encode( $intent ),
+				];
+			};
+			add_filter( 'pre_http_request', $request, 10, 3 );
+			try {
+				$this->assertFalse( $handler->prevent_cancelling_orders_awaiting_action( true, $order ) );
+			} finally {
+				remove_filter( 'pre_http_request', $request );
+			}
 		} elseif ( 'verify' === $path ) {
 			$gateway     = $this->createPartialMock( WC_Stripe_UPE_Payment_Gateway::class, [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'maybe_process_subscription_early_renewal_success' ] );
 			$gateway->id = 'stripe';
