@@ -10,6 +10,42 @@
 class WC_Stripe_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	use WC_Stripe_Tracks_Capture_Trait;
 
+	public function test_product_price_placeholder_in_classic_and_block_templates() {
+		$main_product = WC_Helper_Product::create_simple_product();
+		$this->go_to( get_permalink( $main_product->get_id() ) );
+		$GLOBALS['product'] = $main_product;
+
+		$placeholder = '<div class="wc-stripe-bnpl-messaging"></div>';
+		$this->assertStringEndsWith( $placeholder, wc_get_template_html( 'single-product/price.php' ) );
+
+		$related_product    = WC_Helper_Product::create_simple_product();
+		$GLOBALS['product'] = $related_product;
+		$this->assertStringNotContainsString( $placeholder, wc_get_template_html( 'single-product/price.php' ) );
+		$GLOBALS['product'] = $main_product;
+
+		$parsed_block = parse_blocks( '<!-- wp:woocommerce/product-price /-->' )[0];
+		$block        = new WP_Block( $parsed_block, [ 'postId' => $main_product->get_id() ] );
+		$this->assertStringEndsWith( $placeholder, $block->render() );
+
+		$query_price = new WP_Block(
+			$parsed_block,
+			[
+				'postId'  => $main_product->get_id(),
+				'queryId' => 1,
+			]
+		);
+		$this->assertStringNotContainsString( $placeholder, $query_price->render() );
+
+		$empty_content_block = new WP_Block( $parsed_block, [ 'postId' => $main_product->get_id() ] );
+		$this->assertSame(
+			'',
+			apply_filters( 'render_block_woocommerce/product-price', '', $parsed_block, $empty_content_block )
+		);
+
+		$related_price = new WP_Block( $parsed_block, [ 'postId' => $related_product->get_id() ] );
+		$this->assertStringNotContainsString( $placeholder, $related_price->render() );
+	}
+
 	/**
 	 * get_settings() returns the stored option as an array.
 	 *
