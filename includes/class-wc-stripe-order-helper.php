@@ -224,6 +224,16 @@ class WC_Stripe_Order_Helper {
 	private const META_STRIPE_IPP_CHANNEL = '_stripe_ipp_channel';
 
 	/**
+	 * Minutes a customer has to verify a bank account with microdeposits. Stripe fixes this at 10 days,
+	 * and the intent carries no deadline that could be read instead.
+	 *
+	 * @see https://docs.stripe.com/payments/ach-direct-debit
+	 *
+	 * @var int
+	 */
+	private const BANK_VERIFICATION_WINDOW_MINUTES = 10 * 24 * 60;
+
+	/**
 	 * Singleton instance of the class.
 	 *
 	 * @var null|WC_Stripe_Order_Helper
@@ -1236,6 +1246,61 @@ class WC_Stripe_Order_Helper {
 
 		if ( $save ) {
 			$order->save();
+		}
+	}
+
+	/**
+	 * Extends the store's stock hold on an order whose intent is waiting on microdeposit verification.
+	 *
+	 * Such an order stays pending until the verification ends, days past the hold placed at checkout
+	 * (see WC_Stripe_Order_Handler::prevent_cancelling_orders_awaiting_action()). Once that hold runs
+	 * out the items can be sold to someone else, and the late payment then takes stock the store no
+	 * longer has.
+	 *
+	 * The checkout's own reservation is run again with a longer duration, so a store that does not
+	 * hold stock still holds none. WooCommerce stops counting a hold once its order is paid, failed
+	 * or cancelled, so this one ends with the wait and needs no release of its own.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $order  The order being paid.
+	 * @param object   $intent The PaymentIntent or SetupIntent confirmed for the order.
+	 * @return void
+	 */
+	public function maybe_extend_stock_hold_for_bank_verification( WC_Order $order, object $intent ): void {
+		if ( 'verify_with_microdeposits' !== ( $intent->next_action->type ?? '' ) ) {
+			return;
+		}
+
+		// At this setting the hold from checkout already lasts long enough. Reserving again with the same
+		// duration could also lose it: WooCommerce treats a reservation that changes nothing as a failure and
+		// drops the hold. The setting stands in for the hold itself, so an order whose hold was placed under a
+		// shorter setting, or has run out before a payment from the pay page, is not extended.
+		if ( (int) get_option( 'woocommerce_hold_stock_minutes', 60 ) >= self::BANK_VERIFICATION_WINDOW_MINUTES ) {
+			return;
+		}
+
+		$extend_hold = static function ( $minutes ) {
+			// Zero means the store does not hold stock. The cast matches how WooCommerce reads the filtered value.
+			return (int) $minutes > 0 ? max( (int) $minutes, self::BANK_VERIFICATION_WINDOW_MINUTES ) : $minutes;
+		};
+
+		add_filter( 'woocommerce_order_hold_stock_minutes', $extend_hold );
+
+		try {
+			wc_reserve_stock_for_order( $order );
+		} catch ( Throwable $e ) {
+			// Stripe has already confirmed the intent, so the checkout must not fail over the hold.
+			WC_Stripe_Logger::warning(
+				"Could not extend the stock hold for order {$order->get_id()} while it awaits bank verification.",
+				[
+					'order_id'      => $order->get_id(),
+					'intent_id'     => $intent->id ?? '',
+					'error_message' => $e->getMessage(),
+				]
+			);
+		} finally {
+			remove_filter( 'woocommerce_order_hold_stock_minutes', $extend_hold );
 		}
 	}
 

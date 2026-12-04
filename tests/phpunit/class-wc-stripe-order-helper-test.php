@@ -421,4 +421,176 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 			'missing amount is skipped'           => [ [ 'amount' => null ], true ],
 		];
 	}
+
+	/**
+	 * A wait for microdeposits extends the checkout's stock hold to Stripe's verification window; any other
+	 * wait leaves it alone, and a store that does not hold stock still holds none.
+	 *
+	 * @param string   $store_hold_minutes    The store's "Hold stock (minutes)" setting.
+	 * @param object   $intent                The intent confirmed for the order.
+	 * @param int|null $expected_hold_minutes Minutes the order's stock is held for afterwards, or null for no hold.
+	 * @dataProvider provide_stock_hold_for_bank_verification_cases
+	 */
+	public function test_maybe_extend_stock_hold_for_bank_verification( string $store_hold_minutes, object $intent, ?int $expected_hold_minutes ): void {
+		update_option( 'woocommerce_hold_stock_minutes', $store_hold_minutes );
+		$order = $this->create_pending_order_for_last_unit();
+
+		// The hold the checkout places before the payment is processed.
+		wc_reserve_stock_for_order( $order );
+
+		$this->helper->maybe_extend_stock_hold_for_bank_verification( $order, $intent );
+
+		$this->assertSame( $expected_hold_minutes, $this->get_stock_hold_minutes( $order ) );
+	}
+
+	/**
+	 * Data provider for `test_maybe_extend_stock_hold_for_bank_verification`.
+	 *
+	 * @return array
+	 */
+	public function provide_stock_hold_for_bank_verification_cases(): array {
+		$awaiting_microdeposits = [
+			'status'      => WC_Stripe_Intent_Status::REQUIRES_ACTION,
+			'next_action' => (object) [ 'type' => 'verify_with_microdeposits' ],
+		];
+		$ten_days               = 10 * 24 * 60;
+
+		return [
+			'payment intent awaiting microdeposits' => [ '60', (object) ( [ 'object' => 'payment_intent' ] + $awaiting_microdeposits ), $ten_days ],
+			'setup intent awaiting microdeposits'   => [ '60', (object) ( [ 'object' => 'setup_intent' ] + $awaiting_microdeposits ), $ten_days ],
+			// Reserving again with an unchanged expiry would make WooCommerce drop the hold, so it is left alone.
+			'store already holds stock for longer'  => [ '43200', (object) ( [ 'object' => 'payment_intent' ] + $awaiting_microdeposits ), 43200 ],
+			'store does not hold stock'             => [ '', (object) ( [ 'object' => 'payment_intent' ] + $awaiting_microdeposits ), null ],
+			'card authentication'                   => [
+				'60',
+				(object) [
+					'object'      => 'payment_intent',
+					'status'      => WC_Stripe_Intent_Status::REQUIRES_ACTION,
+					'next_action' => (object) [ 'type' => 'use_stripe_sdk' ],
+				],
+				60,
+			],
+			'redirect'                              => [
+				'60',
+				(object) [
+					'object'      => 'payment_intent',
+					'status'      => WC_Stripe_Intent_Status::REQUIRES_ACTION,
+					'next_action' => (object) [ 'type' => 'redirect_to_url' ],
+				],
+				60,
+			],
+			'no next action'                        => [
+				'60',
+				(object) [
+					'object'      => 'payment_intent',
+					'status'      => WC_Stripe_Intent_Status::REQUIRES_CONFIRMATION,
+					'next_action' => null,
+				],
+				60,
+			],
+		];
+	}
+
+	/**
+	 * The longer hold applies to the order awaiting verification only: the next checkout gets the store's own.
+	 */
+	public function test_stock_hold_extension_does_not_apply_to_other_orders(): void {
+		update_option( 'woocommerce_hold_stock_minutes', '60' );
+		$awaiting_verification = $this->create_pending_order_for_last_unit();
+		$next_checkout         = $this->create_pending_order_for_last_unit();
+
+		$this->helper->maybe_extend_stock_hold_for_bank_verification(
+			$awaiting_verification,
+			(object) [ 'next_action' => (object) [ 'type' => 'verify_with_microdeposits' ] ]
+		);
+		wc_reserve_stock_for_order( $next_checkout );
+
+		$this->assertSame( 60, $this->get_stock_hold_minutes( $next_checkout ) );
+	}
+
+	/**
+	 * The intent is already confirmed when the hold is extended, so a failed reservation must not reach the checkout.
+	 *
+	 * @param callable $fail_reservation Throws from inside WooCommerce's reservation.
+	 * @dataProvider provide_stock_reservation_failures
+	 */
+	public function test_failed_stock_hold_extension_does_not_interrupt_checkout( callable $fail_reservation ): void {
+		update_option( 'woocommerce_hold_stock_minutes', '60' );
+		$order = $this->create_pending_order_for_last_unit();
+		add_filter( 'woocommerce_order_item_quantity', $fail_reservation );
+
+		try {
+			$this->helper->maybe_extend_stock_hold_for_bank_verification(
+				$order,
+				(object) [ 'next_action' => (object) [ 'type' => 'verify_with_microdeposits' ] ]
+			);
+		} finally {
+			remove_filter( 'woocommerce_order_item_quantity', $fail_reservation );
+		}
+
+		$this->assertNull( $this->get_stock_hold_minutes( $order ) );
+	}
+
+	/**
+	 * Data provider for `test_failed_stock_hold_extension_does_not_interrupt_checkout`.
+	 *
+	 * @return array
+	 */
+	public function provide_stock_reservation_failures(): array {
+		return [
+			'stock is no longer available' => [
+				static function () {
+					throw new \Automattic\WooCommerce\Checkout\Helpers\ReserveStockException( 'woocommerce_product_not_enough_stock', 'Not enough stock.', 403 );
+				},
+			],
+			'third-party callback error'   => [
+				static function () {
+					throw new Error( 'Callback failed.' );
+				},
+			],
+		];
+	}
+
+	/**
+	 * Creates a pending order for the only unit of a new stock-managed product.
+	 *
+	 * @return WC_Order
+	 */
+	private function create_pending_order_for_last_unit(): WC_Order {
+		update_option( 'woocommerce_manage_stock', 'yes' );
+
+		$product = WC_Helper_Product::create_simple_product(
+			true,
+			[
+				'manage_stock'   => true,
+				'stock_quantity' => 1,
+			]
+		);
+
+		$order = wc_create_order( [ 'status' => 'pending' ] );
+		$order->add_product( $product, 1 );
+		$order->save();
+
+		return $order;
+	}
+
+	/**
+	 * Returns how many minutes from now the order's stock hold expires, or null when it holds no stock.
+	 *
+	 * @param WC_Order $order The order to check.
+	 * @return int|null
+	 */
+	private function get_stock_hold_minutes( WC_Order $order ): ?int {
+		global $wpdb;
+
+		$seconds = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT TIMESTAMPDIFF( SECOND, NOW(), `expires` ) FROM {$wpdb->wc_reserved_stock} WHERE `order_id` = %d",
+				$order->get_id()
+			)
+		);
+
+		// Rounded because the clock moves on between the reservation and this query.
+		return null === $seconds ? null : (int) round( $seconds / MINUTE_IN_SECONDS );
+	}
 }
