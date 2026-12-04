@@ -423,8 +423,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * A wait for microdeposits extends the checkout's stock hold to Stripe's verification window; any other
-	 * wait leaves it alone, and a store that does not hold stock still holds none.
+	 * Only a microdeposit wait extends the hold, and a store that holds no stock still holds none.
 	 *
 	 * @param string   $store_hold_minutes    The store's "Hold stock (minutes)" setting.
 	 * @param object   $intent                The intent confirmed for the order.
@@ -458,7 +457,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		return [
 			'payment intent awaiting microdeposits' => [ '60', (object) ( [ 'object' => 'payment_intent' ] + $awaiting_microdeposits ), $ten_days ],
 			'setup intent awaiting microdeposits'   => [ '60', (object) ( [ 'object' => 'setup_intent' ] + $awaiting_microdeposits ), $ten_days ],
-			// Reserving again with an unchanged expiry would make WooCommerce drop the hold, so it is left alone.
+			// Left alone: an unchanged re-reservation would make WooCommerce drop the hold.
 			'store already holds stock for longer'  => [ '43200', (object) ( [ 'object' => 'payment_intent' ] + $awaiting_microdeposits ), 43200 ],
 			'store does not hold stock'             => [ '', (object) ( [ 'object' => 'payment_intent' ] + $awaiting_microdeposits ), null ],
 			'card authentication'                   => [
@@ -492,7 +491,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * The longer hold applies to the order awaiting verification only: the next checkout gets the store's own.
+	 * The next checkout still gets the store's own hold.
 	 */
 	public function test_stock_hold_extension_does_not_apply_to_other_orders(): void {
 		update_option( 'woocommerce_hold_stock_minutes', '60' );
@@ -509,7 +508,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * The intent is already confirmed when the hold is extended, so a failed reservation must not reach the checkout.
+	 * The intent is already confirmed, so a failed reservation must not reach the checkout.
 	 *
 	 * @param callable $fail_reservation Throws from inside WooCommerce's reservation.
 	 * @dataProvider provide_stock_reservation_failures

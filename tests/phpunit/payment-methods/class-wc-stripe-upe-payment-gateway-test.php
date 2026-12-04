@@ -1170,8 +1170,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
-	 * An order waiting on bank microdeposits stays open for days, so the stock held for it at checkout must
-	 * not run out after the store's usual hold.
+	 * An order awaiting microdeposits stays open for days, so its checkout hold is extended.
 	 */
 	public function test_process_payment_extends_stock_hold_while_awaiting_microdeposits() {
 		global $wpdb;
@@ -1257,7 +1256,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$this->assertSame( 'success', $response['result'] );
 		$this->assertSame( OrderStatus::PENDING, wc_get_order( $order_id )->get_status() );
-		// Stripe allows 10 days for the verification. Rounded because the clock moves on before this query.
+		// Stripe's 10-day window, rounded because the clock moves on before this query.
 		$this->assertSame( 10 * DAY_IN_SECONDS / MINUTE_IN_SECONDS, (int) round( $hold_seconds / MINUTE_IN_SECONDS ) );
 	}
 
