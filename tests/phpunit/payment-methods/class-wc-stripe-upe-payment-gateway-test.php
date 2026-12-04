@@ -8907,8 +8907,8 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			$params = json_decode( $matches[1], true );
 			$this->assertIsArray( $params );
 			$this->assertSame(
-				WC_Stripe_Helper::get_stripe_amount( wc_get_price_to_display( $queried_product ), get_woocommerce_currency() ),
-				(int) $params['amount']
+				(string) WC_Stripe_Helper::get_stripe_amount( wc_get_price_to_display( $queried_product ), get_woocommerce_currency() ),
+				$params['amount']
 			);
 		} finally {
 			WC_Stripe_Helper::update_main_stripe_settings( $original_settings );
