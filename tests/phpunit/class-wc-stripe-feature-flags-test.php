@@ -264,4 +264,24 @@ class WC_Stripe_Feature_Flags_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 			'turned off'    => [ 'no', false ],
 		];
 	}
+
+	/**
+	 * The sync confirmation flow is off by default, the option enables it, and the
+	 * companion filter can flip the result in both directions.
+	 */
+	public function test_is_pmc_sync_confirmation_enabled(): void {
+		$this->assertFalse( WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() );
+
+		update_option( WC_Stripe_Feature_Flags::PMC_SYNC_CONFIRMATION_FEATURE_FLAG_NAME, 'yes' );
+		$this->assertTrue( WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() );
+
+		add_filter( 'wc_stripe_pmc_sync_confirmation_enabled', '__return_false' );
+		$this->assertFalse( WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() );
+		remove_filter( 'wc_stripe_pmc_sync_confirmation_enabled', '__return_false' );
+
+		delete_option( WC_Stripe_Feature_Flags::PMC_SYNC_CONFIRMATION_FEATURE_FLAG_NAME );
+		add_filter( 'wc_stripe_pmc_sync_confirmation_enabled', '__return_true' );
+		$this->assertTrue( WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() );
+		remove_filter( 'wc_stripe_pmc_sync_confirmation_enabled', '__return_true' );
+	}
 }

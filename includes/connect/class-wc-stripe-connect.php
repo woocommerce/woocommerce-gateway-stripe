@@ -295,8 +295,23 @@ if ( ! class_exists( 'WC_Stripe_Connect' ) ) {
 			$options[ $prefix . 'publishable_key' ]     = $publishable_key;
 			$options[ $prefix . 'secret_key' ]          = $secret_key;
 			$options[ $prefix . 'connection_type' ]     = $type;
-			$options['pmc_enabled']                     = 'connect' === $type ? 'yes' : 'no'; // When not connected via Connect OAuth, the PMC is disabled.
-			$should_default_optimized_checkout_on       = $is_first_connection && get_option( 'wc_stripe_optimized_checkout_default_on' );
+			if ( WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() ) {
+				// A first connection writes no flag at all: $options already carries any stored
+				// value, a brand-new settings row gets 'yes' from the creation seed in
+				// gateway_settings_update(), and a retained row without the flag stays
+				// unconfirmed. An explicit fallback here would override the seed.
+				if ( ! $is_first_connection ) {
+					// Renewing the same account's credentials — including scheduled App OAuth
+					// token refreshes — keeps the confirmed state regardless of connection type;
+					// only a different account or mode requires a new review.
+					$options['pmc_enabled'] = ( $current_options['testmode'] ?? 'no' ) === $options['testmode']
+						&& ( $current_options[ $prefix . 'publishable_key' ] ?? '' ) === $publishable_key
+						? ( $current_options['pmc_enabled'] ?? 'no' ) : 'no';
+				}
+			} else {
+				$options['pmc_enabled'] = 'connect' === $type ? 'yes' : 'no'; // When not connected via Connect OAuth, the PMC is disabled.
+			}
+			$should_default_optimized_checkout_on = $is_first_connection && get_option( 'wc_stripe_optimized_checkout_default_on' );
 			// Clean up the option.
 			delete_option( 'wc_stripe_optimized_checkout_default_on' );
 			if ( 'app' === $type ) {
@@ -346,11 +361,12 @@ if ( ! class_exists( 'WC_Stripe_Connect' ) ) {
 				$this->unschedule_connection_refresh();
 			}
 
-			// For new installs the legacy gateway gets instantiated because there is no settings in the DB yet,
-			// so we need to instantiate the UPE gateway just for the PMC migration.
+			// For new installs the legacy gateway gets instantiated because there is no settings in
+			// the DB yet; the rest of this method and its hooks expect the UPE gateway.
 			WC_Stripe::get_instance()->get_main_stripe_gateway();
 
 			// If pmc_enabled is not set (aka new install) or is not 'yes' (aka migration already done) we need to migrate the payment methods from the DB option to Stripe PMC API.
+			// The migration is inert when the confirmation flow feature flag is enabled.
 			if ( empty( $current_options ) || ! isset( $current_options['pmc_enabled'] ) || 'yes' !== $current_options['pmc_enabled'] ) {
 				WC_Stripe_Payment_Method_Configurations::maybe_migrate_payment_methods_from_db_to_pmc( true );
 			}

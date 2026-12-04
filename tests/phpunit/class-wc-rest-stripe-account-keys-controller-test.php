@@ -52,6 +52,30 @@ class WC_REST_Stripe_Account_Keys_Controller_Test extends WC_Mock_Stripe_API_Uni
 		);
 	}
 
+	/** @dataProvider provide_first_key_pmc_states */
+	public function test_first_keys_preserve_pmc_preference( string $pmc ): void {
+		PMC_Test_Helper::enable_confirmation_flow();
+		$settings = WC_Stripe_Helper::get_stripe_settings();
+		foreach ( [ 'publishable_key', 'secret_key', 'test_publishable_key', 'test_secret_key' ] as $key ) {
+			$settings[ $key ] = '';
+		}
+		$settings['pmc_enabled'] = $pmc;
+		WC_Stripe_Helper::update_main_stripe_settings( $settings );
+		$request = new WP_REST_Request( 'POST', self::ROUTE );
+		$request->set_param( 'test_publishable_key', 'pk_test_new' );
+		$request->set_param( 'test_secret_key', 'sk_test_new' );
+		$this->stripe_api->expects( $this->never() )->method( 'update_payment_method_configurations' );
+		$this->controller->set_account_keys( $request );
+		$this->assertSame( $pmc, WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
+	}
+
+	public function provide_first_key_pmc_states(): array {
+		return [
+			'fresh'        => [ 'yes' ],
+			'disconnected' => [ 'no' ],
+		];
+	}
+
 	public function test_get_account_keys_returns_status_code_200() {
 		$request = new WP_REST_Request( 'GET', self::ROUTE );
 
@@ -200,7 +224,97 @@ class WC_REST_Stripe_Account_Keys_Controller_Test extends WC_Mock_Stripe_API_Uni
 	}
 
 	/**
-	 * Test for `set_account_keys` checking if payment methods are reset
+	 * Changing keys preserves the last mirrored selections until the new account is reviewed.
+	 * @return void
+	 */
+	public function test_changing_keys_preserves_payment_methods_until_review() {
+		PMC_Test_Helper::enable_confirmation_flow();
+		$this->mock_payment_method_configurations( [ 'card', 'sepa_debit' ], [] );
+		// Default options
+		WC_Stripe_Helper::update_main_stripe_settings(
+			[
+				'publishable_key'                                            => 'pk_live-key',
+				'secret_key'                                                 => 'sk_live-key',
+				'testmode'                                                   => 'no',
+				'connection_type'                                            => 'connect',
+				'pmc_enabled'                                                => 'yes',
+				'upe_checkout_experience_accepted_payments'                  => [ 'card', 'sepa_debit' ],
+				WC_Stripe_Feature_Flags::UPE_CHECKOUT_FEATURE_ATTRIBUTE_NAME => 'yes',
+			]
+		);
+
+		// Build request params
+		$request = new WP_REST_Request( 'POST', self::ROUTE );
+		$request->set_param( 'publishable_key', 'pk_live-key-updated' );
+
+		// Set initial payment methods
+		$this->set_stripe_account_data( [ 'country' => 'US' ] );
+		$this->mock_payment_method_configurations( [ WC_Stripe_Payment_Methods::CARD, WC_Stripe_Payment_Methods::LINK, WC_Stripe_Payment_Methods::SEPA, WC_Stripe_Payment_Methods::IDEAL ], [] );
+		$this->stripe_api->expects( $this->never() )->method( 'update_payment_method_configurations' );
+
+		$this->controller->set_account_keys( $request );
+		$settings = WC_Stripe_Helper::get_stripe_settings();
+		$this->assertSame( [ 'card', 'sepa_debit' ], $settings['upe_checkout_experience_accepted_payments'] );
+		$this->assertSame( 'no', $settings['pmc_enabled'] );
+	}
+
+	/**
+	 * Adding credentials for a previously unconfigured mode does not change which account the
+	 * connected mode syncs with, so the confirmed state survives.
+	 */
+	public function test_adding_keys_for_new_mode_preserves_confirmed_sync(): void {
+		PMC_Test_Helper::enable_confirmation_flow();
+		$this->mock_payment_method_configurations( [ 'card' ] );
+		WC_Stripe_Helper::update_main_stripe_settings(
+			[
+				'publishable_key'      => 'pk_live-key',
+				'secret_key'           => 'sk_live-key',
+				'testmode'             => 'no',
+				'connection_type'      => 'connect',
+				'pmc_enabled'          => 'yes',
+				'test_publishable_key' => '',
+				'test_secret_key'      => '',
+			]
+		);
+		$request = new WP_REST_Request( 'POST', self::ROUTE );
+		$request->set_param( 'test_publishable_key', 'pk_test_new' );
+		$request->set_param( 'test_secret_key', 'sk_test_new' );
+		$this->stripe_api->expects( $this->never() )->method( 'update_payment_method_configurations' );
+
+		$this->controller->set_account_keys( $request );
+
+		$this->assertSame( 'yes', WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
+	}
+
+	/**
+	 * A key save racing a review resolution could be overwritten by the resolution's stale
+	 * settings copy, so the save is rejected while the lock is held instead of interleaving.
+	 */
+	public function test_key_save_is_rejected_while_a_resolution_holds_the_lock(): void {
+		PMC_Test_Helper::enable_confirmation_flow();
+		WC_Stripe_Helper::update_main_stripe_settings(
+			[
+				'publishable_key' => 'pk_live-key',
+				'secret_key'      => 'sk_live-key',
+				'testmode'        => 'no',
+				'pmc_enabled'     => 'yes',
+			]
+		);
+		update_option( 'wc_stripe_pmc_sync_review_lock', time() . ':another-request', false );
+		$request = new WP_REST_Request( 'POST', self::ROUTE );
+		$request->set_param( 'publishable_key', 'pk_live-key-updated' );
+		try {
+			$result = $this->controller->set_account_keys( $request );
+		} finally {
+			delete_option( 'wc_stripe_pmc_sync_review_lock' );
+		}
+		$this->assertWPError( $result );
+		$this->assertSame( 'pk_live-key', WC_Stripe_Helper::get_stripe_settings()['publishable_key'] );
+	}
+
+	/**
+	 * Without the confirmation feature flag, changing keys resets the enabled payment methods
+	 * to the card and Link defaults by writing to the Stripe configuration.
 	 * @return void
 	 */
 	public function test_changing_keys_resets_payment_methods() {

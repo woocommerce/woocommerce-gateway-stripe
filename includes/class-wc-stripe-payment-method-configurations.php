@@ -59,6 +59,20 @@ class WC_Stripe_Payment_Method_Configurations {
 	public const FETCH_FAILURE_COOLDOWN_CACHE_KEY = 'payment_method_config_fetch_failure_cooldown';
 
 	/**
+	 * Option row backing the lock that serializes confirmation-flow settings writers.
+	 *
+	 * @var string
+	 */
+	private const SYNC_SETTINGS_LOCK_OPTION = 'wc_stripe_pmc_sync_review_lock';
+
+	/**
+	 * How long a crashed writer may hold the lock before another request reclaims it.
+	 *
+	 * @var int
+	 */
+	private const SYNC_SETTINGS_LOCK_TTL = 30;
+
+	/**
 	 * Get the merchant payment method configuration in Stripe.
 	 *
 	 * @param bool $force_refresh Whether to force a refresh of the payment method configuration from Stripe.
@@ -168,7 +182,7 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * @param mixed $configuration Payment method configuration returned by Stripe.
 	 */
 	private static function sync_payment_methods_to_settings( $configuration ): void {
-		$settings = WC_Stripe::get_instance()->get_settings();
+		$settings = WC_Stripe_Helper::get_stripe_settings();
 		if ( 'yes' !== ( $settings['pmc_enabled'] ?? '' ) || ! is_object( $configuration ) || is_wp_error( $configuration )
 			|| ! empty( $configuration->error )
 			|| WC_Stripe_Mode::is_live() !== ( $configuration->livemode ?? null )
@@ -194,7 +208,7 @@ class WC_Stripe_Payment_Method_Configurations {
 
 		$settings['upe_checkout_experience_accepted_payments'] = $enabled_methods;
 		$settings['express_checkout']                          = $express_checkout;
-		WC_Stripe::get_instance()->update_settings( $settings );
+		WC_Stripe_Helper::update_main_stripe_settings( $settings );
 	}
 
 	/**
@@ -219,6 +233,18 @@ class WC_Stripe_Payment_Method_Configurations {
 			} elseif ( ! empty( $preselected_pmc['configuration'] ) ) {
 				self::set_payment_method_configuration_cache( $preselected_pmc['configuration'] );
 				return $preselected_pmc['configuration'];
+			}
+			// A pinned PMC is authoritative under the confirmation flow, so lookup results
+			// must not fall through to a different configuration. A failed retrieval is
+			// retryable after the cooldown — checkout serves the mirrored selections meanwhile —
+			// while only a response that confirms the pin is unusable disables sync durably.
+			if ( WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() ) {
+				if ( null !== $preselected_pmc['error'] ) {
+					WC_Stripe_Database_Cache::set( self::FETCH_FAILURE_COOLDOWN_CACHE_KEY, true, MINUTE_IN_SECONDS );
+				} else {
+					self::disable_payment_method_configuration_sync();
+				}
+				return null;
 			}
 			// If the preselected Payment Method Configuration is not found, we continue with the default logic below.
 		}
@@ -334,12 +360,14 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * the platform-child PMC if present, otherwise the fallback PMC.
 	 *
 	 * @param array $configurations The list of payment method configurations returned from Stripe.
+	 * @param bool  $persist        Whether selection may update the stored fallback-PMC bookkeeping.
+	 *                              A read-only comparison must not.
 	 * @return array {
 	 *     @type object|null $pmc    The selected Payment Method Configuration, or null if none is usable.
 	 *     @type string|null $reason The reason for the selection (or for not finding one).
 	 * }
 	 */
-	private static function select_platform_or_fallback_pmc( array $configurations ): array {
+	private static function select_platform_or_fallback_pmc( array $configurations, bool $persist = true ): array {
 		$is_test_mode     = WC_Stripe_Mode::is_test();
 		$fallback_pmc_key = $is_test_mode ? 'woocommerce_stripe_pmc_fallback_id_test' : 'woocommerce_stripe_pmc_fallback_id_live';
 
@@ -348,7 +376,9 @@ class WC_Stripe_Payment_Method_Configurations {
 		foreach ( $configurations as $configuration ) {
 			// The API returns data for the corresponding mode of the api keys used, so we'll get either test or live PMCs, but never both.
 			if ( ( $configuration->parent ?? null ) && ( self::LIVE_MODE_CONFIGURATION_PARENT_ID === $configuration->parent || self::TEST_MODE_CONFIGURATION_PARENT_ID === $configuration->parent ) ) {
-				delete_option( $fallback_pmc_key );
+				if ( $persist ) {
+					delete_option( $fallback_pmc_key );
+				}
 				return [
 					'pmc'    => $configuration,
 					'reason' => 'platform_child_used',
@@ -361,7 +391,7 @@ class WC_Stripe_Payment_Method_Configurations {
 		[
 			'pmc'    => $fallback_pmc,
 			'reason' => $fallback_reason,
-		] = self::get_fallback_payment_method_configuration( $configurations );
+		] = self::get_fallback_payment_method_configuration( $configurations, $persist );
 
 		if ( null !== $fallback_pmc ) {
 			WC_Stripe_Logger::debug(
@@ -388,12 +418,13 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * find the fallback Payment Method Configuration to use.
 	 *
 	 * @param array $payment_method_configurations The list of payment method configurations returned from Stripe.
+	 * @param bool  $persist                       Whether the stored fallback-PMC bookkeeping may be updated.
 	 * @return array {
 	 *     @type object|null $pmc    The fallback Payment Method Configuration.
 	 *     @type string      $reason The reason for using the fallback Payment Method Configuration.
 	 * }
 	 */
-	private static function get_fallback_payment_method_configuration( array $payment_method_configurations ): array {
+	private static function get_fallback_payment_method_configuration( array $payment_method_configurations, bool $persist = true ): array {
 		$active_non_child_payment_method_configurations = array_filter(
 			$payment_method_configurations,
 			function ( $configuration ) {
@@ -410,7 +441,7 @@ class WC_Stripe_Payment_Method_Configurations {
 		$fallback_pmc     = null;
 
 		if ( [] === $active_non_child_payment_method_configurations ) {
-			if ( $fallback_pmc_id ) {
+			if ( $fallback_pmc_id && $persist ) {
 				WC_Stripe_Logger::debug(
 					'No eligible Payment Method Configurations returned from Stripe; deleting fallback ID option',
 					[
@@ -439,15 +470,17 @@ class WC_Stripe_Payment_Method_Configurations {
 			}
 
 			// If we get here and don't have our fallback yet, we need to delete the fallback ID option.
-			WC_Stripe_Logger::debug(
-				'Fallback Payment Method Configuration not returned from Stripe, deleting fallback ID option',
-				[
-					'fallback_pmc_id' => $fallback_pmc_id,
-					'stripe_mode'     => $is_test_mode ? 'test' : 'live',
-					'option_name'     => $fallback_pmc_key,
-				]
-			);
-			delete_option( $fallback_pmc_key );
+			if ( $persist ) {
+				WC_Stripe_Logger::debug(
+					'Fallback Payment Method Configuration not returned from Stripe, deleting fallback ID option',
+					[
+						'fallback_pmc_id' => $fallback_pmc_id,
+						'stripe_mode'     => $is_test_mode ? 'test' : 'live',
+						'option_name'     => $fallback_pmc_key,
+					]
+				);
+				delete_option( $fallback_pmc_key );
+			}
 			$fallback_pmc_id = null;
 		}
 
@@ -485,7 +518,9 @@ class WC_Stripe_Payment_Method_Configurations {
 					'option_name' => $fallback_pmc_key,
 				]
 			);
-			update_option( $fallback_pmc_key, $fallback_pmc->id );
+			if ( $persist ) {
+				update_option( $fallback_pmc_key, $fallback_pmc->id );
+			}
 
 			return [
 				'pmc'    => $fallback_pmc,
@@ -519,7 +554,7 @@ class WC_Stripe_Payment_Method_Configurations {
 		}
 
 		$primary_configuration = self::get_primary_configuration();
-		if ( ! $primary_configuration || empty( $primary_configuration->id ) ) {
+		if ( ! self::is_enabled() || ! $primary_configuration || empty( $primary_configuration->id ) ) {
 			return null;
 		}
 
@@ -588,8 +623,10 @@ class WC_Stripe_Payment_Method_Configurations {
 	 */
 	private static function get_saved_upe_enabled_payment_method_ids( bool $include_express_checkout = false ): array {
 		$stripe_settings = WC_Stripe_Helper::get_stripe_settings();
-		if ( ! empty( $stripe_settings['upe_checkout_experience_accepted_payments'] ) && is_array( $stripe_settings['upe_checkout_experience_accepted_payments'] ) ) {
-			$enabled_methods = $stripe_settings['upe_checkout_experience_accepted_payments'];
+		$saved_methods   = $stripe_settings['upe_checkout_experience_accepted_payments'] ?? null;
+		// The confirmation flow honors a stored empty list as a real (mirrored) selection; the legacy behavior keeps card as a floor.
+		if ( is_array( $saved_methods ) && ( ! empty( $saved_methods ) || WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() ) ) {
+			$enabled_methods = $saved_methods;
 		} else {
 			$enabled_methods = [ WC_Stripe_Payment_Methods::CARD ];
 		}
@@ -625,6 +662,7 @@ class WC_Stripe_Payment_Method_Configurations {
 
 		$merchant_payment_method_configuration = self::get_primary_configuration( $force_refresh );
 		if ( ! $merchant_payment_method_configuration ) {
+			// The fetch may have disabled sync, so re-read before including wallets.
 			return self::get_saved_upe_enabled_payment_method_ids( self::is_enabled() );
 		}
 
@@ -738,7 +776,18 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * Check if the payment method configurations API can be used to store enabled payment methods.
 	 * This requires the Stripe account to be connected to Stripe.
 	 *
-	 * @phpstan-impure Reads Stripe settings that may be mutated during PMC synchronization.
+	 * With the sync confirmation feature flag enabled, an absent flag means the merchant has not
+	 * confirmed which side wins yet, which is not a licence to sync: it reads as disabled here,
+	 * matching every other reader of the setting ({@see WC_Stripe_Feature_Flags::is_oc_available()},
+	 * {@see WC_Stripe_Helper}, the status report and the OCS/AP migration). Without the feature
+	 * flag, the legacy rule applies: anything but an explicit 'no' allows sync, and the migration
+	 * sets the flag on first use.
+	 *
+	 * Marked impure because the answer can change mid-request: a fetch that finds no usable
+	 * configuration calls {@see self::disable_payment_method_configuration_sync()}, so callers
+	 * that re-check after fetching are not re-reading a value static analysis can fold away.
+	 *
+	 * @phpstan-impure
 	 * @return bool
 	 */
 	public static function is_enabled() {
@@ -748,6 +797,10 @@ class WC_Stripe_Payment_Method_Configurations {
 		}
 
 		$stripe_settings = WC_Stripe_Helper::get_stripe_settings();
+
+		if ( WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() ) {
+			return 'yes' === ( $stripe_settings['pmc_enabled'] ?? '' );
+		}
 
 		// If we have the pmc_enabled flag, and it is set to no, we should not use the payment method configurations API.
 		// We only disable the PMC if the flag is set to no explicitly, an empty value means the migration has not been attempted yet.
@@ -771,14 +824,9 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * `wc_stripe_preselect_payment_method_configuration` filter takes priority, then the
 	 * platform-child PMC, then the fallback PMC.
 	 *
-	 * Outcomes:
-	 *   - No usable PMC found: delegates to {@see self::disable_payment_method_configuration_sync()} ('no').
-	 *   - Usable PMC + `pmc_enabled` already 'yes': updates the local fallback selections.
-	 *   - Usable PMC + `pmc_enabled` empty or 'no': runs the DB-to-PMC migration to reconcile any
-	 *     payment methods edited while the flag was 'no', and the migration sets 'yes' on success.
-	 *
-	 * Note: when recovering from 'no', the union behavior of the migration may re-enable methods the
-	 * merchant disabled during the 'no' window. Disables made during that window are not preserved.
+	 * With the sync confirmation feature flag enabled, different selections require merchant
+	 * review; equal selections still require fresh verification. Without the flag, finding a
+	 * usable configuration resumes synchronization by running the DB-to-PMC migration.
 	 *
 	 * @return void
 	 */
@@ -843,6 +891,10 @@ class WC_Stripe_Payment_Method_Configurations {
 
 		self::set_payment_method_configuration_cache( $usable_pmc );
 
+		if ( WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() ) {
+			return;
+		}
+
 		$stripe_settings    = WC_Stripe_Helper::get_stripe_settings();
 		$previous_pmc_state = $stripe_settings['pmc_enabled'] ?? '';
 
@@ -863,9 +915,17 @@ class WC_Stripe_Payment_Method_Configurations {
 	/**
 	 * Migrates the payment methods from the DB option to PMC if needed.
 	 *
+	 * Inert when the sync confirmation feature flag is enabled: local selections are then never
+	 * pushed to Stripe without the merchant confirming the comparison first
+	 * ({@see self::resolve_sync_review()}).
+	 *
 	 * @param bool $force_migration Whether to force the migration.
 	 */
 	public static function maybe_migrate_payment_methods_from_db_to_pmc( $force_migration = false ) {
+		if ( WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() ) {
+			return;
+		}
+
 		$stripe_settings = WC_Stripe_Helper::get_stripe_settings();
 
 		// Skip if PMC is not enabled.
@@ -956,6 +1016,312 @@ class WC_Stripe_Payment_Method_Configurations {
 		$stripe_settings['pmc_enabled'] = 'yes';
 		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
 		self::sync_payment_methods_to_settings( self::get_payment_method_configuration_from_cache() );
+	}
+
+	/**
+	 * Fingerprint of the connection the review was built against.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @return string
+	 */
+	private static function connection_context(): string {
+		$settings = WC_Stripe_Helper::get_stripe_settings();
+		$prefix   = 'yes' === ( $settings['testmode'] ?? 'no' ) ? 'test_' : '';
+		return hash( 'sha256', (string) wp_json_encode( [ get_current_blog_id(), $prefix, $settings[ $prefix . 'publishable_key' ] ?? '', $settings[ $prefix . 'secret_key' ] ?? '' ] ) );
+	}
+
+	/**
+	 * Confirmation requires a complete configuration for the current Stripe mode.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @param mixed $configuration Stripe response.
+	 * @phpstan-assert-if-true \stdClass $configuration
+	 */
+	private static function is_valid_configuration( $configuration ): bool {
+		return is_object( $configuration ) && ! is_wp_error( $configuration ) && empty( $configuration->error )
+			&& is_string( $configuration->id ?? null ) && str_starts_with( $configuration->id, 'pmc_' )
+			&& true === ( $configuration->active ?? false )
+			&& ( ! WC_Stripe_Mode::is_test() ) === ( $configuration->livemode ?? null )
+			&& in_array( $configuration->card->display_preference->value ?? null, [ 'on', 'off' ], true );
+	}
+
+	/**
+	 * Normalizes the locally saved selections for comparison.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @param array $settings Stripe settings array.
+	 * @return array
+	 */
+	private static function local_selections( array $settings ): array {
+		$methods = $settings['upe_checkout_experience_accepted_payments'] ?? [ WC_Stripe_Payment_Methods::CARD ];
+		if ( ! is_array( $methods ) ) {
+			// Checkout serves card for an invalid stored value ({@see self::get_saved_upe_enabled_payment_method_ids()}),
+			// so the review must compare — and "Use WooCommerce" must write — card, not an empty selection.
+			$methods = [ WC_Stripe_Payment_Methods::CARD ];
+		}
+		$methods = array_values( array_intersect( array_keys( WC_Stripe_UPE_Payment_Gateway::UPE_AVAILABLE_METHODS ), array_filter( $methods, 'is_string' ) ) );
+		sort( $methods );
+		return [
+			'upe_checkout_experience_accepted_payments' => $methods,
+			'express_checkout'                          => 'yes' === ( $settings['express_checkout'] ?? 'yes' ) ? 'yes' : 'no',
+		];
+	}
+
+	/**
+	 * Normalizes a Stripe configuration's selections for comparison.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @param object $configuration Payment method configuration returned by Stripe.
+	 * @return array
+	 */
+	private static function configuration_selections( object $configuration ): array {
+		$methods = [];
+		foreach ( (array) $configuration as $id => $method ) {
+			if ( 'on' === ( $method->display_preference->value ?? null ) ) {
+				$methods[] = $id;
+			}
+		}
+		return self::local_selections(
+			[
+				'upe_checkout_experience_accepted_payments' => $methods,
+				'express_checkout'                          => array_intersect( [ 'apple_pay', 'google_pay' ], $methods ) ? 'yes' : 'no',
+			]
+		);
+	}
+
+	/**
+	 * Bypass cached discovery without changing selection bookkeeping.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @return \stdClass|WP_Error
+	 */
+	private static function retrieve_review_configuration() {
+		$preselected = self::get_preselected_pmc( WC_Stripe_Mode::is_test() );
+		if ( null !== $preselected['pmc_id'] ) {
+			$configuration = $preselected['configuration'];
+		} else {
+			$response = WC_Stripe_API::get_instance()->get_payment_method_configurations();
+			if ( ! is_object( $response ) || is_wp_error( $response ) || ! empty( $response->error ) || ! is_array( $response->data ?? null ) ) {
+				return new WP_Error( 'pmc_unavailable', __( 'Unable to compare payment methods with Stripe. Please try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 502 ] );
+			}
+			// An inactive platform child would win selection ahead of an active one and then fail
+			// validation on every retry, so only active configurations are review candidates.
+			$candidates = array_values(
+				array_filter(
+					$response->data,
+					function ( $configuration ) {
+						return is_object( $configuration ) && true === ( $configuration->active ?? false );
+					}
+				)
+			);
+			// An unconfirmed comparison must not change which fallback normal discovery uses.
+			[ 'pmc' => $configuration ] = self::select_platform_or_fallback_pmc( $candidates, false );
+		}
+		if ( ! self::is_valid_configuration( $configuration ) ) {
+			return new WP_Error( 'pmc_unavailable', __( 'No usable Stripe payment method configuration is available.', 'woocommerce-gateway-stripe' ), [ 'status' => 502 ] );
+		}
+		return $configuration;
+	}
+
+	/**
+	 * Builds the comparison payload shown to the merchant.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @param object $configuration Validated payment method configuration.
+	 * @param array  $settings      Stripe settings array.
+	 * @return array
+	 */
+	private static function review_data( object $configuration, array $settings ): array {
+		$local   = self::local_selections( $settings );
+		$stripe  = self::configuration_selections( $configuration );
+		$wallets = [
+			'apple_pay'  => 'on' === ( $configuration->apple_pay->display_preference->value ?? null ),
+			'google_pay' => 'on' === ( $configuration->google_pay->display_preference->value ?? null ),
+		];
+		return [
+			'configuration_id' => $configuration->id ?? '',
+			'local'            => $local,
+			'stripe'           => $stripe,
+			'wallets'          => $wallets,
+			'differs'          => $local !== $stripe,
+			// Proves the merchant acted on the comparison they were shown; it is recomputed and
+			// compared server-side, never trusted, so it needs no keyed digest. Per-method
+			// `overridable` is re-checked against Stripe before each write instead of being bound
+			// here, where an unrelated flip would only invalidate a review the merchant can act on.
+			// Wallet identity is hashed separately: swapping Apple Pay for Google Pay changes the
+			// displayed comparison without changing the normalized selections.
+			'revision'         => hash( 'sha256', (string) wp_json_encode( [ self::connection_context(), $configuration->id ?? '', $local, $stripe, $wallets ] ) ),
+		];
+	}
+
+	/**
+	 * Compare persisted local choices without adopting the remote configuration.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @return array|WP_Error
+	 */
+	public static function get_sync_review() {
+		try {
+			$result = self::build_sync_review();
+		} catch ( WC_Stripe_Exception $e ) {
+			// WC_Stripe_API::request() throws on empty responses; surface a REST error, not a 500.
+			WC_Stripe_Logger::error( 'Stripe transport error while building the PMC sync review', [ 'error' => $e->getMessage() ] );
+			return new WP_Error( 'pmc_unavailable', __( 'Unable to compare payment methods with Stripe. Please try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 502 ] );
+		}
+		return is_wp_error( $result ) ? $result : $result['review'];
+	}
+
+	/**
+	 * Builds the comparison and keeps the configuration it was derived from, so a caller that
+	 * goes on to write to Stripe does not have to fetch the same configuration a second time.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @return array{review: array, configuration: \stdClass|null}|WP_Error
+	 */
+	private static function build_sync_review() {
+		// Without the feature flag, synchronization resumes through the migration instead of a review.
+		if ( ! WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() || self::is_enabled() || ! WC_Stripe_Helper::is_connected() ) {
+			return [
+				'review'        => [ 'differs' => false ],
+				'configuration' => null,
+			];
+		}
+		$context       = self::connection_context();
+		$configuration = self::retrieve_review_configuration();
+		if ( is_wp_error( $configuration ) ) {
+			return $configuration;
+		}
+		$settings = WC_Stripe::get_instance()->get_settings();
+		if ( self::connection_context() !== $context || self::is_enabled() ) {
+			return new WP_Error( 'pmc_changed', __( 'Payment settings changed. Refresh the comparison and try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 409 ] );
+		}
+		return [
+			'review'        => self::review_data( $configuration, $settings ),
+			'configuration' => $configuration,
+		];
+	}
+
+	/**
+	 * Resolve a reviewed difference, then activate synchronization after verification.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @param string $source Either woocommerce or stripe.
+	 * @param string $revision Revision returned by get_sync_review().
+	 * @return true|WP_Error
+	 */
+	public static function resolve_sync_review( string $source, string $revision ) {
+		// Two concurrent resolutions can both pass the revision check and commit each other's
+		// stale copy, so the fetch-write-commit sequence runs under the settings lock.
+		$lock_owner = self::acquire_sync_settings_lock();
+		if ( null === $lock_owner ) {
+			return new WP_Error( 'pmc_changed', __( 'Payment settings changed. Refresh the comparison and try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 409 ] );
+		}
+		try {
+			return self::commit_sync_review( $source, $revision );
+		} catch ( WC_Stripe_Exception $e ) {
+			// WC_Stripe_API::request() throws on empty responses; surface a REST error, not a 500.
+			WC_Stripe_Logger::error( 'Stripe transport error while resolving the PMC sync review', [ 'error' => $e->getMessage() ] );
+			return new WP_Error( 'pmc_unavailable', __( 'Unable to update payment methods with Stripe. Synchronization remains off. Please try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 502 ] );
+		} finally {
+			self::release_sync_settings_lock( $lock_owner );
+		}
+	}
+
+	/**
+	 * Takes the lock that serializes confirmation-flow settings writers: a review resolution and
+	 * a credential save both rewrite the whole settings option, so an interleaved pair could
+	 * commit a stale copy — restoring replaced keys or enabling sync against a changed account.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @return string|null The lock owner token, or null when another writer holds the lock.
+	 */
+	public static function acquire_sync_settings_lock(): ?string {
+		return WC_Stripe_Option_Lock::acquire( self::SYNC_SETTINGS_LOCK_OPTION, self::SYNC_SETTINGS_LOCK_TTL );
+	}
+
+	/**
+	 * Releases the confirmation-flow settings lock.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @param string $lock_owner The owner token returned by {@see self::acquire_sync_settings_lock()}.
+	 */
+	public static function release_sync_settings_lock( string $lock_owner ): void {
+		WC_Stripe_Option_Lock::release( self::SYNC_SETTINGS_LOCK_OPTION, $lock_owner );
+	}
+
+	/**
+	 * Builds the review, applies the chosen side, and verifies before enabling synchronization.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @param string $source Either woocommerce or stripe.
+	 * @param string $revision Revision returned by get_sync_review().
+	 * @return true|WP_Error
+	 */
+	private static function commit_sync_review( string $source, string $revision ) {
+		$result = self::build_sync_review();
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+		$review        = $result['review'];
+		$configuration = $result['configuration'];
+		if ( null === $configuration || ! in_array( $source, [ 'woocommerce', 'stripe' ], true ) || empty( $review['revision'] ) || ! hash_equals( $review['revision'], $revision ) ) {
+			return new WP_Error( 'pmc_changed', __( 'Payment settings changed. Refresh the comparison and try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 409 ] );
+		}
+		$context = self::connection_context();
+		if ( 'woocommerce' === $source ) {
+			$enabled = $review['local']['upe_checkout_experience_accepted_payments'];
+			if ( 'yes' === $review['local']['express_checkout'] ) {
+				$enabled = array_merge( $enabled, [ 'apple_pay', 'google_pay' ] );
+			}
+			$payload = [];
+			foreach ( array_merge( array_keys( WC_Stripe_UPE_Payment_Gateway::UPE_AVAILABLE_METHODS ), [ 'apple_pay', 'google_pay' ] ) as $id ) {
+				$preference = in_array( $id, $enabled, true ) ? 'on' : 'off';
+				$display    = $configuration->$id->display_preference ?? null;
+				if ( null === $display || false === ( $display->overridable ?? true ) ) {
+					if ( ( $display->value ?? 'off' ) !== $preference ) {
+						/* translators: %s: payment method ID. */
+						return new WP_Error( 'pmc_method_unavailable', sprintf( __( 'Stripe cannot apply the WooCommerce selection for %s. Change that selection or use Stripe’s settings.', 'woocommerce-gateway-stripe' ), $id ), [ 'status' => 409 ] );
+					}
+					continue;
+				}
+				$payload[ $id ] = [ 'display_preference' => [ 'preference' => $preference ] ];
+			}
+			$configuration = WC_Stripe_API::get_instance()->update_payment_method_configurations( $configuration->id, $payload );
+		}
+		$rejected = [];
+		foreach ( $payload ?? [] as $id => $preference ) {
+			if ( ( $configuration->$id->display_preference->value ?? null ) !== $preference['display_preference']['preference'] ) {
+				$rejected[] = $id;
+			}
+		}
+		$expected = $review[ 'woocommerce' === $source ? 'local' : 'stripe' ];
+		if ( $rejected || ! self::is_valid_configuration( $configuration ) || $review['configuration_id'] !== $configuration->id || self::configuration_selections( $configuration ) !== $expected ) {
+			return new WP_Error( 'pmc_verification_failed', __( 'Stripe could not apply all selected payment methods. Synchronization remains off. Refresh the comparison or use Stripe’s settings.', 'woocommerce-gateway-stripe' ) . ( $rejected ? ' ' . implode( ', ', $rejected ) : '' ), [ 'status' => 502 ] );
+		}
+		$settings = WC_Stripe::get_instance()->get_settings();
+		if ( self::connection_context() !== $context || self::local_selections( $settings ) !== $review['local'] || self::is_enabled() ) {
+			return new WP_Error( 'pmc_changed', __( 'Payment settings changed. Refresh the comparison and try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 409 ] );
+		}
+		// The merged array always differs here (pmc_enabled flips to 'yes'), so a false return is
+		// a genuine persistence failure, not update_option()'s unchanged-value short-circuit.
+		if ( ! WC_Stripe::get_instance()->update_settings( array_merge( $settings, $expected, [ 'pmc_enabled' => 'yes' ] ) ) ) {
+			return new WP_Error( 'pmc_save_failed', __( 'The selection could not be saved. Refresh the comparison and try again; Stripe may already reflect your choice.', 'woocommerce-gateway-stripe' ), [ 'status' => 502 ] );
+		}
+		self::set_payment_method_configuration_cache( $configuration );
+		update_option( self::FETCH_COOLDOWN_OPTION_KEY, time() + MINUTE_IN_SECONDS );
+		return true;
 	}
 
 	/**

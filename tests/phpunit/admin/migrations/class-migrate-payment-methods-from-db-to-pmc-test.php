@@ -311,4 +311,42 @@ class Migrate_Payment_Methods_From_DB_To_PMC_Test extends WC_Mock_Stripe_API_Uni
 		$this->assertArrayHasKey( 'pmc_enabled', $updated_settings );
 		$this->assertEquals( 'yes', $updated_settings['pmc_enabled'] );
 	}
+
+	/**
+	 * With the sync confirmation feature flag enabled, the migration is inert: it must not union
+	 * Stripe methods into the merchant's choices nor touch the confirmation flag; synchronization
+	 * only resumes once the merchant confirms.
+	 *
+	 * @dataProvider confirmation_flow_provider
+	 */
+	public function test_migration_is_inert_when_confirmation_flow_enabled( string $flag, bool $force, array $methods ): void {
+		PMC_Test_Helper::enable_confirmation_flow();
+		$settings = [
+			'testmode'                                  => 'yes',
+			'test_publishable_key'                      => 'pk_test_example',
+			'test_secret_key'                           => 'sk_test_example',
+			'pmc_enabled'                               => $flag,
+			'upe_checkout_experience_accepted_payments' => $methods,
+			'express_checkout'                          => 'no',
+		];
+		$this->mock_payment_method_configurations( [ 'card' ] );
+		WC_Stripe_Helper::update_main_stripe_settings( $settings );
+		$this->stripe_api->expects( $this->never() )->method( 'update_payment_method_configurations' );
+		WC_Stripe_Payment_Method_Configurations::maybe_migrate_payment_methods_from_db_to_pmc( $force );
+
+		$saved = WC_Stripe_Helper::get_stripe_settings();
+		$this->assertSame( $flag, $saved['pmc_enabled'] );
+		$this->assertSame( $methods, $saved['upe_checkout_experience_accepted_payments'] );
+		$this->assertSame( 'no', $saved['express_checkout'] );
+	}
+
+	public function confirmation_flow_provider(): array {
+		return [
+			'active'          => [ 'yes', false, [ 'card' ] ],
+			'forced active'   => [ 'yes', true, [ 'card' ] ],
+			'disabled'        => [ 'no', true, [ 'card', 'klarna' ] ],
+			'new connection'  => [ '', false, [ 'card' ] ],
+			'empty selection' => [ '', true, [] ],
+		];
+	}
 }
