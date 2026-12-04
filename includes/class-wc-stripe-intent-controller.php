@@ -643,7 +643,7 @@ class WC_Stripe_Intent_Controller {
 		if ( '' !== $intent_customer_id ) {
 			$customer->set_id( $intent_customer_id );
 		} else {
-			// The order controls the customer's required fields, also when a stored customer is missing in Stripe and gets recreated.
+			// The order controls the customer's required fields, so ensure it is included.
 			$customer->update_or_create_customer( [], null, $order );
 		}
 
