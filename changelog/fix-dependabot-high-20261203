@@ -1,0 +1,4 @@
+Significance: patch
+Type: dev
+
+Update stylelint to 16.26.1 to drop the vulnerable postcss 7 dependency

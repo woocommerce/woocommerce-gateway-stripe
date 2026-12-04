@@ -3658,6 +3658,82 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Test how many admin failed order emails a `payment_intent.payment_failed` event sends.
+	 *
+	 * @dataProvider provide_payment_intent_payment_failed_admin_email_expectations
+	 *
+	 * @param string $initial_status  Status the order is in when the webhook arrives.
+	 * @param int    $expected_emails Number of admin failed order emails expected.
+	 * @return void
+	 */
+	public function test_payment_intent_payment_failed_sends_admin_failed_order_email( string $initial_status, int $expected_emails ): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_status( $initial_status );
+		$order->save();
+
+		WC_Stripe_Order_Helper::set_instance( null );
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_upe_payment_type( $order, WC_Stripe_Payment_Methods::CARD );
+		$order->save_meta_data();
+
+		$failed_order_emails = 0;
+		$count_emails        = function ( $sent, $email_id ) use ( &$failed_order_emails ) {
+			if ( 'failed_order' === $email_id ) {
+				++$failed_order_emails;
+			}
+		};
+		add_action( 'woocommerce_email_sent', $count_emails, 10, 2 );
+
+		$notification = json_decode(
+			wp_json_encode(
+				[
+					'type' => 'payment_intent.payment_failed',
+					'data' => [
+						'object' => [
+							'object'               => 'payment_intent',
+							'amount'               => 5000,
+							'currency'             => 'usd',
+							'payment_method_types' => [ 'card' ],
+							'id'                   => 'pi_mock',
+							'charges'              => [
+								[
+									'metadata' => [
+										'order_id'  => $order->get_id(),
+										'order_key' => $order->get_order_key(),
+									],
+								],
+							],
+							'last_payment_error'   => [
+								'message' => 'Your card was declined.',
+							],
+						],
+					],
+				]
+			)
+		);
+
+		try {
+			$this->mock_webhook_handler->process_payment_intent( $notification );
+		} finally {
+			remove_action( 'woocommerce_email_sent', $count_emails, 10 );
+		}
+
+		$this->assertSame( OrderStatus::FAILED, wc_get_order( $order->get_id() )->get_status() );
+		$this->assertSame( $expected_emails, $failed_order_emails );
+	}
+
+	/**
+	 * Data provider for {@see test_payment_intent_payment_failed_sends_admin_failed_order_email()}.
+	 *
+	 * @return array
+	 */
+	public function provide_payment_intent_payment_failed_admin_email_expectations(): array {
+		return [
+			'pending order, webhook fails it' => [ OrderStatus::PENDING, 1 ],
+			'order already failed'            => [ OrderStatus::FAILED, 0 ],
+		];
+	}
+
+	/**
 	 * Test for `process_webhook_charge_succeeded`, that it is skipped for synchronous payment methods.
 	 *
 	 * @param string $payment_method_type The payment method type.
