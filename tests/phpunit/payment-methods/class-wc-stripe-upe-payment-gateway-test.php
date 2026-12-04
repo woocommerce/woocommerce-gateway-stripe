@@ -8927,6 +8927,62 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
+	 * An unsupported product amount must skip optional messaging without interrupting UPE script setup.
+	 */
+	public function test_payment_scripts_skips_messaging_for_oversized_product_amount(): void {
+		$messaging_asset  = WC_STRIPE_PLUGIN_PATH . '/build/payment-method-messaging.asset.php';
+		$messaging_bundle = WC_STRIPE_PLUGIN_PATH . '/build/payment-method-messaging.js';
+		if ( ! is_file( $messaging_asset ) || ! is_file( $messaging_bundle ) ) {
+			$this->markTestSkipped( 'The optional payment method messaging build assets are unavailable.' );
+		}
+
+		$product = WC_Helper_Product::create_simple_product();
+		$product->set_regular_price( '1000000000000' );
+		$product->save();
+
+		$original_settings                                    = WC_Stripe_Helper::get_stripe_settings();
+		$stripe_settings                                      = $original_settings;
+		$stripe_settings['enabled']                           = 'yes';
+		$stripe_settings['express_checkout']                  = 'yes';
+		$stripe_settings['express_checkout_button_locations'] = [ 'product' ];
+		$stripe_settings['upe_checkout_experience_accepted_payments'] = [ WC_Stripe_Payment_Methods::CARD ];
+		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+
+		$this->go_to( get_permalink( $product->get_id() ) );
+
+		try {
+			$exception = null;
+			try {
+				WC_Stripe_Helper::get_stripe_amount( wc_get_price_to_display( $product ), get_woocommerce_currency() );
+			} catch ( WC_Stripe_Exception $caught_exception ) {
+				$exception = $caught_exception;
+			}
+			$this->assertInstanceOf( WC_Stripe_Exception::class, $exception, 'The fixture price must exceed Stripe\'s supported amount.' );
+
+			$gateway          = new WC_Stripe_UPE_Payment_Gateway();
+			$gateway->enabled = 'yes';
+			$this->clean_up_scripts(
+				[ 'stripe', 'wc-stripe-upe-classic', 'wc-stripe-payment-method-messaging', 'wc-stripe-checkout-settings' ],
+				[ 'stripelink_styles', 'wc-stripe-upe-classic' ]
+			);
+
+			$gateway->payment_scripts();
+
+			$this->assertTrue( wp_script_is( 'stripe', 'enqueued' ), 'Stripe.js should remain enqueued.' );
+			$this->assertFalse( wp_script_is( 'wc-stripe-payment-method-messaging', 'registered' ), 'Messaging should be skipped for an unsupported amount.' );
+			$this->assertTrue( wp_script_is( 'wc-stripe-checkout-settings', 'enqueued' ), 'UPE checkout settings should still be enqueued.' );
+			$this->assertTrue( wp_script_is( 'wc-stripe-upe-classic', 'registered' ), 'The UPE runtime should still be registered.' );
+		} finally {
+			WC_Stripe_Helper::update_main_stripe_settings( $original_settings );
+			$this->clean_up_scripts(
+				[ 'stripe', 'wc-stripe-upe-classic', 'wc-stripe-payment-method-messaging', 'wc-stripe-checkout-settings' ],
+				[ 'stripelink_styles', 'wc-stripe-upe-classic' ]
+			);
+			$product->delete( true );
+		}
+	}
+
+	/**
 	 * Test that payment_scripts() enqueues the correct assets based on page type and express checkout settings.
 	 *
 	 * @dataProvider provider_payment_scripts_enqueue_scenarios

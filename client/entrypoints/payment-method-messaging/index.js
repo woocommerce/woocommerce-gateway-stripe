@@ -2,9 +2,11 @@ import { getSharedStripeInstance } from '../../stripe-utils/shared-stripe-instan
 import { getStripeDevWidgetOptions } from '../../stripe-utils/get-stripe-dev-widget-options';
 
 const normalizeAmount = ( amount, currencyDecimals ) => {
-	const minorUnitAmount = Math.round(
-		Number( amount ) * 10 ** currencyDecimals
-	);
+	const amountInMinorUnits = Number( amount ) * 10 ** currencyDecimals;
+	const minorUnitAmount =
+		currencyDecimals === 0
+			? Math.trunc( amountInMinorUnits )
+			: Math.round( amountInMinorUnits );
 
 	// Stripe only accepts amounts divisible by ten for three-decimal currencies.
 	return currencyDecimals === 3
