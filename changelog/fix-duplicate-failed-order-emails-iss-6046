@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Don't send a failed order email when the order status was already failed
