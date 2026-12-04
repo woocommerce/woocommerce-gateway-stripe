@@ -2171,6 +2171,12 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 				$order_helper->update_stripe_upe_waiting_for_redirect( $order, true );
 				$order->save();
 
+				// Not being cancelled is not enough while microdeposits are verified: the stock held at checkout
+				// would be free to sell again days before the payment arrives.
+				if ( $order instanceof WC_Order ) {
+					$order_helper->maybe_extend_stock_hold_for_bank_verification( $order, $payment_intent );
+				}
+
 				$redirect = $this->get_redirect_url( $this->get_return_url( $order ), $payment_intent, $payment_information, $order, $payment_needed );
 			} else {
 				// On a BLIK retry the latest charge is the earlier failed one; the webhook reports this attempt.
