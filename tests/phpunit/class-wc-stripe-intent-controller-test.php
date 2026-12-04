@@ -2648,17 +2648,25 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * A guest paying with a method without deferred intents gets a customer whose required fields follow the order,
+	 * A shopper paying with a method without deferred intents gets a customer whose required fields follow the order,
 	 * so an order paid through the Store API is not rejected for a field only the classic checkout requires.
+	 * That holds for a guest and for a logged-in shopper whose stored customer is missing in Stripe and gets recreated.
 	 *
-	 * @dataProvider provide_update_intent_guest_customer_required_fields_cases
+	 * @dataProvider provide_update_intent_customer_required_fields_cases
 	 *
-	 * @param bool $is_store_api_checkout Whether the order is being paid through the Store API.
-	 * @param bool $expect_success        Whether the intent update succeeds.
+	 * @param bool $has_missing_stored_customer Whether the shopper is logged in with a stored customer ID that Stripe does not know.
+	 * @param bool $is_store_api_checkout       Whether the order is being paid through the Store API.
+	 * @param bool $expect_success              Whether the intent update succeeds.
 	 * @return void
 	 */
-	public function test_update_intent_creates_guest_customer_with_order_required_fields( bool $is_store_api_checkout, bool $expect_success ): void {
-		wp_set_current_user( 0 );
+	public function test_update_intent_creates_customer_with_order_required_fields( bool $has_missing_stored_customer, bool $is_store_api_checkout, bool $expect_success ): void {
+		if ( $has_missing_stored_customer ) {
+			$user_id = self::factory()->user->create();
+			update_user_option( $user_id, '_stripe_customer_id', 'cus_missing', false );
+			wp_set_current_user( $user_id );
+		} else {
+			wp_set_current_user( 0 );
+		}
 
 		add_filter(
 			'woocommerce_checkout_fields',
@@ -2696,6 +2704,18 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 					$created_customer = true;
 					$body             = [ 'id' => 'cus_new' ];
 				}
+				if ( '/v1/customers/cus_missing' === $path ) {
+					$body = [
+						'error' => [
+							'type'    => 'invalid_request_error',
+							'code'    => 'resource_missing',
+							'message' => "No such customer: 'cus_missing'",
+						],
+					];
+				}
+				if ( '/v1/customers/cus_new' === $path ) {
+					$body = [ 'id' => 'cus_new' ];
+				}
 				if ( '/v1/payment_intents/pi_same' === $path ) {
 					$body = $intent;
 				}
@@ -2732,14 +2752,16 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Data provider for `test_update_intent_creates_guest_customer_with_order_required_fields`.
+	 * Data provider for `test_update_intent_creates_customer_with_order_required_fields`.
 	 *
 	 * @return array
 	 */
-	public function provide_update_intent_guest_customer_required_fields_cases(): array {
+	public function provide_update_intent_customer_required_fields_cases(): array {
 		return [
-			'order paid through the Store API skips the classic-only required field'    => [ true, true ],
-			'order paid through classic checkout keeps the classic-only required field' => [ false, false ],
+			'guest, Store API payment skips the classic-only required field'                   => [ false, true, true ],
+			'guest, classic payment keeps the classic-only required field'                     => [ false, false, false ],
+			'missing stored customer, Store API payment skips the classic-only required field' => [ true, true, true ],
+			'missing stored customer, classic payment keeps the classic-only required field'   => [ true, false, false ],
 		];
 	}
 

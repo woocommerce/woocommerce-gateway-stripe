@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Fix BLIK and Pre-Authorized Debit payments in block checkout failing for logged-in shoppers whose saved Stripe customer no longer exists

@@ -833,6 +833,15 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 			return;
 		}
 
+		// Don't send an email if the order was already failed. We only want
+		// to send an email on the first change to a failed status.
+		if (
+			OrderStatus::FAILED === ( $status_update['to'] ?? null ) &&
+			OrderStatus::FAILED === ( $status_update['from'] ?? null )
+		) {
+			return;
+		}
+
 		// To prevent duplicate failed order emails, check if a status update
 		// will trigger its own failed order email.
 		if (
