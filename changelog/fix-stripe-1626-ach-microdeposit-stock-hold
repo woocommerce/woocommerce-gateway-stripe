@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Keep stock reserved for ACH Direct Debit orders while the shopper verifies their bank account with microdeposits, so the items cannot be oversold in the meantime
