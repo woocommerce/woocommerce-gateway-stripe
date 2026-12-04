@@ -1,6 +1,10 @@
 import { renderHook, act } from '@testing-library/react';
 import {
 	useEnabledPaymentMethodIds,
+	useApplePayEnabledSettings,
+	useGooglePayEnabledSettings,
+	useApplePayLocations,
+	useGooglePayLocations,
 	useGetAvailablePaymentMethodIds,
 	useSettings,
 	useGetOrderedPaymentMethodIds,
@@ -179,6 +183,30 @@ describe( 'Settings hooks tests', () => {
 	} );
 
 	const generatedHookExpectations = {
+		useApplePayEnabledSettings: {
+			hook: useApplePayEnabledSettings,
+			storeKey: 'is_apple_pay_enabled',
+			testedValue: true,
+			fallbackValue: false,
+		},
+		useApplePayLocations: {
+			hook: useApplePayLocations,
+			storeKey: 'apple_pay_button_locations',
+			testedValue: [ 'checkout' ],
+			fallbackValue: [],
+		},
+		useGooglePayEnabledSettings: {
+			hook: useGooglePayEnabledSettings,
+			storeKey: 'is_google_pay_enabled',
+			testedValue: true,
+			fallbackValue: false,
+		},
+		useGooglePayLocations: {
+			hook: useGooglePayLocations,
+			storeKey: 'google_pay_button_locations',
+			testedValue: [ 'checkout' ],
+			fallbackValue: [],
+		},
 		useEnabledPaymentMethodIds: {
 			hook: useEnabledPaymentMethodIds,
 			storeKey: 'enabled_payment_method_ids',

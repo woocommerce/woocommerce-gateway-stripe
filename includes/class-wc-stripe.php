@@ -321,7 +321,7 @@ class WC_Stripe {
 			require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-stripe-settings-controller.php';
 
 			$area = isset( $_GET['area'] ) ? sanitize_key( wp_unslash( $_GET['area'] ) ) : '';
-			if ( in_array( $area, [ 'express_checkout', 'payment_requests' ], true ) ) {
+			if ( in_array( $area, [ 'express_checkout', 'payment_requests', 'apple_pay', 'google_pay' ], true ) ) {
 				require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-stripe-express-checkout-controller.php';
 				if ( self::$instance === $this ) {
 					new WC_Stripe_Express_Checkout_Controller();

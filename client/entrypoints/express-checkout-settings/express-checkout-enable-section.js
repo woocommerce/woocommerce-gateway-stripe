@@ -1,28 +1,49 @@
 import React from 'react';
 import { __ } from '@wordpress/i18n';
 import { Card, CheckboxControl } from '@wordpress/components';
-import { useExpressCheckoutEnabledSettings } from 'wcstripe/data';
+import {
+	useApplePayEnabledSettings,
+	useGooglePayEnabledSettings,
+} from 'wcstripe/data';
 import CardBody from 'wcstripe/settings/card-body';
-const ExpressCheckoutEnableSection = () => {
-	const [ isExpressCheckoutEnabled, updateIsExpressCheckoutEnabled ] =
-		useExpressCheckoutEnabledSettings();
+const ExpressCheckoutEnableSection = ( { wallet = null } ) => {
+	const [ applePayEnabled, setApplePayEnabled ] =
+		useApplePayEnabledSettings();
+
+	const [ googlePayEnabled, setGooglePayEnabled ] =
+		useGooglePayEnabledSettings();
 
 	return (
 		<Card className="express-checkout-settings">
 			<CardBody>
-				<CheckboxControl
-					checked={ isExpressCheckoutEnabled }
-					onChange={ updateIsExpressCheckoutEnabled }
-					label={ __(
-						'Enable Apple Pay / Google Pay',
-						'woocommerce-gateway-stripe'
-					) }
-					help={ __(
-						'When enabled, customers who have configured Apple Pay or Google Pay enabled devices ' +
-							'will be able to pay with their respective choice of Wallet.',
-						'woocommerce-gateway-stripe'
-					) }
-				/>
+				{ ( ! wallet || wallet === 'apple_pay' ) && (
+					<CheckboxControl
+						checked={ applePayEnabled }
+						onChange={ setApplePayEnabled }
+						label={ __(
+							'Enable Apple Pay',
+							'woocommerce-gateway-stripe'
+						) }
+						help={ __(
+							'When enabled, customers who have set up Apple Pay on a supported device will be able to pay with Apple Pay.',
+							'woocommerce-gateway-stripe'
+						) }
+					/>
+				) }
+				{ ( ! wallet || wallet === 'google_pay' ) && (
+					<CheckboxControl
+						checked={ googlePayEnabled }
+						onChange={ setGooglePayEnabled }
+						label={ __(
+							'Enable Google Pay',
+							'woocommerce-gateway-stripe'
+						) }
+						help={ __(
+							'When enabled, customers who have set up Google Pay on a supported device will be able to pay with Google Pay.',
+							'woocommerce-gateway-stripe'
+						) }
+					/>
+				) }
 			</CardBody>
 		</Card>
 	);

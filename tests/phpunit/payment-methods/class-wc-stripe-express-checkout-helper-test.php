@@ -2942,4 +2942,106 @@ class WC_Stripe_Express_Checkout_Helper_Test extends WP_UnitTestCase {
 			'encoded slug, as in variation permalinks' => [ '%e7%b6%a0' ],
 		];
 	}
+
+	/**
+	 * Legacy-only location edits must still apply after split settings have been saved.
+	 *
+	 * @since x.x.x
+	 * @dataProvider split_location_provider
+	 */
+	public function test_split_wallet_locations( array $settings, array $apple, array $google ): void {
+		$helper                  = new WC_Stripe_Express_Checkout_Helper();
+		$helper->stripe_settings = $settings;
+		$this->assertSame( $apple, $helper->get_button_locations( 'apple_pay' ) );
+		$this->assertSame( $google, $helper->get_button_locations( 'google_pay' ) );
+		$this->assertEqualsCanonicalizing( array_unique( array_merge( $apple, $google ) ), $helper->get_button_locations() );
+	}
+
+	public function split_location_provider(): array {
+		return [
+			'default'                 => [ [], [ 'product', 'cart' ], [ 'product', 'cart' ] ],
+			'emptied multiselect'     => [ [ 'express_checkout_button_locations' => '' ], [], [] ],
+			'partial pair'            => [ [ 'apple_pay_button_locations' => [] ], [ 'product', 'cart' ], [ 'product', 'cart' ] ],
+			'split'                   => [
+				[
+					'express_checkout_button_locations' => [ 'product', 'checkout' ],
+					'apple_pay_button_locations'        => [ 'product' ],
+					'google_pay_button_locations'       => [ 'checkout' ],
+				],
+				[ 'product' ],
+				[ 'checkout' ],
+			],
+			'legacy adds location'    => [
+				[
+					'express_checkout_button_locations' => [ 'product', 'checkout', 'change_payment_method' ],
+					'apple_pay_button_locations'        => [ 'product' ],
+					'google_pay_button_locations'       => [ 'checkout' ],
+				],
+				[ 'product', 'change_payment_method' ],
+				[ 'checkout', 'change_payment_method' ],
+			],
+			'legacy removes location' => [
+				[
+					'express_checkout_button_locations' => [ 'product' ],
+					'apple_pay_button_locations'        => [ 'product' ],
+					'google_pay_button_locations'       => [ 'checkout' ],
+				],
+				[ 'product' ],
+				[],
+			],
+			'disjoint legacy'         => [
+				[
+					'express_checkout_button_locations' => [ 'cart' ],
+					'apple_pay_button_locations'        => [ 'product' ],
+					'google_pay_button_locations'       => [ 'checkout' ],
+				],
+				[ 'cart' ],
+				[ 'cart' ],
+			],
+		];
+	}
+
+	/**
+	 * Each storefront context must use its own wallet placement and honor gateway vetoes.
+	 *
+	 * @since x.x.x
+	 * @dataProvider wallet_context_provider
+	 */
+	public function test_split_wallet_context( string $context, string $location, bool $veto ): void {
+		$gateway = $this->getMockBuilder( WC_Stripe_UPE_Payment_Gateway::class )->disableOriginalConstructor()->getMock();
+		$gateway->method( 'is_express_checkout_enabled' )->willReturn( ! $veto );
+		$gateway->method( 'is_apple_pay_enabled' )->willReturn( true );
+		$gateway->method( 'is_google_pay_enabled' )->willReturn( true );
+		$methods          = [ 'is_product', 'is_cart', 'is_checkout', 'is_one_page_checkout', 'is_change_payment_method_page' ];
+		$helper           = $this->getMockBuilder( WC_Stripe_Express_Checkout_Helper::class )->disableOriginalConstructor()->onlyMethods( $methods )->getMock();
+		$gateway_property = new ReflectionProperty( WC_Stripe_Express_Checkout_Helper::class, 'gateway' );
+		$gateway_property->setAccessible( true );
+		$gateway_property->setValue( $helper, $gateway );
+		foreach ( $methods as $method ) {
+			$helper->method( $method )->willReturn( $method === $context );
+		}
+		$helper->stripe_settings = [
+			'express_checkout_button_locations' => [ $location ],
+			'apple_pay_button_locations'        => [ $location ],
+			'google_pay_button_locations'       => [],
+		];
+		$this->assertSame( ! $veto, $helper->is_apple_pay_enabled() );
+		$this->assertFalse( $helper->is_google_pay_enabled() );
+		$this->assertSame( ! $veto, $helper->is_apple_google_pay_enabled() );
+	}
+
+	public function wallet_context_provider(): array {
+		$cases = [];
+		foreach ( [
+			'is_product'                    => 'product',
+			'is_cart'                       => 'cart',
+			'is_checkout'                   => 'checkout',
+			'is_one_page_checkout'          => 'checkout',
+			'is_change_payment_method_page' => 'change_payment_method',
+		] as $context => $location ) {
+			$cases[ $context ]           = [ $context, $location, false ];
+			$cases[ $context . ' veto' ] = [ $context, $location, true ];
+		}
+		return $cases;
+	}
 }

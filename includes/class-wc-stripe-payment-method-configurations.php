@@ -188,10 +188,27 @@ class WC_Stripe_Payment_Method_Configurations {
 		sort( $enabled_methods );
 		sort( $saved_methods );
 
-		if ( $enabled_methods === $saved_methods && ( $settings['express_checkout'] ?? '' ) === $express_checkout ) {
+		$wallet_settings = [];
+		$apple_enabled   = 'on' === ( $configuration->apple_pay->display_preference->value ?? null );
+		$google_enabled  = 'on' === ( $configuration->google_pay->display_preference->value ?? null );
+		$is_split        = in_array( $settings['apple_pay_enabled'] ?? null, [ 'yes', 'no' ], true ) && in_array( $settings['google_pay_enabled'] ?? null, [ 'yes', 'no' ], true );
+		if ( $is_split || $apple_enabled !== $google_enabled ) {
+			$wallet_settings = [
+				'apple_pay_enabled'  => $apple_enabled ? 'yes' : 'no',
+				'google_pay_enabled' => $google_enabled ? 'yes' : 'no',
+			];
+		}
+
+		$wallets_changed = false;
+		foreach ( $wallet_settings as $key => $value ) {
+			$wallets_changed = $wallets_changed || ( $settings[ $key ] ?? null ) !== $value;
+		}
+
+		if ( $enabled_methods === $saved_methods && ( $settings['express_checkout'] ?? '' ) === $express_checkout && ! $wallets_changed ) {
 			return;
 		}
 
+		$settings = array_merge( $settings, $wallet_settings );
 		$settings['upe_checkout_experience_accepted_payments'] = $enabled_methods;
 		$settings['express_checkout']                          = $express_checkout;
 		WC_Stripe::get_instance()->update_settings( $settings );
@@ -581,6 +598,44 @@ class WC_Stripe_Payment_Method_Configurations {
 	}
 
 	/**
+	 * Preserve combined-setting writes from older clients and rolled-back versions.
+	 * A partial wallet pair cannot distinguish an intentional split from a stray default.
+	 *
+	 * @since x.x.x
+	 * @param array $settings Settings snapshot owned by the caller.
+	 * @return array<string, bool|null> Null preserves each caller's absent-option default.
+	 */
+	public static function get_saved_wallet_settings( array $settings ): array {
+		$combined = $settings['express_checkout'] ?? null;
+		$apple    = $settings['apple_pay_enabled'] ?? null;
+		$google   = $settings['google_pay_enabled'] ?? null;
+
+		if ( ! in_array( $combined, [ 'yes', 'no' ], true ) ) {
+			return [
+				'apple_pay'  => null,
+				'google_pay' => null,
+			];
+		}
+		if ( 'no' === $combined ) {
+			return [
+				'apple_pay'  => false,
+				'google_pay' => false,
+			];
+		}
+		if ( ! in_array( $apple, [ 'yes', 'no' ], true ) || ! in_array( $google, [ 'yes', 'no' ], true ) || ( 'no' === $apple && 'no' === $google ) ) {
+			return [
+				'apple_pay'  => true,
+				'google_pay' => true,
+			];
+		}
+
+		return [
+			'apple_pay'  => 'yes' === $apple,
+			'google_pay' => 'yes' === $google,
+		];
+	}
+
+	/**
 	 * Get the UPE enabled payment method IDs stored in local plugin settings.
 	 *
 	 * @param bool $include_express_checkout Whether to include Apple Pay and Google Pay when express checkout is enabled locally.
@@ -594,15 +649,12 @@ class WC_Stripe_Payment_Method_Configurations {
 			$enabled_methods = [ WC_Stripe_Payment_Methods::CARD ];
 		}
 
-		if ( $include_express_checkout && 'yes' === ( $stripe_settings['express_checkout'] ?? '' ) ) {
-			$enabled_methods = array_values(
-				array_unique(
-					array_merge(
-						$enabled_methods,
-						[ WC_Stripe_Payment_Methods::APPLE_PAY, WC_Stripe_Payment_Methods::GOOGLE_PAY ]
-					)
-				)
-			);
+		if ( $include_express_checkout ) {
+			foreach ( self::get_saved_wallet_settings( $stripe_settings ) as $wallet => $enabled ) {
+				if ( true === $enabled && ! in_array( $wallet, $enabled_methods, true ) ) {
+					$enabled_methods[] = $wallet;
+				}
+			}
 		}
 
 		return $enabled_methods;
@@ -900,10 +952,12 @@ class WC_Stripe_Payment_Method_Configurations {
 			'yes' === $stripe_settings['express_checkout'] &&
 			'yes' !== ( $stripe_settings['skip_pmc_express_checkout_defaults'] ?? 'no' )
 		) {
-			$enabled_payment_methods = array_merge(
-				$enabled_payment_methods,
-				[ WC_Stripe_Payment_Methods::GOOGLE_PAY, WC_Stripe_Payment_Methods::APPLE_PAY ]
-			);
+			// Fetching the PMC can mirror Stripe over local settings; use the pre-fetch snapshot.
+			foreach ( self::get_saved_wallet_settings( $stripe_settings ) as $wallet => $enabled ) {
+				if ( true === $enabled ) {
+					$enabled_payment_methods[] = $wallet;
+				}
+			}
 
 			// If Amazon Pay should be defaulted on, and the account country and currency are supported, enable Amazon Pay.
 			if ( 'yes' === get_option( 'wc_stripe_amazon_pay_default_on' ) && WC_Stripe_UPE_Payment_Method_Amazon_Pay::is_amazon_pay_available_for_account_country() && in_array( get_woocommerce_currency(), WC_Stripe_UPE_Payment_Method_Amazon_Pay::get_amazon_pay_supported_currencies(), true ) ) {

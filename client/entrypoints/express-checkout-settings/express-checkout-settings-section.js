@@ -14,10 +14,12 @@ import {
 	getExpressCheckoutLocationKeys,
 } from 'wcstripe/settings/express-checkout-customize';
 import { Card, RadioControl } from '@wordpress/components';
-import { __ } from '@wordpress/i18n';
+import { __, sprintf } from '@wordpress/i18n';
 import {
-	useExpressCheckoutEnabledSettings,
-	useExpressCheckoutLocations,
+	useApplePayEnabledSettings,
+	useGooglePayEnabledSettings,
+	useApplePayLocations,
+	useGooglePayLocations,
 	useExpressCheckoutButtonType,
 	useExpressCheckoutButtonSize,
 	useExpressCheckoutButtonTheme,
@@ -73,7 +75,9 @@ const buttonThemeOptions = [
 	},
 ];
 
-const ExpressCheckoutSettingsSection = () => {
+const ExpressCheckoutSettingsSection = ( {
+	wallet: selectedWallet = null,
+} ) => {
 	const [ buttonType, setButtonType ] = useExpressCheckoutButtonType();
 	const [ size, setSize ] = useExpressCheckoutButtonSize();
 	const [ theme, setTheme ] = useExpressCheckoutButtonTheme();
@@ -84,34 +88,48 @@ const ExpressCheckoutSettingsSection = () => {
 	// eslint-disable-next-line camelcase
 	const isSubscriptionsActive = !! previewParams?.is_subscriptions_active;
 
-	const [ isExpressCheckoutEnabled ] = useExpressCheckoutEnabledSettings();
-
-	const [ expressCheckoutLocations, updateExpressCheckoutLocations ] =
-		useExpressCheckoutLocations();
-
+	const [ applePayEnabled ] = useApplePayEnabledSettings();
+	const [ googlePayEnabled ] = useGooglePayEnabledSettings();
+	const [ applePayLocations, setApplePayLocations ] = useApplePayLocations();
+	const [ googlePayLocations, setGooglePayLocations ] =
+		useGooglePayLocations();
 	const [ enabledMethodIds ] = useEnabledPaymentMethodIds();
-
-	const methodLabel = __(
-		'Apple Pay / Google Pay',
-		'woocommerce-gateway-stripe'
-	);
-	const simulatorChecks = [
-		...buildBaseChecks( {
-			params: previewParams,
-			methodEnabled: isExpressCheckoutEnabled,
-			methodLabel,
-		} ),
-		buildCardMethodCheck( {
-			isCardEnabled: enabledMethodIds.includes( PAYMENT_METHOD_CARD ),
-			methodLabel,
-		} ),
+	const wallets = [
+		{
+			id: 'apple_pay',
+			label: __( 'Apple Pay', 'woocommerce-gateway-stripe' ),
+			heading: __( 'Show Apple Pay on', 'woocommerce-gateway-stripe' ),
+			eligibility: __(
+				'Apple Pay eligibility',
+				'woocommerce-gateway-stripe'
+			),
+			enabled: applePayEnabled,
+			locations: applePayLocations,
+			onChange: setApplePayLocations,
+		},
+		{
+			id: 'google_pay',
+			label: __( 'Google Pay', 'woocommerce-gateway-stripe' ),
+			heading: __( 'Show Google Pay on', 'woocommerce-gateway-stripe' ),
+			eligibility: __(
+				'Google Pay eligibility',
+				'woocommerce-gateway-stripe'
+			),
+			enabled: googlePayEnabled,
+			locations: googlePayLocations,
+			onChange: setGooglePayLocations,
+		},
 	];
-	const simulatorLocations = buildLocations(
-		getExpressCheckoutLocationKeys( {
-			includeChangePaymentMethod: isSubscriptionsActive,
-		} ),
-		expressCheckoutLocations
+
+	const visibleWallets = wallets.filter(
+		( wallet ) => ! selectedWallet || wallet.id === selectedWallet
 	);
+	const previewApplePay =
+		applePayEnabled &&
+		( ! selectedWallet || selectedWallet === 'apple_pay' );
+	const previewGooglePay =
+		googlePayEnabled &&
+		( ! selectedWallet || selectedWallet === 'google_pay' );
 
 	return (
 		<Card className="express-checkout-settings">
@@ -119,11 +137,33 @@ const ExpressCheckoutSettingsSection = () => {
 				<ExpressCheckoutAppearanceOverrideNotice
 					isOverridden={ isButtonStyleOverridden }
 				/>
-				<ExpressCheckoutLocationsControl
-					methodEnabled={ isExpressCheckoutEnabled }
-					locations={ expressCheckoutLocations }
-					onChange={ updateExpressCheckoutLocations }
-					showChangePaymentMethod={ isSubscriptionsActive }
+				{ visibleWallets.map( ( wallet ) => (
+					<fieldset key={ wallet.id } aria-label={ wallet.label }>
+						<ExpressCheckoutLocationsControl
+							heading={ wallet.heading }
+							methodEnabled={ wallet.enabled }
+							locations={ wallet.locations }
+							onChange={ wallet.onChange }
+							showChangePaymentMethod={ isSubscriptionsActive }
+						/>
+					</fieldset>
+				) ) }
+				<p>
+					{ __(
+						'The button label and theme apply to both Apple Pay and Google Pay.',
+						'woocommerce-gateway-stripe'
+					) }
+				</p>
+				<h4>{ __( 'Appearance', 'woocommerce-gateway-stripe' ) }</h4>
+				<ExpressCheckoutButtonSizeControl
+					size={ size }
+					onChange={ setSize }
+				/>
+				<RadioControl
+					label={ __( 'Theme', 'woocommerce-gateway-stripe' ) }
+					selected={ theme }
+					options={ buttonThemeOptions }
+					onChange={ setTheme }
 				/>
 				<h4>
 					{ __( 'Call to action', 'woocommerce-gateway-stripe' ) }
@@ -143,17 +183,6 @@ const ExpressCheckoutSettingsSection = () => {
 					options={ buttonActionOptions }
 					onChange={ setButtonType }
 				/>
-				<h4>{ __( 'Appearance', 'woocommerce-gateway-stripe' ) }</h4>
-				<ExpressCheckoutButtonSizeControl
-					size={ size }
-					onChange={ setSize }
-				/>
-				<RadioControl
-					label={ __( 'Theme', 'woocommerce-gateway-stripe' ) }
-					selected={ theme }
-					options={ buttonThemeOptions }
-					onChange={ setTheme }
-				/>
 				<p>{ __( 'Preview', 'woocommerce-gateway-stripe' ) }</p>
 				<LoadableAccountSection numLines={ 7 }>
 					<ExpressCheckoutPreview
@@ -161,8 +190,8 @@ const ExpressCheckoutSettingsSection = () => {
 						paymentMethodTypes={ [ PAYMENT_METHOD_CARD ] }
 						paymentMethods={ {
 							link: 'never',
-							googlePay: 'always',
-							applePay: 'always',
+							googlePay: previewGooglePay ? 'always' : 'never',
+							applePay: previewApplePay ? 'always' : 'never',
 							amazonPay: 'never',
 							klarna: 'never',
 						} }
@@ -170,20 +199,48 @@ const ExpressCheckoutSettingsSection = () => {
 						theme={ theme }
 						size={ size }
 						requireExpressCheckoutEnabled
-						isExpressCheckoutEnabled={ isExpressCheckoutEnabled }
-						errorMessage={ __(
-							'Failed to preview the Apple Pay or Google Pay button. ' +
-								'Ensure your store uses HTTPS on a publicly available domain ' +
-								"and you're viewing this page in a Safari or Chrome browser. " +
-								'Your device must be configured to use Apple Pay or Google Pay.',
-							'woocommerce-gateway-stripe'
+						isExpressCheckoutEnabled={
+							previewApplePay || previewGooglePay
+						}
+						errorMessage={ sprintf(
+							/* translators: %s: wallet name, or Apple Pay / Google Pay for the combined page. */
+							__(
+								'Failed to preview the %s button. Ensure your store uses HTTPS on a publicly available domain and your device and browser support this wallet.',
+								'woocommerce-gateway-stripe'
+							),
+							visibleWallets
+								.map( ( wallet ) => wallet.label )
+								.join( ' / ' )
 						) }
 					/>
 				</LoadableAccountSection>
-				<ExpressCheckoutSimulator
-					checks={ simulatorChecks }
-					locations={ simulatorLocations }
-				/>
+				{ visibleWallets.map( ( wallet ) => (
+					<ExpressCheckoutSimulator
+						key={ wallet.id }
+						heading={ wallet.eligibility }
+						checks={ [
+							...buildBaseChecks( {
+								params: previewParams,
+								methodEnabled: wallet.enabled,
+								methodLabel: wallet.label,
+							} ),
+							buildCardMethodCheck( {
+								isCardEnabled:
+									enabledMethodIds.includes(
+										PAYMENT_METHOD_CARD
+									),
+								methodLabel: wallet.label,
+							} ),
+						] }
+						locations={ buildLocations(
+							getExpressCheckoutLocationKeys( {
+								includeChangePaymentMethod:
+									isSubscriptionsActive,
+							} ),
+							wallet.locations
+						) }
+					/>
+				) ) }
 			</CardBody>
 		</Card>
 	);

@@ -626,9 +626,9 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		$stripe_params['isAmazonPayEnabled']                = $express_checkout_helper->is_amazon_pay_enabled();
 		$stripe_params['isLinkEnabled']                     = $express_checkout_helper->is_link_enabled();
 		// `isExpressCheckoutEnabled` aggregates all methods, so Apple/Google Pay need their own
-		// flags; per-wallet keys keep the contract stable if the shared setting ever splits.
-		$stripe_params['isApplePayEnabled']  = $express_checkout_helper->is_apple_google_pay_enabled();
-		$stripe_params['isGooglePayEnabled'] = $express_checkout_helper->is_apple_google_pay_enabled();
+		// flags to apply each wallet's enable and location settings.
+		$stripe_params['isApplePayEnabled']  = $express_checkout_helper->is_apple_pay_enabled();
+		$stripe_params['isGooglePayEnabled'] = $express_checkout_helper->is_google_pay_enabled();
 
 		if ( $this->testmode ) {
 			/**
@@ -5419,10 +5419,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			return 'yes' === $this->get_option( 'express_checkout' );
 		}
 
-		// Apple Pay and Google Pay settings are currently unified in wp-admin.
-		// However, they are managed separately within the Stripe dashboard.
-		// Until we move to separate settings in wp-admin, both payment methods will be
-		// considered enabled if either is enabled in Stripe.
+		// Legacy consumers use this aggregate to decide whether either wallet is enabled.
 		if (
 			in_array( WC_Stripe_Payment_Methods::APPLE_PAY, $enabled_payment_method_ids, true ) ||
 			in_array( WC_Stripe_Payment_Methods::GOOGLE_PAY, $enabled_payment_method_ids, true )
@@ -5433,6 +5430,42 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		// When PMC retrieval fails before `express_checkout` has been persisted in settings,
 		// fall back to the gateway option so its default ('yes') stays effective.
 		return ! WC_Stripe_Payment_Method_Configurations::has_cached_configuration() && 'yes' === $this->get_option( 'express_checkout' );
+	}
+
+	/**
+	 * Use the wallet selection from the active PMC, with a local fallback on fetch failure.
+	 *
+	 * @since x.x.x
+	 * @return bool
+	 */
+	public function is_apple_pay_enabled(): bool {
+		return $this->is_wallet_enabled( WC_Stripe_Payment_Methods::APPLE_PAY );
+	}
+
+	/**
+	 * Use the wallet selection from the active PMC, with a local fallback on fetch failure.
+	 *
+	 * @since x.x.x
+	 * @return bool
+	 */
+	public function is_google_pay_enabled(): bool {
+		return $this->is_wallet_enabled( WC_Stripe_Payment_Methods::GOOGLE_PAY );
+	}
+
+	private function is_wallet_enabled( string $wallet ): bool {
+		// Apply the existing form default without seeding the optional wallet keys.
+		$this->get_option( 'express_checkout' );
+		if ( ! WC_Stripe_Payment_Method_Configurations::is_enabled() ) {
+			return true === WC_Stripe_Payment_Method_Configurations::get_saved_wallet_settings( $this->settings )[ $wallet ];
+		}
+
+		$enabled_ids = $this->get_upe_enabled_payment_method_ids();
+		$local       = true === WC_Stripe_Payment_Method_Configurations::get_saved_wallet_settings( $this->settings )[ $wallet ];
+		if ( ! WC_Stripe_Payment_Method_Configurations::is_enabled() ) {
+			return $local;
+		}
+
+		return in_array( $wallet, $enabled_ids, true ) || ( ! WC_Stripe_Payment_Method_Configurations::has_cached_configuration() && $local );
 	}
 
 	/**
