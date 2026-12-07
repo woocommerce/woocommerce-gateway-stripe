@@ -1261,7 +1261,7 @@ class WC_Stripe_Order_Helper {
 	 * @param string   $payment_method_type The Stripe payment method type the order is paid with.
 	 * @return void
 	 */
-	public function maybe_extend_stock_hold_for_bank_verification( WC_Order $order, object $intent, string $payment_method_type ): void {
+	public function maybe_extend_stock_hold_for_ach_microdeposit_verification( WC_Order $order, object $intent, string $payment_method_type ): void {
 		// Other bank debits verify with microdeposits too, but the window used here is the one Stripe sets for ACH.
 		if ( WC_Stripe_Payment_Methods::ACH !== $payment_method_type || 'verify_with_microdeposits' !== ( $intent->next_action->type ?? '' ) ) {
 			return;
