@@ -1,5 +1,6 @@
 <?php
 
+use Automattic\WooCommerce\Checkout\Helpers\ReserveStockException;
 use Automattic\WooCommerce\Enums\OrderStatus;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -1269,33 +1270,49 @@ class WC_Stripe_Order_Helper {
 			return (int) $minutes > 0 ? max( (int) $minutes, self::BANK_VERIFICATION_WINDOW_MINUTES ) : $minutes;
 		};
 
-		// Same calculation as WooCommerce's checkout reservation, so store filters are included.
-		$get_hold_minutes = static function () use ( $order ): int {
-			return (int) apply_filters( 'woocommerce_order_hold_stock_minutes', (int) get_option( 'woocommerce_hold_stock_minutes', 60 ), $order );
-		};
+		add_filter( 'woocommerce_order_hold_stock_minutes', $extend_hold );
 
 		try {
-			$checkout_hold_minutes = $get_hold_minutes();
-			add_filter( 'woocommerce_order_hold_stock_minutes', $extend_hold );
-
-			// WooCommerce drops a hold that is repeated unchanged.
-			if ( $get_hold_minutes() === $checkout_hold_minutes ) {
-				return;
-			}
-
-			wc_reserve_stock_for_order( $order );
-		} catch ( Throwable $e ) {
+			$this->reserve_stock_for_order_with_retry( $order );
+		} catch ( Throwable $error ) {
 			// The intent is already confirmed, so the checkout must not fail over the hold.
 			WC_Stripe_Logger::warning(
 				"Could not extend the stock hold for order {$order->get_id()} while it awaits bank verification.",
 				[
 					'order_id'      => $order->get_id(),
 					'intent_id'     => $intent->id ?? '',
-					'error_message' => $e->getMessage(),
+					'error_message' => $error->getMessage(),
 				]
 			);
 		} finally {
 			remove_filter( 'woocommerce_order_hold_stock_minutes', $extend_hold );
+		}
+	}
+
+	/**
+	 * Runs WooCommerce's stock reservation for the order, once more if it fails with
+	 * `woocommerce_product_not_enough_stock`.
+	 *
+	 * WooCommerce raises that error for a real shortage and also for a hold that is repeated unchanged, and
+	 * removes the order's holds either way. The retry starts without them, so it fails only when the stock
+	 * is really gone.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $order The order to reserve stock for.
+	 * @return void
+	 *
+	 * @throws ReserveStockException When the stock cannot be reserved.
+	 */
+	private function reserve_stock_for_order_with_retry( WC_Order $order ): void {
+		try {
+			wc_reserve_stock_for_order( $order );
+		} catch ( ReserveStockException $error ) {
+			if ( 'woocommerce_product_not_enough_stock' !== $error->getErrorCode() ) {
+				throw $error;
+			}
+
+			wc_reserve_stock_for_order( $order );
 		}
 	}
 

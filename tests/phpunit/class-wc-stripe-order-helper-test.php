@@ -1,5 +1,7 @@
 <?php
 
+use Automattic\WooCommerce\Checkout\Helpers\ReserveStockException;
+
 /**
  * Class WC_Stripe_Order_Helper
  *
@@ -457,7 +459,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		return [
 			'payment intent awaiting microdeposits' => [ '60', (object) ( [ 'object' => 'payment_intent' ] + $awaiting_microdeposits ), $ten_days ],
 			'setup intent awaiting microdeposits'   => [ '60', (object) ( [ 'object' => 'setup_intent' ] + $awaiting_microdeposits ), $ten_days ],
-			// Left alone: an unchanged re-reservation would make WooCommerce drop the hold.
+			// The reservation is repeated unchanged here, which WooCommerce answers by dropping the hold.
 			'store already holds stock for longer'  => [ '43200', (object) ( [ 'object' => 'payment_intent' ] + $awaiting_microdeposits ), 43200 ],
 			'store does not hold stock'             => [ '', (object) ( [ 'object' => 'payment_intent' ] + $awaiting_microdeposits ), null ],
 			'card authentication'                   => [
@@ -491,8 +493,8 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * A store filter that already sets checkout's hold leaves nothing to extend, and repeating
-	 * that hold unchanged would make WooCommerce drop it.
+	 * A store filter that already sets checkout's hold leaves nothing to extend, and the hold must
+	 * survive being repeated unchanged.
 	 *
 	 * @param int $filter_priority Priority of the store's filter.
 	 * @param int $filter_minutes  Minutes the store's filter holds stock for.
@@ -508,10 +510,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 
 		try {
 			wc_reserve_stock_for_order( $order );
-			$this->helper->maybe_extend_stock_hold_for_bank_verification(
-				$order,
-				(object) [ 'next_action' => (object) [ 'type' => 'verify_with_microdeposits' ] ]
-			);
+			$this->helper->maybe_extend_stock_hold_for_bank_verification( $order, $this->get_intent_awaiting_microdeposits() );
 		} finally {
 			remove_filter( 'woocommerce_order_hold_stock_minutes', $store_filter, $filter_priority );
 		}
@@ -532,6 +531,20 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Extending a hold that is already extended must keep it, even within the same second.
+	 */
+	public function test_repeated_stock_hold_extension_keeps_the_hold(): void {
+		update_option( 'woocommerce_hold_stock_minutes', '60' );
+		$order = $this->create_pending_order_for_last_unit();
+
+		wc_reserve_stock_for_order( $order );
+		$this->helper->maybe_extend_stock_hold_for_bank_verification( $order, $this->get_intent_awaiting_microdeposits() );
+		$this->helper->maybe_extend_stock_hold_for_bank_verification( $order, $this->get_intent_awaiting_microdeposits() );
+
+		$this->assertSame( 10 * 24 * 60, $this->get_stock_hold_minutes( $order ) );
+	}
+
+	/**
 	 * The next checkout still gets the store's own hold.
 	 */
 	public function test_stock_hold_extension_does_not_apply_to_other_orders(): void {
@@ -539,35 +552,37 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		$awaiting_verification = $this->create_pending_order_for_last_unit();
 		$next_checkout         = $this->create_pending_order_for_last_unit();
 
-		$this->helper->maybe_extend_stock_hold_for_bank_verification(
-			$awaiting_verification,
-			(object) [ 'next_action' => (object) [ 'type' => 'verify_with_microdeposits' ] ]
-		);
+		$this->helper->maybe_extend_stock_hold_for_bank_verification( $awaiting_verification, $this->get_intent_awaiting_microdeposits() );
 		wc_reserve_stock_for_order( $next_checkout );
 
 		$this->assertSame( 60, $this->get_stock_hold_minutes( $next_checkout ) );
 	}
 
 	/**
-	 * The intent is already confirmed, so a failed reservation must not reach the checkout.
+	 * The intent is already confirmed, so a failed reservation must not reach the checkout. Only a reported
+	 * shortage is tried again, because that is the error WooCommerce also raises for an unchanged hold.
 	 *
-	 * @param callable $fail_reservation Throws from inside WooCommerce's reservation.
+	 * @param Throwable $failure           What WooCommerce's reservation fails with.
+	 * @param int       $expected_attempts How many times the reservation is run.
 	 * @dataProvider provide_stock_reservation_failures
 	 */
-	public function test_failed_stock_hold_extension_does_not_interrupt_checkout( callable $fail_reservation ): void {
+	public function test_failed_stock_hold_extension_does_not_interrupt_checkout( Throwable $failure, int $expected_attempts ): void {
 		update_option( 'woocommerce_hold_stock_minutes', '60' );
-		$order = $this->create_pending_order_for_last_unit();
+		$order            = $this->create_pending_order_for_last_unit();
+		$attempts         = 0;
+		$fail_reservation = static function () use ( $failure, &$attempts ) {
+			++$attempts;
+			throw $failure;
+		};
 		add_filter( 'woocommerce_order_item_quantity', $fail_reservation );
 
 		try {
-			$this->helper->maybe_extend_stock_hold_for_bank_verification(
-				$order,
-				(object) [ 'next_action' => (object) [ 'type' => 'verify_with_microdeposits' ] ]
-			);
+			$this->helper->maybe_extend_stock_hold_for_bank_verification( $order, $this->get_intent_awaiting_microdeposits() );
 		} finally {
 			remove_filter( 'woocommerce_order_item_quantity', $fail_reservation );
 		}
 
+		$this->assertSame( $expected_attempts, $attempts );
 		$this->assertNull( $this->get_stock_hold_minutes( $order ) );
 	}
 
@@ -578,17 +593,19 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	 */
 	public function provide_stock_reservation_failures(): array {
 		return [
-			'stock is no longer available' => [
-				static function () {
-					throw new \Automattic\WooCommerce\Checkout\Helpers\ReserveStockException( 'woocommerce_product_not_enough_stock', 'Not enough stock.', 403 );
-				},
-			],
-			'third-party callback error'   => [
-				static function () {
-					throw new Error( 'Callback failed.' );
-				},
-			],
+			'stock is no longer available' => [ new ReserveStockException( 'woocommerce_product_not_enough_stock', 'Not enough stock.', 403 ), 2 ],
+			'product is out of stock'      => [ new ReserveStockException( 'woocommerce_product_out_of_stock', 'Out of stock.', 403 ), 1 ],
+			'third-party callback error'   => [ new Error( 'Callback failed.' ), 1 ],
 		];
+	}
+
+	/**
+	 * Returns an intent waiting on the customer to verify their bank account with microdeposits.
+	 *
+	 * @return object
+	 */
+	private function get_intent_awaiting_microdeposits(): object {
+		return (object) [ 'next_action' => (object) [ 'type' => 'verify_with_microdeposits' ] ];
 	}
 
 	/**
