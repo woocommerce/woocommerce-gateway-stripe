@@ -1341,23 +1341,29 @@ class WC_Stripe_Order_Helper {
 		 *
 		 * @since x.x.x
 		 *
-		 * @param int      $hold_minutes Minutes to hold the stock for. Defaults to Stripe's 10-day verification
-		 *                               window. Zero or less leaves the store's hold as it is.
-		 * @param WC_Order $order        The order awaiting verification.
+		 * @param int      $verification_hold_minutes Minutes to hold the stock for. Defaults to Stripe's 10-day
+		 *                                            verification window. Zero or less leaves the store's hold
+		 *                                            as it is.
+		 * @param WC_Order $order                     The order awaiting verification.
 		 */
-		$hold_minutes = apply_filters( 'wc_stripe_ach_microdeposit_stock_hold_minutes', self::ACH_MICRODEPOSIT_BANK_VERIFICATION_WINDOW_MINUTES, $order );
-		$hold_minutes = is_numeric( $hold_minutes ) ? (int) $hold_minutes : self::ACH_MICRODEPOSIT_BANK_VERIFICATION_WINDOW_MINUTES;
-		if ( $hold_minutes <= 0 ) {
+		$verification_hold_minutes = apply_filters( 'wc_stripe_ach_microdeposit_stock_hold_minutes', self::ACH_MICRODEPOSIT_BANK_VERIFICATION_WINDOW_MINUTES, $order );
+		$verification_hold_minutes = is_numeric( $verification_hold_minutes ) ? (int) $verification_hold_minutes : self::ACH_MICRODEPOSIT_BANK_VERIFICATION_WINDOW_MINUTES;
+		if ( $verification_hold_minutes <= 0 ) {
 			return;
 		}
 
-		$extend_hold = static function ( $minutes ) use ( $hold_minutes ) {
-			// Zero means the store does not hold stock.
-			if ( ! is_numeric( $minutes ) || (int) $minutes <= 0 ) {
-				return $minutes;
+		$extend_hold = static function ( $store_hold_minutes ) use ( $verification_hold_minutes ) {
+			// Judged as the integer WooCommerce casts the filtered value to. Zero means the store does not hold stock.
+			if ( ! is_numeric( $store_hold_minutes ) || (int) $store_hold_minutes <= 0 ) {
+				return $store_hold_minutes;
 			}
 
-			return max( (int) $minutes, $hold_minutes );
+			// The store's own hold is kept when it is already long enough.
+			if ( (int) $store_hold_minutes >= $verification_hold_minutes ) {
+				return $store_hold_minutes;
+			}
+
+			return $verification_hold_minutes;
 		};
 
 		add_filter( 'woocommerce_order_hold_stock_minutes', $extend_hold );

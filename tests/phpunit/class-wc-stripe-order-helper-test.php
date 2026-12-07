@@ -534,6 +534,55 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Only a shorter store hold is replaced. Anything else reaches WooCommerce exactly as the store's filter
+	 * returned it.
+	 *
+	 * @param mixed $store_hold_minutes    What the store's filter returns.
+	 * @param mixed $expected_hold_minutes What WooCommerce receives after the extension.
+	 * @dataProvider provide_store_holds_passed_to_woocommerce
+	 */
+	public function test_store_hold_is_only_replaced_when_shorter( $store_hold_minutes, $expected_hold_minutes ): void {
+		update_option( 'woocommerce_hold_stock_minutes', '60' );
+		$order        = $this->create_pending_order_for_last_unit();
+		$received     = null;
+		$store_filter = static function () use ( $store_hold_minutes ) {
+			return $store_hold_minutes;
+		};
+		$spy          = static function ( $minutes ) use ( &$received ) {
+			$received = $minutes;
+
+			return $minutes;
+		};
+		add_filter( 'woocommerce_order_hold_stock_minutes', $store_filter, 5 );
+		add_filter( 'woocommerce_order_hold_stock_minutes', $spy, 20 );
+
+		try {
+			$this->helper->maybe_extend_stock_hold_for_ach_microdeposit_verification( $order, $this->get_intent_awaiting_microdeposits(), WC_Stripe_Payment_Methods::ACH );
+		} finally {
+			remove_filter( 'woocommerce_order_hold_stock_minutes', $store_filter, 5 );
+			remove_filter( 'woocommerce_order_hold_stock_minutes', $spy, 20 );
+		}
+
+		$this->assertSame( $expected_hold_minutes, $received );
+	}
+
+	/**
+	 * Data provider for `test_store_hold_is_only_replaced_when_shorter`.
+	 *
+	 * @return array
+	 */
+	public function provide_store_holds_passed_to_woocommerce(): array {
+		return [
+			'shorter hold'               => [ 60, 10 * 24 * 60 ],
+			'shorter hold as a string'   => [ '60', 10 * 24 * 60 ],
+			'longer hold'                => [ 43200, 43200 ],
+			'longer hold as a string'    => [ '43200', '43200' ],
+			'store does not hold stock'  => [ 0, 0 ],
+			'value that is not a number' => [ 'an hour', 'an hour' ],
+		];
+	}
+
+	/**
 	 * Extending a hold that is already extended must keep it, even within the same second.
 	 */
 	public function test_repeated_stock_hold_extension_keeps_the_hold(): void {
