@@ -1170,9 +1170,9 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
-	 * An order awaiting microdeposits stays open for days, so its checkout hold is extended.
+	 * An ACH order awaiting microdeposits can stay open for days, so its checkout hold is extended.
 	 */
-	public function test_process_payment_extends_stock_hold_while_awaiting_microdeposits() {
+	public function test_process_payment_extends_stock_hold_for_ach_order_awaiting_microdeposits() {
 		global $wpdb;
 
 		update_option( 'woocommerce_manage_stock', 'yes' );
@@ -1247,17 +1247,18 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			$_POST = [];
 		}
 
-		$hold_seconds = $wpdb->get_var(
+		// Whole minutes: when a hold is extended WooCommerce keeps the first reservation's `timestamp`, so the
+		// difference can run a second or two over.
+		$hold_minutes = $wpdb->get_var(
 			$wpdb->prepare(
-				"SELECT TIMESTAMPDIFF( SECOND, NOW(), `expires` ) FROM {$wpdb->wc_reserved_stock} WHERE `order_id` = %d",
+				"SELECT TIMESTAMPDIFF( MINUTE, `timestamp`, `expires` ) FROM {$wpdb->wc_reserved_stock} WHERE `order_id` = %d",
 				$order_id
 			)
 		);
 
 		$this->assertSame( 'success', $response['result'] );
 		$this->assertSame( OrderStatus::PENDING, wc_get_order( $order_id )->get_status() );
-		// Stripe's 10-day window, rounded because the clock moves on before this query.
-		$this->assertSame( 10 * DAY_IN_SECONDS / MINUTE_IN_SECONDS, (int) round( $hold_seconds / MINUTE_IN_SECONDS ) );
+		$this->assertSame( 10 * 24 * 60, (int) $hold_minutes );
 	}
 
 	/**

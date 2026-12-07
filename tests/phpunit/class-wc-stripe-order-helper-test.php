@@ -680,7 +680,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Returns how many minutes from now the order's stock hold expires, or null when it holds no stock.
+	 * Returns how many minutes the order's stock hold lasts, or null when it holds no stock.
 	 *
 	 * @param WC_Order $order The order to check.
 	 * @return int|null
@@ -688,14 +688,15 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	private function get_stock_hold_minutes( WC_Order $order ): ?int {
 		global $wpdb;
 
-		$seconds = $wpdb->get_var(
+		// Whole minutes: when a hold is extended WooCommerce keeps the first reservation's `timestamp`, so the
+		// difference can run a second or two over.
+		$minutes = $wpdb->get_var(
 			$wpdb->prepare(
-				"SELECT TIMESTAMPDIFF( SECOND, NOW(), `expires` ) FROM {$wpdb->wc_reserved_stock} WHERE `order_id` = %d",
+				"SELECT TIMESTAMPDIFF( MINUTE, `timestamp`, `expires` ) FROM {$wpdb->wc_reserved_stock} WHERE `order_id` = %d",
 				$order->get_id()
 			)
 		);
 
-		// Rounded because the clock moves on between the reservation and this query.
-		return null === $seconds ? null : (int) round( $seconds / MINUTE_IN_SECONDS );
+		return null === $minutes ? null : (int) $minutes;
 	}
 }
