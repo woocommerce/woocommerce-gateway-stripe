@@ -1330,7 +1330,7 @@ class WC_Stripe_Order_Helper {
 	 * @return void
 	 */
 	public function maybe_extend_stock_hold_for_ach_microdeposit_verification( WC_Order $order, object $intent, string $payment_method_type ): void {
-		// Other bank debits verify with microdeposits too, but the window used here is the one Stripe sets for ACH.
+		// The hold is sized for the 10-day window of ACH microdeposit verification, so nothing else is extended.
 		if ( WC_Stripe_Payment_Methods::ACH !== $payment_method_type || 'verify_with_microdeposits' !== ( $intent->next_action->type ?? '' ) ) {
 			return;
 		}
