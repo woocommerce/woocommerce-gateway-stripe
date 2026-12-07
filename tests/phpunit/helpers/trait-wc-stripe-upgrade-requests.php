@@ -35,11 +35,15 @@ trait WC_Stripe_Upgrade_Requests {
 	];
 
 	private $http;
+	private $original_account;
 	private array $saved_properties = [];
 	private array $request_hooks    = [];
 
 	public function set_up() {
 		parent::set_up();
+		// Leftover account mocks must not bypass the HTTP fixture's account data.
+		$this->original_account            = WC_Stripe::get_instance()->account;
+		WC_Stripe::get_instance()->account = new WC_Stripe_Account( WC_Stripe::get_instance()->connect, WC_Stripe_API::class );
 		foreach ( [
 			[ WC_Stripe::get_instance(), 'stripe_gateway' ],
 			[ WC_Stripe_API::class, 'instance' ],
@@ -67,6 +71,7 @@ trait WC_Stripe_Upgrade_Requests {
 		foreach ( $this->saved_properties as [ $property, $object, $value ] ) {
 			$property->setValue( $object, $value );
 		}
+		WC_Stripe::get_instance()->account = $this->original_account;
 	}
 
 	private function sort_keys( array $values ): array {
