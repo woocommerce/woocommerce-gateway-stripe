@@ -1306,6 +1306,7 @@ class WC_Stripe_Order_Helper {
 					'error_message' => $error->getMessage(),
 				]
 			);
+			$order->add_order_note( __( 'The stock hold for this order could not be extended while the customer verifies their bank account. The items may be sold to other customers before the payment completes.', 'woocommerce-gateway-stripe' ) );
 		} finally {
 			remove_filter( 'woocommerce_order_hold_stock_minutes', $extend_hold );
 		}

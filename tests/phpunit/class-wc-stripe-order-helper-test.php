@@ -627,8 +627,11 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 			remove_filter( 'woocommerce_order_item_quantity', $fail_reservation );
 		}
 
+		$order_notes = wp_list_pluck( wc_get_order_notes( [ 'order_id' => $order->get_id() ] ), 'content' );
+
 		$this->assertSame( $expected_attempts, $attempts );
 		$this->assertNull( $this->get_stock_hold_minutes( $order ) );
+		$this->assertCount( 1, preg_grep( '/stock hold for this order could not be extended/', $order_notes ) );
 	}
 
 	/**
