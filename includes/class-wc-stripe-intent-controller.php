@@ -643,7 +643,8 @@ class WC_Stripe_Intent_Controller {
 		if ( '' !== $intent_customer_id ) {
 			$customer->set_id( $intent_customer_id );
 		} else {
-			$customer->maybe_create_customer();
+			// The order controls the customer's required fields, so ensure it is included.
+			$customer->update_or_create_customer( [], null, $order );
 		}
 
 		if ( $intent_id ) {
@@ -1130,7 +1131,7 @@ class WC_Stripe_Intent_Controller {
 	/**
 	 * A completed automatic refund must not be undone by a delayed browser callback.
 	 *
-	 * @since 11.2.0
+	 * @since 11.1.2
 	 * @param WC_Order $order The order being confirmed.
 	 * @throws WC_Stripe_Exception When payment processing has been closed.
 	 */
