@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Fix express checkout on Pay for Order when a physical order has no shipping address.
