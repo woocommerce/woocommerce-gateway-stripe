@@ -425,21 +425,22 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Only a microdeposit wait extends the hold, and a store that holds no stock still holds none.
+	 * Only an ACH microdeposit wait extends the hold, and a store that holds no stock still holds none.
 	 *
 	 * @param string   $store_hold_minutes    The store's "Hold stock (minutes)" setting.
 	 * @param object   $intent                The intent confirmed for the order.
 	 * @param int|null $expected_hold_minutes Minutes the order's stock is held for afterwards, or null for no hold.
+	 * @param string   $payment_method_type   The Stripe payment method type the order is paid with.
 	 * @dataProvider provide_stock_hold_for_bank_verification_cases
 	 */
-	public function test_maybe_extend_stock_hold_for_bank_verification( string $store_hold_minutes, object $intent, ?int $expected_hold_minutes ): void {
+	public function test_maybe_extend_stock_hold_for_bank_verification( string $store_hold_minutes, object $intent, ?int $expected_hold_minutes, string $payment_method_type = WC_Stripe_Payment_Methods::ACH ): void {
 		update_option( 'woocommerce_hold_stock_minutes', $store_hold_minutes );
 		$order = $this->create_pending_order_for_last_unit();
 
 		// The hold the checkout places before the payment is processed.
 		wc_reserve_stock_for_order( $order );
 
-		$this->helper->maybe_extend_stock_hold_for_bank_verification( $order, $intent );
+		$this->helper->maybe_extend_stock_hold_for_bank_verification( $order, $intent, $payment_method_type );
 
 		$this->assertSame( $expected_hold_minutes, $this->get_stock_hold_minutes( $order ) );
 	}
@@ -462,6 +463,8 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 			// The reservation is repeated unchanged here, which WooCommerce answers by dropping the hold.
 			'store already holds stock for longer'  => [ '43200', (object) ( [ 'object' => 'payment_intent' ] + $awaiting_microdeposits ), 43200 ],
 			'store does not hold stock'             => [ '', (object) ( [ 'object' => 'payment_intent' ] + $awaiting_microdeposits ), null ],
+			// Canadian pre-authorized debits verify with microdeposits too.
+			'another bank debit method'             => [ '60', (object) ( [ 'object' => 'payment_intent' ] + $awaiting_microdeposits ), 60, WC_Stripe_Payment_Methods::ACSS_DEBIT ],
 			'card authentication'                   => [
 				'60',
 				(object) [
@@ -510,7 +513,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 
 		try {
 			wc_reserve_stock_for_order( $order );
-			$this->helper->maybe_extend_stock_hold_for_bank_verification( $order, $this->get_intent_awaiting_microdeposits() );
+			$this->helper->maybe_extend_stock_hold_for_bank_verification( $order, $this->get_intent_awaiting_microdeposits(), WC_Stripe_Payment_Methods::ACH );
 		} finally {
 			remove_filter( 'woocommerce_order_hold_stock_minutes', $store_filter, $filter_priority );
 		}
@@ -538,8 +541,8 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		$order = $this->create_pending_order_for_last_unit();
 
 		wc_reserve_stock_for_order( $order );
-		$this->helper->maybe_extend_stock_hold_for_bank_verification( $order, $this->get_intent_awaiting_microdeposits() );
-		$this->helper->maybe_extend_stock_hold_for_bank_verification( $order, $this->get_intent_awaiting_microdeposits() );
+		$this->helper->maybe_extend_stock_hold_for_bank_verification( $order, $this->get_intent_awaiting_microdeposits(), WC_Stripe_Payment_Methods::ACH );
+		$this->helper->maybe_extend_stock_hold_for_bank_verification( $order, $this->get_intent_awaiting_microdeposits(), WC_Stripe_Payment_Methods::ACH );
 
 		$this->assertSame( 10 * 24 * 60, $this->get_stock_hold_minutes( $order ) );
 	}
@@ -552,7 +555,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		$awaiting_verification = $this->create_pending_order_for_last_unit();
 		$next_checkout         = $this->create_pending_order_for_last_unit();
 
-		$this->helper->maybe_extend_stock_hold_for_bank_verification( $awaiting_verification, $this->get_intent_awaiting_microdeposits() );
+		$this->helper->maybe_extend_stock_hold_for_bank_verification( $awaiting_verification, $this->get_intent_awaiting_microdeposits(), WC_Stripe_Payment_Methods::ACH );
 		wc_reserve_stock_for_order( $next_checkout );
 
 		$this->assertSame( 60, $this->get_stock_hold_minutes( $next_checkout ) );
@@ -577,7 +580,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		add_filter( 'woocommerce_order_item_quantity', $fail_reservation );
 
 		try {
-			$this->helper->maybe_extend_stock_hold_for_bank_verification( $order, $this->get_intent_awaiting_microdeposits() );
+			$this->helper->maybe_extend_stock_hold_for_bank_verification( $order, $this->get_intent_awaiting_microdeposits(), WC_Stripe_Payment_Methods::ACH );
 		} finally {
 			remove_filter( 'woocommerce_order_item_quantity', $fail_reservation );
 		}

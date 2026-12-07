@@ -225,13 +225,13 @@ class WC_Stripe_Order_Helper {
 	private const META_STRIPE_IPP_CHANNEL = '_stripe_ipp_channel';
 
 	/**
-	 * Stripe's fixed 10-day window for microdeposit verification, in minutes. The intent has no deadline field.
+	 * Stripe's fixed 10-day window for ACH microdeposit verification, in minutes.
 	 *
 	 * @see https://docs.stripe.com/payments/ach-direct-debit
 	 *
 	 * @var int
 	 */
-	private const BANK_VERIFICATION_WINDOW_MINUTES = 10 * 24 * 60;
+	private const ACH_MICRODEPOSIT_BANK_VERIFICATION_WINDOW_MINUTES = 10 * 24 * 60;
 
 	/**
 	 * Singleton instance of the class.
@@ -1250,24 +1250,26 @@ class WC_Stripe_Order_Helper {
 	}
 
 	/**
-	 * Extends the checkout stock hold of an order awaiting microdeposit verification to Stripe's window.
+	 * Extends the checkout stock hold of an ACH order awaiting microdeposit verification to Stripe's window.
 	 *
 	 * The order can stay pending for up to 10 days, and once the store's hold expires its stock can be sold again.
 	 *
 	 * @since x.x.x
 	 *
-	 * @param WC_Order $order  The order being paid.
-	 * @param object   $intent The PaymentIntent or SetupIntent confirmed for the order.
+	 * @param WC_Order $order               The order being paid.
+	 * @param object   $intent              The PaymentIntent or SetupIntent confirmed for the order.
+	 * @param string   $payment_method_type The Stripe payment method type the order is paid with.
 	 * @return void
 	 */
-	public function maybe_extend_stock_hold_for_bank_verification( WC_Order $order, object $intent ): void {
-		if ( 'verify_with_microdeposits' !== ( $intent->next_action->type ?? '' ) ) {
+	public function maybe_extend_stock_hold_for_bank_verification( WC_Order $order, object $intent, string $payment_method_type ): void {
+		// Other bank debits verify with microdeposits too, but the window used here is the one Stripe sets for ACH.
+		if ( WC_Stripe_Payment_Methods::ACH !== $payment_method_type || 'verify_with_microdeposits' !== ( $intent->next_action->type ?? '' ) ) {
 			return;
 		}
 
 		$extend_hold = static function ( $minutes ) {
 			// Zero means the store does not hold stock.
-			return (int) $minutes > 0 ? max( (int) $minutes, self::BANK_VERIFICATION_WINDOW_MINUTES ) : $minutes;
+			return (int) $minutes > 0 ? max( (int) $minutes, self::ACH_MICRODEPOSIT_BANK_VERIFICATION_WINDOW_MINUTES ) : $minutes;
 		};
 
 		add_filter( 'woocommerce_order_hold_stock_minutes', $extend_hold );
