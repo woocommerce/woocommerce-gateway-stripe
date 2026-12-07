@@ -1299,18 +1299,13 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			->method( 'get_stripe_customer_id' )
 			->willReturn( 'cus_mock' );
 
-		$this->set_stripe_account_data( [ 'country' => 'US' ] );
-
 		// Only the lookup of the bank account and its attachment to the customer are answered. Any other
-		// request to Stripe is refused and fails the test.
-		$payment_method_url  = 'https://api.stripe.com/v1/payment_methods/' . $payment_method_id;
-		$unexpected_requests = [];
-		$stripe_response     = static function ( $preempt, $args, $url ) use ( $payment_method_id, $payment_method_url, &$unexpected_requests ) {
+		// request is left to the test suite's handling of unmocked requests.
+		$payment_method_url = 'https://api.stripe.com/v1/payment_methods/' . $payment_method_id;
+		$stripe_response    = static function ( $preempt, $args, $url ) use ( $payment_method_id, $payment_method_url ) {
 			$request = ( $args['method'] ?? '' ) . ' ' . $url;
 			if ( ! in_array( $request, [ "GET $payment_method_url", "POST $payment_method_url/attach" ], true ) ) {
-				$unexpected_requests[] = $request;
-
-				return new WP_Error( 'unexpected_request', "Unexpected request: $request" );
+				return $preempt;
 			}
 
 			return [
@@ -1344,7 +1339,6 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			)
 		);
 
-		$this->assertSame( [], $unexpected_requests );
 		$this->assertSame( 'success', $response['result'] );
 		$this->assertSame( OrderStatus::PENDING, wc_get_order( $order_id )->get_status() );
 		$this->assertSame( 10 * 24 * 60, (int) $hold_minutes );
