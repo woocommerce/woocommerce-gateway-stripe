@@ -1271,9 +1271,21 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 						$status_before_refund = apply_filters( 'woocommerce_payment_complete_order_status', $default_status, $order->get_id(), $order );
 					}
 
-					// If the order has the same status before refund, just add a note.
-					if ( $order->has_status( $status_before_refund ) ) {
+					$is_lost_dispute = $order_helper->is_stripe_status_final( $order ) && $order->has_status( OrderStatus::FAILED );
+					if ( $is_lost_dispute || $order->has_status( $status_before_refund ) ) {
+						// A lost dispute already returned the funds, so the failed refund must not make the order paid again.
 						$order->add_order_note( $note );
+						$order->save();
+					} elseif ( $order->has_status( OrderStatus::ON_HOLD ) ) {
+						// An on-hold order is waiting on something this refund doesn't settle (an open dispute or
+						// review, or a merchant's own hold), so the hold stays. If the hold was placed on a refunded
+						// order, releasing it would restore "refunded" for a refund that no longer exists, so point
+						// it at the pre-refund status instead.
+						if ( OrderStatus::REFUNDED === $this->get_stripe_order_status_before_hold( $order ) ) {
+							$this->set_stripe_order_status_before_hold( $order, $status_before_refund );
+						}
+						$order->add_order_note( $note );
+						$order->save();
 					} else {
 						$order->update_status( $status_before_refund, $note );
 					}
