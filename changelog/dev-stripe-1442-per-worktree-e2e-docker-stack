@@ -1,0 +1,4 @@
+Significance: patch
+Type: dev
+
+Give each git worktree its own isolated local E2E Docker stack, derived by `worktree:setup` and covered by `worktree:status` and `worktree:cleanup`
