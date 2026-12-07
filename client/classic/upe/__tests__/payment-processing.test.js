@@ -2,6 +2,7 @@ import * as paymentProcessing from '../payment-processing';
 import * as stripeUtils from 'wcstripe/stripe-utils';
 import { navigateTo } from 'wcstripe/utils/navigation';
 import { setWindowLocation } from 'wcstripe/test-utils/window-location';
+import { getAlreadyPaidOrderUrl } from 'wcstripe/stripe-utils/get-already-paid-order-url';
 
 const { hasEmptyRequiredFields } = paymentProcessing;
 
@@ -61,6 +62,10 @@ jest.mock( 'wcstripe/stripe-utils/upe-appearance', () => ( {
 
 jest.mock( 'wcstripe/styles/upe', () => ( {
 	getFontRulesFromPage: jest.fn().mockReturnValue( [] ),
+} ) );
+
+jest.mock( 'wcstripe/stripe-utils/get-already-paid-order-url', () => ( {
+	getAlreadyPaidOrderUrl: jest.fn().mockResolvedValue( null ),
 } ) );
 
 jest.mock(
@@ -273,6 +278,7 @@ const createMockForm = ( {
 	f.append = jest.fn();
 	f.find = jest.fn( () => ( {
 		is: jest.fn( () => savePaymentMethodChecked ),
+		val: jest.fn( () => 'shopper@example.com' ),
 	} ) );
 	return f;
 };
@@ -602,8 +608,16 @@ describe( 'payment-processing', () => {
 	} );
 
 	describe( 'adaptive pricing enabled (isAdaptivePricingEnabled = true)', () => {
+		let checkoutForm;
+
 		beforeEach( () => {
 			setNativeCheckoutSessionData();
+			checkoutForm = document.createElement( 'form' );
+			checkoutForm.className = 'checkout';
+			checkoutForm.appendChild(
+				document.getElementById( 'wc-stripe-checkout-session-data' )
+			);
+			document.body.appendChild( checkoutForm );
 			stripeUtils.getStripeServerData.mockReturnValue( {
 				...BASE_SERVER_DATA,
 				isAdaptivePricingEnabled: true,
@@ -612,6 +626,7 @@ describe( 'payment-processing', () => {
 		} );
 
 		afterEach( () => {
+			checkoutForm.remove();
 			document
 				.getElementById( 'wc-stripe-checkout-session-data' )
 				?.remove();
@@ -985,6 +1000,35 @@ describe( 'payment-processing', () => {
 				expect( navigateTo ).toHaveBeenCalledWith( orderReceivedUrl );
 			} );
 
+			it( 'redirects without confirming when the order was already paid', async () => {
+				const orderReceivedUrl =
+					'https://shop.com/checkout/order-received/123/';
+				const mockActions = {
+					getSession: jest.fn().mockResolvedValue( {} ),
+					confirm: jest.fn(),
+				};
+				const checkoutElements = createMockElements();
+				const api = createMockApi( checkoutElements );
+
+				mockJQueryAjax.mockResolvedValue( {
+					result: 'success',
+					redirect: orderReceivedUrl,
+					wc_stripe_checkout_session_already_paid: 'yes',
+				} );
+
+				await mountAndConfigureForProcess( api, checkoutElements, {
+					type: 'success',
+					actions: mockActions,
+				} );
+
+				const form = createMockForm();
+				paymentProcessing.processPayment( api, form, 'card' );
+				await flushPromises();
+
+				expect( mockActions.confirm ).not.toHaveBeenCalled();
+				expect( navigateTo ).toHaveBeenCalledWith( orderReceivedUrl );
+			} );
+
 			it( 'confirms with an absolute returnUrl when the server returns a relative redirect', async () => {
 				const relativeRedirect =
 					'/checkout/order-received/123/?key=abc';
@@ -1258,6 +1302,43 @@ describe( 'payment-processing', () => {
 				);
 			} );
 
+			it( 'redirects to the order instead of showing the error when another tab already paid it', async () => {
+				const alreadyPaidUrl =
+					'https://shop.com/order-received/1/?key=abc&wc_stripe_duplicate_prevented=1';
+				getAlreadyPaidOrderUrl.mockResolvedValueOnce( alreadyPaidUrl );
+				const mockActions = {
+					getSession: jest.fn().mockResolvedValue( {} ),
+					confirm: jest.fn().mockResolvedValue( {
+						type: 'error',
+						error: { message: 'A processing error occurred.' },
+					} ),
+				};
+				const checkoutElements = createMockElements();
+				const api = createMockApi( checkoutElements );
+
+				mockJQueryAjax.mockResolvedValue( {
+					result: 'success',
+					order_id: 1,
+					redirect: 'https://shop.com/order-received/1/?key=abc',
+				} );
+
+				await mountAndConfigureForProcess( api, checkoutElements, {
+					type: 'success',
+					actions: mockActions,
+				} );
+
+				const form = createMockForm();
+				paymentProcessing.processPayment( api, form, 'card' );
+				await flushPromises();
+
+				expect( getAlreadyPaidOrderUrl ).toHaveBeenCalledWith(
+					'https://shop.com/order-received/1/?key=abc',
+					'shopper@example.com'
+				);
+				expect( navigateTo ).toHaveBeenCalledWith( alreadyPaidUrl );
+				expect( stripeUtils.showErrorCheckout ).not.toHaveBeenCalled();
+			} );
+
 			it( 'does not call validateElements or appendPaymentMethodIdToForm', async () => {
 				const mockActions = {
 					getSession: jest.fn().mockResolvedValue( {} ),
@@ -1426,6 +1507,47 @@ describe( 'payment-processing', () => {
 				expect(
 					checkoutElements.checkoutActions.runServerUpdate
 				).not.toHaveBeenCalled();
+			} );
+
+			it( 'skips resync without a notice when the checkout form is removed', async () => {
+				const checkoutElements = createMockElements();
+				const api = createMockApi( checkoutElements );
+				await mountElement( api, checkoutElements );
+				checkoutForm.remove();
+
+				await paymentProcessing.maybeUpdateAdaptivePricingCheckoutSession();
+
+				expect(
+					checkoutElements.checkoutActions.runServerUpdate
+				).not.toHaveBeenCalled();
+				expect( stripeUtils.showErrorCheckout ).not.toHaveBeenCalled();
+			} );
+
+			it( 'shows a notice and blocks payment when only the session data is removed', async () => {
+				const checkoutElements = createMockElements();
+				const api = createMockApi( checkoutElements );
+				await mountElement( api, checkoutElements );
+				document
+					.getElementById( 'wc-stripe-checkout-session-data' )
+					.remove();
+
+				await paymentProcessing.maybeUpdateAdaptivePricingCheckoutSession();
+
+				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
+					STALE_TOTAL_MESSAGE
+				);
+
+				paymentProcessing.processPayment(
+					api,
+					createMockForm(),
+					'card'
+				);
+				await flushPromises();
+
+				expect(
+					stripeUtils.appendCheckoutSessionIdToForm
+				).not.toHaveBeenCalled();
+				expect( mockJQueryAjax ).not.toHaveBeenCalled();
 			} );
 
 			it( 'remounts against the session the server replaced the bound one with', async () => {
