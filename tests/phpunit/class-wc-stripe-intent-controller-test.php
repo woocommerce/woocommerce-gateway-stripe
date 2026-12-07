@@ -2680,6 +2680,8 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 				return $checkout_fields;
 			}
 		);
+		// Previously cached fields would bypass this test's required-field filter.
+		WC_Checkout::instance()->checkout_fields = null;
 
 		$this->order->set_billing_address_2( '' );
 		WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $this->order, 'pi_same' );
