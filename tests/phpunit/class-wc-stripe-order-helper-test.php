@@ -575,9 +575,13 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		return [
 			'shorter hold'               => [ 60, 10 * 24 * 60 ],
 			'shorter hold as a string'   => [ '60', 10 * 24 * 60 ],
+			'shorter hold as a float'    => [ 60.5, 10 * 24 * 60 ],
 			'longer hold'                => [ 43200, 43200 ],
 			'longer hold as a string'    => [ '43200', '43200' ],
+			'longer hold as a float'     => [ 43200.5, 43200.5 ],
 			'store does not hold stock'  => [ 0, 0 ],
+			// WooCommerce reads this as zero minutes, so it is no hold either.
+			'fraction of a minute'       => [ 0.5, 0.5 ],
 			'value that is not a number' => [ 'an hour', 'an hour' ],
 		];
 	}
@@ -628,13 +632,16 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	 */
 	public function provide_filtered_verification_holds(): array {
 		return [
-			'shorter hold'                   => [ 2880, 2880 ],
-			'numeric string'                 => [ '2880', 2880 ],
-			'shorter than the store hold'    => [ 30, 60 ],
-			'zero keeps the store hold'      => [ 0, 60 ],
-			'negative keeps the store hold'  => [ -1, 60 ],
-			'invalid value uses the default' => [ 'two days', 10 * 24 * 60 ],
-			'missing value uses the default' => [ null, 10 * 24 * 60 ],
+			'shorter hold'                              => [ 2880, 2880 ],
+			'numeric string'                            => [ '2880', 2880 ],
+			'float'                                     => [ 2880.7, 2880 ],
+			'decimal string'                            => [ '2880.7', 2880 ],
+			'shorter than the store hold'               => [ 30, 60 ],
+			'zero keeps the store hold'                 => [ 0, 60 ],
+			'negative keeps the store hold'             => [ -1, 60 ],
+			'fraction of a minute keeps the store hold' => [ 0.5, 60 ],
+			'invalid value uses the default'            => [ 'two days', 10 * 24 * 60 ],
+			'missing value uses the default'            => [ null, 10 * 24 * 60 ],
 		];
 	}
 
