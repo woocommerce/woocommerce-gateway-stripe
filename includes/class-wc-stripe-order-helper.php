@@ -1372,15 +1372,18 @@ class WC_Stripe_Order_Helper {
 			$this->reserve_stock_for_order_with_retry( $order );
 		} catch ( Throwable $error ) {
 			// The intent is already confirmed, so the checkout must not fail over the hold.
-			WC_Stripe_Logger::warning(
-				"Could not extend the stock hold for order {$order->get_id()} while it awaits bank verification.",
+			// Logged as an error so it is recorded on stores that have not turned logging on.
+			WC_Stripe_Logger::error(
+				"Could not extend the stock hold for order {$order->get_id()} while it awaits ACH microdeposit verification.",
 				[
 					'order_id'      => $order->get_id(),
 					'intent_id'     => $intent->id ?? '',
+					'error_code'    => $error instanceof ReserveStockException ? $error->getErrorCode() : $error->getCode(),
 					'error_message' => $error->getMessage(),
+					'hold_minutes'  => $verification_hold_minutes,
 				]
 			);
-			$order->add_order_note( __( 'The stock hold for this order could not be extended while the customer verifies their bank account. The items may be sold to other customers before the payment completes.', 'woocommerce-gateway-stripe' ) );
+			$order->add_order_note( __( 'The stock hold for this order could not be extended while the customer verifies their bank account for ACH Direct Debit. The items may be sold to other customers before the payment completes.', 'woocommerce-gateway-stripe' ) );
 		} finally {
 			remove_filter( 'woocommerce_order_hold_stock_minutes', $extend_hold );
 		}
