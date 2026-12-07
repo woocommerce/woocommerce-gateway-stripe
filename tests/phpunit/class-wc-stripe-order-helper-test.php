@@ -548,6 +548,48 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * A store can change how long the stock is held for, or keep its own hold.
+	 *
+	 * @param mixed $filtered_hold_minutes What the store's filter returns.
+	 * @param int   $expected_hold_minutes Minutes the order's stock is held for afterwards.
+	 * @dataProvider provide_filtered_verification_holds
+	 */
+	public function test_verification_stock_hold_can_be_filtered( $filtered_hold_minutes, int $expected_hold_minutes ): void {
+		update_option( 'woocommerce_hold_stock_minutes', '60' );
+		$order        = $this->create_pending_order_for_last_unit();
+		$store_filter = static function () use ( $filtered_hold_minutes ) {
+			return $filtered_hold_minutes;
+		};
+		add_filter( 'wc_stripe_ach_microdeposit_stock_hold_minutes', $store_filter );
+
+		try {
+			wc_reserve_stock_for_order( $order );
+			$this->helper->maybe_extend_stock_hold_for_bank_verification( $order, $this->get_intent_awaiting_microdeposits(), WC_Stripe_Payment_Methods::ACH );
+		} finally {
+			remove_filter( 'wc_stripe_ach_microdeposit_stock_hold_minutes', $store_filter );
+		}
+
+		$this->assertSame( $expected_hold_minutes, $this->get_stock_hold_minutes( $order ) );
+	}
+
+	/**
+	 * Data provider for `test_verification_stock_hold_can_be_filtered`.
+	 *
+	 * @return array
+	 */
+	public function provide_filtered_verification_holds(): array {
+		return [
+			'shorter hold'                   => [ 2880, 2880 ],
+			'numeric string'                 => [ '2880', 2880 ],
+			'shorter than the store hold'    => [ 30, 60 ],
+			'zero keeps the store hold'      => [ 0, 60 ],
+			'negative keeps the store hold'  => [ -1, 60 ],
+			'invalid value uses the default' => [ 'two days', 10 * 24 * 60 ],
+			'missing value uses the default' => [ null, 10 * 24 * 60 ],
+		];
+	}
+
+	/**
 	 * The next checkout still gets the store's own hold.
 	 */
 	public function test_stock_hold_extension_does_not_apply_to_other_orders(): void {

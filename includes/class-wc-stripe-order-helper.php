@@ -1267,9 +1267,29 @@ class WC_Stripe_Order_Helper {
 			return;
 		}
 
-		$extend_hold = static function ( $minutes ) {
+		/**
+		 * Filters how long stock is held for an ACH order while the customer verifies their bank account
+		 * with microdeposits. The store's own hold still applies when it is longer.
+		 *
+		 * @since x.x.x
+		 *
+		 * @param int      $hold_minutes Minutes to hold the stock for. Defaults to Stripe's 10-day verification
+		 *                               window. Zero or less leaves the store's hold as it is.
+		 * @param WC_Order $order        The order awaiting verification.
+		 */
+		$hold_minutes = apply_filters( 'wc_stripe_ach_microdeposit_stock_hold_minutes', self::ACH_MICRODEPOSIT_BANK_VERIFICATION_WINDOW_MINUTES, $order );
+		$hold_minutes = is_numeric( $hold_minutes ) ? (int) $hold_minutes : self::ACH_MICRODEPOSIT_BANK_VERIFICATION_WINDOW_MINUTES;
+		if ( $hold_minutes <= 0 ) {
+			return;
+		}
+
+		$extend_hold = static function ( $minutes ) use ( $hold_minutes ) {
 			// Zero means the store does not hold stock.
-			return (int) $minutes > 0 ? max( (int) $minutes, self::ACH_MICRODEPOSIT_BANK_VERIFICATION_WINDOW_MINUTES ) : $minutes;
+			if ( ! is_numeric( $minutes ) || (int) $minutes <= 0 ) {
+				return $minutes;
+			}
+
+			return max( (int) $minutes, $hold_minutes );
 		};
 
 		add_filter( 'woocommerce_order_hold_stock_minutes', $extend_hold );
