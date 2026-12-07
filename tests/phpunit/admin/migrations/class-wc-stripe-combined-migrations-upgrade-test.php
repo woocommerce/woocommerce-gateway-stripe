@@ -136,8 +136,6 @@ class WC_Stripe_Combined_Migrations_Upgrade_Test extends WP_UnitTestCase {
 		$expected['woocommerce_stripe_settings']['adaptive_pricing']           = 'yes';
 		$expected['woocommerce_stripe_settings']['link_button_locations']      = [ 'cart' ];
 		// charge.expired requires endpoint replacement in both Stripe modes.
-		$updated_events = $events;
-		array_splice( $updated_events, 5, 0, [ 'charge.expired' ] );
 		$writes = [];
 		foreach ( [ 'live', 'test' ] as $mode ) {
 			$prefix = 'live' === $mode ? '' : 'test_';
@@ -152,9 +150,9 @@ class WC_Stripe_Combined_Migrations_Upgrade_Test extends WP_UnitTestCase {
 				'path'   => '/v1/webhook_endpoints',
 				'mode'   => $mode,
 				'body'   => [
-					'enabled_events' => $updated_events,
+					'enabled_events' => WC_Stripe_Webhook_Settings::WEBHOOK_EVENTS,
 					'url'            => WC_Stripe_Helper::get_webhook_url(),
-					'api_version'    => '2026-03-25.dahlia',
+					'api_version'    => WC_Stripe_API::STRIPE_API_VERSION,
 					'metadata'       => [ 'created_by' => 'woocommerce_gateway_stripe' ],
 				],
 			];

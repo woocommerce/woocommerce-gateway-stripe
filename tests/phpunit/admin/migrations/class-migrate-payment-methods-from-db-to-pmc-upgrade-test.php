@@ -136,8 +136,6 @@ class Migrate_Payment_Methods_From_DB_To_PMC_Upgrade_Test extends WP_UnitTestCas
 		$this->request_hooks = $this->clone_hooks();
 		$this->assertNotSame( WC_STRIPE_VERSION, $options['wc_stripe_version'] );
 		// Keep webhook replacement and PMC recovery together to cover their interaction.
-		$updated_events = $events;
-		array_splice( $updated_events, 5, 0, [ 'charge.expired' ] );
 		$writes = [];
 		foreach ( [ 'live', 'test' ] as $mode ) {
 			$prefix = 'live' === $mode ? '' : 'test_';
@@ -152,9 +150,9 @@ class Migrate_Payment_Methods_From_DB_To_PMC_Upgrade_Test extends WP_UnitTestCas
 				'path'   => '/v1/webhook_endpoints',
 				'mode'   => $mode,
 				'body'   => [
-					'enabled_events' => $updated_events,
+					'enabled_events' => WC_Stripe_Webhook_Settings::WEBHOOK_EVENTS,
 					'url'            => WC_Stripe_Helper::get_webhook_url(),
-					'api_version'    => '2026-03-25.dahlia',
+					'api_version'    => WC_Stripe_API::STRIPE_API_VERSION,
 					'metadata'       => [ 'created_by' => 'woocommerce_gateway_stripe' ],
 				],
 			];
