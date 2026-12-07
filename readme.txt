@@ -179,10 +179,11 @@ If you get stuck, you can ask for help in the [Plugin Forum](https://wordpress.o
 
 **Important Fixes and Updates**
 
+* Update - Improve performance for express checkout, blocks cart, and blocks checkout
 * Update - Improve express checkout wallet startup, availability checks, reuse, and recovery
-* Fix - Accept webhooks whose Stripe-Signature header has extra entries, repeated signatures or a different entry order, instead of rejecting them as invalid
+* Fix - Apply the wc_stripe_express_checkout_normalize_address filter when express checkout looks up shipping rates, so the rates shown in the wallet match the address the order is created with
 * Fix - Don't send failed order emails for new disputes, can be enabled via wc_stripe_send_failed_order_email_for_dispute filter
-* Fix - Fix BLIK and Pre-Authorized Debit payments in block checkout failing for logged-in shoppers whose saved Stripe customer no longer exists
+* Fix - Don't send a failed order email when the order status was already failed
 * Fix - Fix express checkout and block checkout payments failing with a missing required customer field that the checkout did not ask the shopper for
 * Fix - Fix express checkout showing the wrong amount on product pages for variations that use global attributes with non-ASCII term names
 * Fix - Fix payments failing on the block checkout when a shopper pays with a card saved by another payment gateway while Optimized Checkout is enabled
@@ -192,6 +193,7 @@ If you get stuck, you can ask for help in the [Plugin Forum](https://wordpress.o
 * Fix - Move orders with an expired, uncaptured authorization to Failed instead of leaving them On hold
 * Fix - Preserve payment method configuration sync, fallback ID, and saved checkout methods when Stripe list fetch fails or returns malformed data
 * Fix - Preserve saved payment method and checkout preferences when reconnecting a Stripe account
+* Fix - Keep locally saved payment method selections in sync with Stripe
 * Fix - Prevent a fatal when a Checkout Session webhook settles before the PaymentIntent charge is available
 * Fix - Prevent a PHP notice and an immediate, unthrottled retry when a subscription renewal fails on a non-card payment method
 * Fix - Prevent a second charge when an Adaptive Pricing order is paid again while an earlier payment for it may still succeed
@@ -199,22 +201,21 @@ If you get stuck, you can ask for help in the [Plugin Forum](https://wordpress.o
 * Fix - Prevent the same Stripe charge from being recorded twice on an order, which doubled its Stripe fee and could repeat the payment complete actions
 * Fix - Retry the Adaptive Pricing Checkout Session webhook when Stripe answers the PaymentIntent lookup with an error, such as a rate limit, instead of leaving the order pending until reconciliation
 * Fix - Show country-restricted payment methods such as iDEAL on Adaptive Pricing checkout once the shopper enters a billing country they are available in
-* Fix - Stop rewriting a saved payment method's name, email, and phone in Stripe when it is used at checkout; only the billing address is refreshed
 
 **Other Fixes and Updates**
 
 * Update - Avoid loading unnecessary Stripe checkout scripts on product, cart, and Blocks checkout pages
+* Update - Start wallet availability checks earlier on Cart and Checkout blocks
 * Update - Pass the shopper's login state to the wc_stripe_checkout_session_payment_intent_data filter, so a store can customize Checkout Sessions for guests only
 * Update - Remove duplicate account API keys from webhook settings
-* Update - Start wallet availability checks earlier on Cart and Checkout blocks
 * Update - Update the Klarna logo at checkout and in the payment method settings, and update its settings description
-* Fix - Apply the wc_stripe_express_checkout_normalize_address filter when express checkout looks up shipping rates, so the rates shown in the wallet match the address the order is created with
+* Fix - Stop rewriting a saved payment method's name, email, and phone in Stripe when it is used at checkout; only the billing address is refreshed
+* Fix - Accept webhooks whose Stripe-Signature header has extra entries, repeated signatures or a different entry order, instead of rejecting them as invalid
 * Fix - Avoid a false order total notice and error log on Adaptive Pricing checkout after the cart is emptied
 * Fix - Avoid expensive variation lookup in express checkout setup on product pages
 * Fix - Avoid internal metadata warnings when generating Agentic Commerce product feeds with WooCommerce 11.4 or newer
-* Fix - Don't send a failed order email when the order status was already failed
+* Fix - Fix BLIK and Pre-Authorized Debit payments in block checkout failing for logged-in shoppers whose saved Stripe customer no longer exists
 * Fix - Fix invalid HTML on the Stripe settings connect screen, where the live connect button was nested inside another button on sites without SSL
-* Fix - Keep locally saved payment method selections in sync with Stripe
 
 **Internal Changes and Upcoming Features**
 
