@@ -143,6 +143,11 @@ redirect_output cli wp core install \
 	--admin_email="${ADMIN_EMAIL}" \
 	--skip-email
 
+# WP-CLI 3 no longer lifts PHP's 128M memory limit, which is too low to load
+# WooCommerce. A re-used install already has it active, so this comes first.
+echo " - Raising the memory limit"
+redirect_output cli wp config set WP_MEMORY_LIMIT 256M
+
 # `wp core install` is a no-op when the DB (a bind mount that outlives
 # `down --volumes`) already holds an install, so a stack re-created on a
 # different host port would keep 301-redirecting to the old one. Pin the
@@ -163,11 +168,6 @@ redirect_output cli wp core update-db --quiet
 
 echo " - Disabling debug mode"
 redirect_output cli wp config set WP_DEBUG false --raw
-
-# WP-CLI 3 no longer lifts PHP's memory limit, and the 128M default of the
-# wordpress:cli image is too low for commands that load WooCommerce.
-echo " - Raising the memory limit"
-redirect_output cli wp config set WP_MEMORY_LIMIT 256M
 
 echo " - Updating permalink structure"
 redirect_output cli wp rewrite structure '/%postname%/'
