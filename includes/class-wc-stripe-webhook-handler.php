@@ -172,7 +172,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 * Constructor.
 	 *
 	 * @since 4.0.0
-	 * @since x.x.x Added the $event_reconciler parameter.
+	 * @since 11.3.0 Added the $event_reconciler parameter.
 	 * @version 5.0.0
 	 *
 	 * @param WC_Stripe_Event_Reconciler|null $event_reconciler Event reconciler. Defaults to a new instance.
@@ -476,7 +476,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 *
 	 * @see https://docs.stripe.com/webhooks?verify=verify-manually#verify-manually
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @param mixed $signature_header The raw header value.
 	 * @return array{timestamp: int, signatures: string[]}|null Null when the header has no usable timestamp or no `v1` signature.
 	 */
@@ -728,7 +728,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 		/**
 		 * Decide whether to send a failed order email when a dispute is received.
 		 *
-		 * @since x.x.x
+		 * @since 11.3.0
 		 *
 		 * @param bool $should_send_email Whether we should send the failed order email. Default is false.
 		 * @param int  $order_id          The order ID.
@@ -2747,7 +2747,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 *
 	 * The caller must hold the order payment lock while this method settles the session.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @internal Shared by the checkout.session.completed webhook and order reconciliation. Not part of
 	 *           the public API; it can change without notice.
 	 *
@@ -2987,7 +2987,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Settle a PaymentIntent found by reconciliation using the same pre-order lifecycle as a webhook.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @internal Used by order reconciliation. Not part of the public API; it can change without notice.
 	 *
 	 * Unlike Checkout Sessions, nothing else compares a PaymentIntent payment with the order before settling
@@ -3083,7 +3083,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 * waiting for the PaymentIntent charge), so a meta flag keeps the note from repeating. The
 	 * flag is saved immediately so it stays in step with the note on every early return.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order $order               The order the session settled.
 	 * @param mixed    $presentment_details The Checkout Session's presentment_details, if any.

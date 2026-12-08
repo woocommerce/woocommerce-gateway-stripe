@@ -812,7 +812,7 @@ class WC_Stripe_Express_Checkout_Helper {
 	 * them. Express checkout requires a published product while retaining WooCommerce's
 	 * standard visibility rules.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Product $product Product object.
 	 * @return bool Returns true if the product is available for purchase, false otherwise.
@@ -844,7 +844,7 @@ class WC_Stripe_Express_Checkout_Helper {
 	/**
 	 * Checks if a product is published and purchasable.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Product $product Product object.
 	 * @return bool Returns true if the product is published and purchasable, false otherwise.
@@ -1120,7 +1120,7 @@ class WC_Stripe_Express_Checkout_Helper {
 	/**
 	 * Returns true if one of the variations has stock, false otherwise.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param array $variations The variations to check.
 	 * @return bool True if one of the variations has stock, false otherwise.

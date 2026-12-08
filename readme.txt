@@ -169,7 +169,7 @@ If you get stuck, you can ask for help in the [Plugin Forum](https://wordpress.o
 
 == Changelog ==
 
-= 11.3.0 - xxxx-xx-xx =
+= 11.3.0 - 2026-12-08 =
 
 **New Features**
 

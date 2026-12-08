@@ -1,6 +1,6 @@
 *** Changelog ***
 
-xxxx-xx-xx - version 11.3.0
+2026-12-08 - version 11.3.0
 * Add - Allow revoking Connect API keys when disconnecting Stripe account
 * Add - Record a Tracks event when the plugin version changes
 * Add - Recover pending Stripe orders automatically and add manual payment status checks
