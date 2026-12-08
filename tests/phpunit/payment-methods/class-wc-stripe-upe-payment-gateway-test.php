@@ -9570,6 +9570,68 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
+	 * A replacement checkout session is still looked up after the previous session was found to have no
+	 * presentment details, e.g. when a failed payment is retried with Adaptive Pricing in another currency.
+	 *
+	 * @return void
+	 */
+	public function test_add_converted_currency_information_looks_up_replacement_session_after_unavailable_flag(): void {
+		add_filter( 'woocommerce_is_order_received_page', '__return_true' );
+
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );
+		$order->save();
+
+		$first_session_id       = 'cs_test_no_presentment_first';
+		$replacement_session_id = 'cs_test_presentment_replacement';
+		$order_helper           = WC_Stripe_Order_Helper::get_instance();
+		$order_helper->update_stripe_checkout_session_id( $order, $first_session_id );
+		$order->save();
+		WC_Stripe_Database_Cache::delete( 'checkout_session_' . $first_session_id );
+		WC_Stripe_Database_Cache::delete( 'checkout_session_' . $replacement_session_id );
+
+		$this->mock_gateway
+			->expects( $this->exactly( 2 ) )
+			->method( 'stripe_request' )
+			->willReturnOnConsecutiveCalls(
+				$this->array_to_object(
+					[
+						'id'       => $first_session_id,
+						'status'   => 'complete',
+						'currency' => 'usd',
+					]
+				),
+				$this->array_to_object(
+					[
+						'id'                  => $replacement_session_id,
+						'status'              => 'complete',
+						'presentment_details' => [
+							'presentment_amount'   => 1500,
+							'presentment_currency' => 'eur',
+						],
+					]
+				)
+			);
+
+		$formatted_total = '$10.00';
+		$this->assertSame( $formatted_total, $this->mock_gateway->add_converted_currency_information( $formatted_total, $order ) );
+		$this->assertTrue( $order_helper->is_stripe_presentment_details_unavailable( $order ) );
+
+		$order_helper->update_stripe_checkout_session_id( $order, $replacement_session_id );
+		$order->save();
+
+		$expected_amount = WC_Stripe_Helper::get_woocommerce_amount_from_stripe_amount( 1500, 'eur' );
+		$this->assertSame(
+			'$10.00 (&euro; ' . $expected_amount . ' EUR)',
+			$this->mock_gateway->add_converted_currency_information( $formatted_total, wc_get_order( $order->get_id() ) )
+		);
+
+		WC_Stripe_Database_Cache::delete( 'checkout_session_' . $first_session_id );
+		WC_Stripe_Database_Cache::delete( 'checkout_session_' . $replacement_session_id );
+		remove_filter( 'woocommerce_is_order_received_page', '__return_true' );
+	}
+
+	/**
 	 * Data provider for checkout session lookups that must not stop later presentment lookups.
 	 *
 	 * @return array<string, array{array<string, mixed>|null}>

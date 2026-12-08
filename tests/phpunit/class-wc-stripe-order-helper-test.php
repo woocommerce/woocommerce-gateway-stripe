@@ -91,14 +91,22 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		$this->assertEmpty( $this->helper->get_stripe_fee( $order ) );
 		$this->assertEmpty( $this->helper->get_stripe_net( $order ) );
 
-		// The presentment details flag is off by default and persists once set.
+		// The presentment details flag is off by default, needs a session, and only applies to that session.
 		$this->assertFalse( $this->helper->is_stripe_presentment_details_unavailable( $order ) );
 		$this->assertFalse( $this->helper->is_stripe_presentment_details_unavailable( null ) );
 
 		$this->helper->set_stripe_presentment_details_unavailable( $order );
+		$this->assertFalse( $this->helper->is_stripe_presentment_details_unavailable( $order ) );
+
+		$this->helper->update_stripe_checkout_session_id( $order, 'cs_test_first' );
+		$this->helper->set_stripe_presentment_details_unavailable( $order );
 		$order->save_meta_data();
 
-		$this->assertTrue( $this->helper->is_stripe_presentment_details_unavailable( wc_get_order( $order->get_id() ) ) );
+		$reloaded_order = wc_get_order( $order->get_id() );
+		$this->assertTrue( $this->helper->is_stripe_presentment_details_unavailable( $reloaded_order ) );
+
+		$this->helper->update_stripe_checkout_session_id( $reloaded_order, 'cs_test_replacement' );
+		$this->assertFalse( $this->helper->is_stripe_presentment_details_unavailable( $reloaded_order ) );
 	}
 
 	/**

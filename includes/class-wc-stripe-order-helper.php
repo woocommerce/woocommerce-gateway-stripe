@@ -102,7 +102,7 @@ class WC_Stripe_Order_Helper {
 	private const META_STRIPE_PRESENTMENT_AMOUNT = '_stripe_presentment_amount';
 
 	/**
-	 * Meta key flagging that the order's completed checkout session has no presentment details.
+	 * Meta key holding the ID of the completed checkout session that was found to have no presentment details.
 	 *
 	 * @var string
 	 */
@@ -751,7 +751,10 @@ class WC_Stripe_Order_Helper {
 	}
 
 	/**
-	 * Checks whether the order's completed checkout session was found to have no presentment details.
+	 * Checks whether the order's current checkout session was found to have no presentment details.
+	 *
+	 * The flag is tied to the session it was recorded for: after a failed payment the order can be linked to a
+	 * new session, which may have presentment details and must still be looked up.
 	 *
 	 * @since x.x.x
 	 *
@@ -759,11 +762,16 @@ class WC_Stripe_Order_Helper {
 	 * @return bool
 	 */
 	public function is_stripe_presentment_details_unavailable( ?WC_Order $order = null ): bool {
-		return wc_string_to_bool( (string) $this->get_order_meta( $order, self::META_STRIPE_PRESENTMENT_DETAILS_UNAVAILABLE ) );
+		$checked_session_id = $this->get_order_meta( $order, self::META_STRIPE_PRESENTMENT_DETAILS_UNAVAILABLE );
+		if ( ! is_string( $checked_session_id ) || '' === $checked_session_id ) {
+			return false;
+		}
+
+		return $checked_session_id === $this->get_stripe_checkout_session_id( $order );
 	}
 
 	/**
-	 * Flags that the order's completed checkout session has no presentment details.
+	 * Flags that the order's current checkout session has no presentment details.
 	 *
 	 * @since x.x.x
 	 *
@@ -771,7 +779,12 @@ class WC_Stripe_Order_Helper {
 	 * @return void
 	 */
 	public function set_stripe_presentment_details_unavailable( ?WC_Order $order = null ): void {
-		$this->update_order_meta( $order, self::META_STRIPE_PRESENTMENT_DETAILS_UNAVAILABLE, wc_bool_to_string( true ) );
+		$checkout_session_id = $this->get_stripe_checkout_session_id( $order );
+		if ( ! is_string( $checkout_session_id ) || '' === $checkout_session_id ) {
+			return;
+		}
+
+		$this->update_order_meta( $order, self::META_STRIPE_PRESENTMENT_DETAILS_UNAVAILABLE, $checkout_session_id );
 	}
 
 	/**
