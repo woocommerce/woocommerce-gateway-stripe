@@ -1915,6 +1915,13 @@ class WC_Stripe_Intent_Controller {
 					$intent_payment_method_id = $payment_method->id ?? null;
 				}
 				if ( ! is_object( $payment_method ) ) {
+					WC_Stripe_Logger::error(
+						'Could not load billing details after a subscription payment method change.',
+						[
+							'subscription_id' => $subscription_id,
+							'setup_intent_id' => $setup_intent_id,
+						]
+					);
 					wc_add_notice( __( 'Your payment method was updated, but the billing details could not be saved.', 'woocommerce-gateway-stripe' ), 'notice' );
 				} elseif ( WC_Stripe_Intent_Status::SUCCEEDED === ( $intent->status ?? null ) && $token->get_token() === $intent_payment_method_id && $token->get_token() === ( $payment_method->id ?? null ) ) {
 					$gateway->update_subscription_billing_details( $subscription, $payment_method );

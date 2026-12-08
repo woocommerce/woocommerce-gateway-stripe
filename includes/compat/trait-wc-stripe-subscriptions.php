@@ -490,14 +490,14 @@ trait WC_Stripe_Subscriptions_Trait {
 			}
 			$result = $subscription->set_props( $billing );
 			if ( is_wp_error( $result ) ) {
-				throw new Exception( 'Invalid subscription billing details.' );
+				throw new Exception( 'Invalid billing details: ' . implode( ', ', $result->get_error_codes() ) );
 			}
 			if ( $subscription->get_changes() ) {
 				$subscription->save();
 			}
 		} catch ( Exception $e ) {
 			// Payment setup has already succeeded; a billing save failure must not report a payment failure.
-			WC_Stripe_Logger::error( 'Could not update billing details for subscription: ' . $subscription->get_id() );
+			WC_Stripe_Logger::error( 'Could not update billing details for subscription: ' . $subscription->get_id(), [ 'error_message' => $e->getMessage() ] );
 			wc_add_notice( __( 'Your payment method was updated, but the billing details could not be saved.', 'woocommerce-gateway-stripe' ), 'notice' );
 		}
 	}
