@@ -348,6 +348,7 @@ trait WC_Stripe_Subscriptions_Trait {
 
 			// Create a setup intent, or update an existing one associated with the order.
 			$payment_intent = $this->process_setup_intent_for_order( $subscription, $payment_information );
+			$update_billing = ! $is_express_checkout_submission && empty( $payment_information['is_using_saved_payment_method'] );
 
 			// Handle saving the payment method in the store.
 			$saved_payment_method_to_store = $payment_information['save_payment_method_to_store'] && $upe_payment_method && $upe_payment_method->get_id() === $upe_payment_method->get_retrievable_type();
@@ -359,6 +360,10 @@ trait WC_Stripe_Subscriptions_Trait {
 				);
 			}
 
+			// A later accepted attempt must invalidate any earlier request still awaiting authentication.
+			$subscription->delete_meta_data( '_wc_stripe_billing_update_intent' );
+			$subscription->save_meta_data();
+
 			$redirect           = $this->get_return_url( $subscription );
 			$new_payment_method = $this->get_upe_gateway_id_for_order( $upe_payment_method );
 
@@ -366,6 +371,10 @@ trait WC_Stripe_Subscriptions_Trait {
 			if ( in_array( $payment_intent->status, WC_Stripe_Intent_Status::REQUIRES_CONFIRMATION_OR_ACTION_STATUSES, true ) ) {
 				// save_intent_to_order() skips subscriptions, but the redirect check needs this ID.
 				WC_Stripe_Order_Helper::get_instance()->update_stripe_setup_intent_id( $subscription, $payment_intent->id );
+				if ( $update_billing ) {
+					// The confirmation request no longer has the form's new/saved-method selection.
+					$subscription->update_meta_data( '_wc_stripe_billing_update_intent', $payment_intent->id );
+				}
 
 				// Because we're filtering woocommerce_subscriptions_update_payment_via_pay_shortcode, we need to manually set this delayed update all flag here.
 				if ( isset( $_POST['update_all_subscriptions_payment_method'] ) && wc_clean( wp_unslash( $_POST['update_all_subscriptions_payment_method'] ) ) ) {
@@ -394,6 +403,9 @@ trait WC_Stripe_Subscriptions_Trait {
 				// Attach the new payment method ID and the customer ID to the subscription on success.
 				$this->set_payment_method_id_for_subscription( $subscription, $payment_method_id );
 				$this->set_customer_id_for_subscription( $subscription, $payment_information['customer'] );
+				if ( $update_billing && WC_Stripe_Intent_Status::SUCCEEDED === $payment_intent->status ) {
+					$this->update_subscription_billing_details( $subscription, $payment_method );
+				}
 
 				// If we saved a new token, link the saved token to the subscription for display purposes.
 				// Intentionally ignore any failures, as the display update doesn't affect renewals.
@@ -432,6 +444,61 @@ trait WC_Stripe_Subscriptions_Trait {
 				'result'   => 'failure',
 				'redirect' => '',
 			];
+		}
+	}
+
+	/**
+	 * Save billing details supplied with a new subscription payment method.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order $subscription   Subscription whose payment method was changed.
+	 * @param object   $payment_method Confirmed Stripe PaymentMethod.
+	 */
+	public function update_subscription_billing_details( WC_Order $subscription, object $payment_method ): void {
+		$details = $payment_method->billing_details ?? null;
+		if ( ! is_object( $details ) ) {
+			return;
+		}
+
+		$billing = [];
+		foreach ( [
+			'line1'       => 'address_1',
+			'line2'       => 'address_2',
+			'city'        => 'city',
+			'state'       => 'state',
+			'postal_code' => 'postcode',
+			'country'     => 'country',
+		] as $stripe_field => $wc_field ) {
+			$value = $details->address->$stripe_field ?? null;
+			// Elements may collect only a postcode; omitted fields must not erase an invoice address.
+			if ( is_string( $value ) && '' !== trim( $value ) ) {
+				$billing[ 'billing_' . $wc_field ] = sanitize_text_field( $value );
+			}
+		}
+		if ( is_string( $details->email ?? null ) && is_email( $details->email ) ) {
+			$billing['billing_email'] = sanitize_email( $details->email );
+		}
+		if ( is_string( $details->phone ?? null ) && '' !== trim( $details->phone ) ) {
+			$billing['billing_phone'] = sanitize_text_field( $details->phone );
+		}
+		$name = is_string( $details->name ?? null ) ? sanitize_text_field( $details->name ) : '';
+
+		try {
+			// Preserve compound first/last names when Stripe returns the same full name.
+			if ( '' !== $name && trim( $subscription->get_billing_first_name() . ' ' . $subscription->get_billing_last_name() ) !== $name ) {
+				[ $billing['billing_first_name'], $billing['billing_last_name'] ] = array_pad( explode( ' ', $name, 2 ), 2, '' );
+			}
+			$result = $subscription->set_props( $billing );
+			if ( is_wp_error( $result ) ) {
+				throw new Exception( 'Invalid billing details: ' . implode( ', ', $result->get_error_codes() ) );
+			}
+			if ( $subscription->get_changes() ) {
+				$subscription->save();
+			}
+		} catch ( Exception $e ) {
+			// Payment setup has already succeeded; a billing save failure must not report a payment failure.
+			WC_Stripe_Logger::error( 'Could not update billing details for subscription: ' . $subscription->get_id(), [ 'error_message' => $e->getMessage() ] );
+			wc_add_notice( __( 'Your payment method was updated, but the billing details could not be saved.', 'woocommerce-gateway-stripe' ), 'notice' );
 		}
 	}
 
