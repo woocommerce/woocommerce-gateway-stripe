@@ -44,7 +44,9 @@ export const getAlreadyPaidOrderUrl = async (
 			billing_email: billingEmail ?? '',
 		} );
 		const order = await apiFetch( {
-			path: `/wc/store/v1/order/${ orderId }?${ query.toString() }`,
+			path: `/wc/store/v1/order/${ encodeURIComponent(
+				orderId
+			) }?${ query.toString() }`,
 		} );
 
 		if ( ! PAID_ORDER_STATUSES.includes( order?.status ) ) {
