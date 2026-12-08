@@ -90,6 +90,15 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 
 		$this->assertEmpty( $this->helper->get_stripe_fee( $order ) );
 		$this->assertEmpty( $this->helper->get_stripe_net( $order ) );
+
+		// The presentment details flag is off by default and persists once set.
+		$this->assertFalse( $this->helper->is_stripe_presentment_details_unavailable( $order ) );
+		$this->assertFalse( $this->helper->is_stripe_presentment_details_unavailable( null ) );
+
+		$this->helper->set_stripe_presentment_details_unavailable( $order );
+		$order->save_meta_data();
+
+		$this->assertTrue( $this->helper->is_stripe_presentment_details_unavailable( wc_get_order( $order->get_id() ) ) );
 	}
 
 	/**

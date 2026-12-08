@@ -102,6 +102,13 @@ class WC_Stripe_Order_Helper {
 	private const META_STRIPE_PRESENTMENT_AMOUNT = '_stripe_presentment_amount';
 
 	/**
+	 * Meta key flagging that the order's completed checkout session has no presentment details.
+	 *
+	 * @var string
+	 */
+	private const META_STRIPE_PRESENTMENT_DETAILS_UNAVAILABLE = '_stripe_presentment_details_unavailable';
+
+	/**
 	 * Meta key flagging the amounts for which an Adaptive Pricing order note was added.
 	 *
 	 * @var string
@@ -741,6 +748,30 @@ class WC_Stripe_Order_Helper {
 	 */
 	public function update_stripe_presentment_amount( ?WC_Order $order = null, int $presentment_amount = 0 ) {
 		return $this->update_order_meta( $order, self::META_STRIPE_PRESENTMENT_AMOUNT, $presentment_amount );
+	}
+
+	/**
+	 * Checks whether the order's completed checkout session was found to have no presentment details.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order|null $order
+	 * @return bool
+	 */
+	public function is_stripe_presentment_details_unavailable( ?WC_Order $order = null ): bool {
+		return wc_string_to_bool( (string) $this->get_order_meta( $order, self::META_STRIPE_PRESENTMENT_DETAILS_UNAVAILABLE ) );
+	}
+
+	/**
+	 * Flags that the order's completed checkout session has no presentment details.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order|null $order
+	 * @return void
+	 */
+	public function set_stripe_presentment_details_unavailable( ?WC_Order $order = null ): void {
+		$this->update_order_meta( $order, self::META_STRIPE_PRESENTMENT_DETAILS_UNAVAILABLE, wc_bool_to_string( true ) );
 	}
 
 	/**

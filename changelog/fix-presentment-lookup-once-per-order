@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Stop refetching Checkout Sessions from Stripe for orders whose completed session has no Adaptive Pricing presentment details, such as orders listed on the admin Orders screen

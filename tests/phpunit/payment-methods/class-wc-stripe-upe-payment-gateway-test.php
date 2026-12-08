@@ -9526,6 +9526,119 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
+	 * A completed checkout session without presentment details is fetched from Stripe once per order,
+	 * not again each time the cached session expires.
+	 *
+	 * @return void
+	 */
+	public function test_add_converted_currency_information_fetches_completed_session_without_presentment_details_once(): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );
+		$order->save();
+
+		$checkout_session_id = 'cs_test_no_presentment_complete';
+		$order_helper        = WC_Stripe_Order_Helper::get_instance();
+		$order_helper->update_stripe_checkout_session_id( $order, $checkout_session_id );
+		$order->save();
+		WC_Stripe_Database_Cache::delete( 'checkout_session_' . $checkout_session_id );
+
+		$this->mock_gateway
+			->expects( $this->once() )
+			->method( 'stripe_request' )
+			->with( 'checkout/sessions/' . $checkout_session_id, [], null, 'GET' )
+			->willReturn(
+				$this->array_to_object(
+					[
+						'id'       => $checkout_session_id,
+						'status'   => 'complete',
+						'currency' => 'usd',
+					]
+				)
+			);
+
+		$formatted_total = '$20.00';
+		$this->assertSame( $formatted_total, $this->mock_gateway->add_converted_currency_information( $formatted_total, $order ) );
+
+		// Simulate the cached session expiring before the order is rendered again.
+		WC_Stripe_Database_Cache::delete( 'checkout_session_' . $checkout_session_id );
+		$reloaded_order = wc_get_order( $order->get_id() );
+
+		$this->assertSame( $formatted_total, $this->mock_gateway->add_converted_currency_information( $formatted_total, $reloaded_order ) );
+		$this->assertTrue( $order_helper->is_stripe_presentment_details_unavailable( $reloaded_order ) );
+		$this->assertEmpty( $order_helper->get_stripe_presentment_currency( $reloaded_order ) );
+		$this->assertEmpty( $order_helper->get_stripe_presentment_amount( $reloaded_order ) );
+	}
+
+	/**
+	 * Data provider for checkout session lookups that must not stop later presentment lookups.
+	 *
+	 * @return array<string, array{array<string, mixed>|null}>
+	 */
+	public function provide_presentment_lookups_that_are_retried(): array {
+		return [
+			'open session'           => [
+				[
+					'id'     => 'cs_test_presentment_retry',
+					'status' => 'open',
+				],
+			],
+			'session status unknown' => [
+				[
+					'id' => 'cs_test_presentment_retry',
+				],
+			],
+			'Stripe error response'  => [
+				[
+					'error' => [
+						'message' => 'No such checkout.session',
+					],
+				],
+			],
+			'request exception'      => [ null ],
+		];
+	}
+
+	/**
+	 * Only a completed session marks the order, so open sessions and failed lookups are retried.
+	 *
+	 * @dataProvider provide_presentment_lookups_that_are_retried
+	 *
+	 * @param array<string, mixed>|null $response The Stripe response, or null when the request throws.
+	 * @return void
+	 */
+	public function test_add_converted_currency_information_retries_presentment_lookup_when_session_is_not_complete( ?array $response ): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );
+		$order->save();
+
+		$checkout_session_id = 'cs_test_presentment_retry';
+		$order_helper        = WC_Stripe_Order_Helper::get_instance();
+		$order_helper->update_stripe_checkout_session_id( $order, $checkout_session_id );
+		$order->save();
+		WC_Stripe_Database_Cache::delete( 'checkout_session_' . $checkout_session_id );
+
+		$expectation = $this->mock_gateway
+			->expects( $this->exactly( 2 ) )
+			->method( 'stripe_request' );
+		if ( null === $response ) {
+			$expectation->willThrowException( new WC_Stripe_Exception( 'Connection error' ) );
+		} else {
+			$expectation->willReturn( $this->array_to_object( $response ) );
+		}
+
+		$formatted_total = '$20.00';
+		$this->assertSame( $formatted_total, $this->mock_gateway->add_converted_currency_information( $formatted_total, $order ) );
+
+		WC_Stripe_Database_Cache::delete( 'checkout_session_' . $checkout_session_id );
+		$reloaded_order = wc_get_order( $order->get_id() );
+
+		$this->assertSame( $formatted_total, $this->mock_gateway->add_converted_currency_information( $formatted_total, $reloaded_order ) );
+		$this->assertFalse( $order_helper->is_stripe_presentment_details_unavailable( $reloaded_order ) );
+
+		WC_Stripe_Database_Cache::delete( 'checkout_session_' . $checkout_session_id );
+	}
+
+	/**
 	 * Data provider for page-context filters used by add_converted_currency_information.
 	 *
 	 * @return array<string, array{string}>
