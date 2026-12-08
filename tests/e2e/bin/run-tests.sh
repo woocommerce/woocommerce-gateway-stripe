@@ -31,10 +31,7 @@ for arg in "$@"; do
 	fi
 done
 
-# Without -f, compose would read whatever compose file sits in the cwd (the
-# dev-site one at the repo root) and only match "wordpress" by coincidence of
-# both files naming the service that.
-if [[ "wordpress" != "$(CWD="$CWD" docker compose -p "$E2E_COMPOSE_PROJECT" -f "$E2E_ROOT/env/docker-compose.yml" ps --services --filter "status=running" 2>/dev/null | grep wordpress)" ]]; then
+if [[ "wordpress" != "$(docker compose -p "$E2E_COMPOSE_PROJECT" ps --services --filter "status=running" | grep wordpress)" ]]; then
 	error "Docker E2E containers are not running, please start them with 'npm run test:e2e-up' or 'npm run test:e2e-setup' and try again."
 	exit 1
 fi
