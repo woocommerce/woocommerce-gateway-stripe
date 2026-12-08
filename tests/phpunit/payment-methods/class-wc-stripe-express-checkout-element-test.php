@@ -163,9 +163,8 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * The notice is injected without a sanitizer, so a translation must not be able to
-	 * introduce anything but the checkout link, and a store with no resolvable checkout
-	 * URL must not get a self-linking empty anchor.
+	 * The notice is injected without a sanitizer, so it must link to the filtered checkout
+	 * URL, and a store with no resolvable checkout URL must not get a self-linking empty anchor.
 	 *
 	 * @dataProvider provide_go_to_checkout_hardening
 	 * @param string $checkout_url What the checkout URL filter returns.
@@ -174,6 +173,37 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 	 * @return void
 	 */
 	public function test_javascript_params_hardens_the_go_to_checkout_notice( $checkout_url, $translation, $expected ) {
+		$this->assertEqualHTML( $expected, $this->get_go_to_checkout_notice( $checkout_url, $translation ) );
+	}
+
+	/**
+	 * A hostile translation must not get any markup through besides the checkout link.
+	 *
+	 * @return void
+	 */
+	public function test_javascript_params_strips_markup_from_a_hostile_go_to_checkout_translation() {
+		$notice = $this->get_go_to_checkout_notice(
+			'https://example.com/checkout/',
+			'Go %1$shere%2$s <img src=x onerror="alert(1)"><script>alert(1)</script>'
+		);
+
+		$this->assertContains(
+			$notice,
+			[
+				'Go <a href="https://example.com/checkout/">here</a> alert(1)', // WP < 7.2 keeps the script's text.
+				'Go <a href="https://example.com/checkout/">here</a> ',         // WP 7.2+ drops it.
+			]
+		);
+	}
+
+	/**
+	 * Builds the go-to-checkout notice with the checkout URL and the notice's translation filtered.
+	 *
+	 * @param string $checkout_url What the checkout URL filter returns.
+	 * @param string $translation  What the translation filter returns for the sentence.
+	 * @return string
+	 */
+	private function get_go_to_checkout_notice( $checkout_url, $translation ) {
 		$ajax_handler = $this->getMockBuilder( WC_Stripe_Express_Checkout_Ajax_Handler::class )
 			->disableOriginalConstructor()
 			->getMock();
@@ -200,7 +230,7 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 
 		try {
 			$element = new WC_Stripe_Express_Checkout_Element( $ajax_handler, $helper );
-			$this->assertSame( $expected, $element->javascript_params()['i18n']['go_to_checkout'] );
+			return $element->javascript_params()['i18n']['go_to_checkout'];
 		} finally {
 			remove_filter( 'gettext', $translation_filter, 10 );
 			remove_filter( 'woocommerce_get_checkout_url', $checkout_url_filter );
@@ -216,7 +246,6 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 		$sentence = 'Please go to the %1$scheckout page%2$s, fill in the required fields, and complete your order from there.';
 
 		return [
-			// kses re-encodes esc_url's &#038; as &amp;; both decode to a literal &.
 			'links to the filtered checkout URL' => [
 				'https://example.com/store/custom-checkout/?one=1&two=2',
 				$sentence,
@@ -226,11 +255,6 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 				'',
 				$sentence,
 				'Please go to the checkout page, fill in the required fields, and complete your order from there.',
-			],
-			'hostile translation is stripped'    => [
-				'https://example.com/checkout/',
-				'Go %1$shere%2$s <img src=x onerror="alert(1)"><script>alert(1)</script>',
-				'Go <a href="https://example.com/checkout/">here</a> alert(1)',
 			],
 		];
 	}
