@@ -1853,7 +1853,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Unlinks the order's stored Checkout Session before a new payment attempt, unless its payment may still succeed.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order $order                  The order being paid.
 	 * @param string   $replacement_session_id The Checkout Session about to be linked, if any.
@@ -1922,7 +1922,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Retrieves a Checkout Session from Stripe, returning the raw response, which may be an error.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param string $checkout_session_id Stripe Checkout Session ID.
 	 * @return mixed The Stripe response.
@@ -1939,7 +1939,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Checks whether Stripe reports the Checkout Session as missing on the connected account.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param string $checkout_session_id Stripe Checkout Session ID.
 	 * @param mixed  $response            Stripe's response for the session.
@@ -1959,7 +1959,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Builds the response for a new payment attempt turned away because an earlier one may still succeed.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @return array The failure response.
 	 */
@@ -1973,7 +1973,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Expires a remote Checkout Session that is still open, so it can no longer take a payment.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param string $checkout_session_id Stripe Checkout Session ID.
 	 * @param mixed  $checkout_session    The session as already retrieved from Stripe, or null to retrieve it here.
@@ -2025,7 +2025,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	 * processing, and a failed one leaves it completed as well. Only the PaymentIntent tells the two
 	 * apart, so anything other than a confirmed failure counts as "may still succeed".
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param object   $checkout_session The completed Checkout Session, already validated by `expire_checkout_session_if_open()`.
 	 * @param WC_Order $order            The order being paid.
@@ -2068,7 +2068,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Returns the status of a completed Checkout Session's PaymentIntent.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param string $intent_id The PaymentIntent ID from the session.
 	 * @return string The PaymentIntent status.
@@ -2339,7 +2339,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	 * Expiring the Session is what stops it charging in that case, so a Session that cannot be
 	 * shown to be expired or completed fails the request rather than answering success.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param string   $checkout_session_id The Checkout Session ID the checkout page submitted.
 	 * @param WC_Order $order               The already-paid order.
@@ -2373,7 +2373,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	 * the shopper (for example an open 3D Secure challenge) is not handled here: it does not block
 	 * the session, and can still complete after it.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order $order The pending order being paid.
 	 * @return stdClass|null The earlier intent when it paid for the order, so no session may be linked; null otherwise.
