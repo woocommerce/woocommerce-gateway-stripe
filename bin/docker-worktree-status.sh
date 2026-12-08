@@ -77,8 +77,8 @@ for worktree_path in "${worktrees[@]}"; do
         fi
     fi
 
-    # The main checkout uses the historical e2e defaults even before
-    # worktree:setup has written them to its .env.
+    # The main checkout runs e2e on the defaults and never claims a stack in
+    # its .env, so there is nothing to read for it.
     if [[ -z "$e2e_project" && "$worktree_path" == "$MAIN_CHECKOUT" ]]; then
         e2e_project="$E2E_DEFAULT_COMPOSE_PROJECT"
         [[ -z "$e2e_port" ]] && e2e_port="$E2E_DEFAULT_WP_PORT"

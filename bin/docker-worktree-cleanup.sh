@@ -60,16 +60,14 @@ fi
 
 # Tear down this worktree's e2e Docker stack (wordpress + mysql + stripe-listener
 # and its named volume). `docker compose -p <project> down` locates containers by
-# their project label, so no compose file is needed here. A worktree .env that
-# still holds the main-checkout default project means it was copied from the main
-# checkout — tearing that project down would kill the main checkout's stack, so
-# skip it (worktree:setup warns about such .env files).
+# their project label, so no compose file is needed here. Only a stack this
+# worktree claimed in .env is its own to remove: no claim means it never ran
+# e2e, and the main-checkout default project means the .env was copied from the
+# main checkout, whose stack that teardown would kill.
 . "$(dirname "${BASH_SOURCE[0]}")/../tests/e2e/bin/e2e-stack-defaults.sh"
-. "$(dirname "${BASH_SOURCE[0]}")/../tests/e2e/bin/worktree-env.sh"
 if [[ -z "$E2E_COMPOSE_PROJECT" ]]; then
-    E2E_COMPOSE_PROJECT="$E2E_DEFAULT_COMPOSE_PROJECT-$(sanitize_worktree_id "$WORKTREE_ID")"
-fi
-if [[ "$E2E_COMPOSE_PROJECT" == "$E2E_DEFAULT_COMPOSE_PROJECT" ]]; then
+    echo "No e2e stack reserved for this worktree, skipping e2e teardown."
+elif [[ "$E2E_COMPOSE_PROJECT" == "$E2E_DEFAULT_COMPOSE_PROJECT" ]]; then
     echo "Skipping e2e stack teardown: E2E_COMPOSE_PROJECT is the main-checkout default ($E2E_DEFAULT_COMPOSE_PROJECT)."
 else
     if [[ -n "$(docker compose -p "$E2E_COMPOSE_PROJECT" ps -a -q 2>/dev/null)" ]]; then

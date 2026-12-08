@@ -11,7 +11,7 @@ if [[ "$*" == *"--base_url"* ]]; then
 	exit
 fi
 
-require_isolated_e2e_stack
+use_isolated_e2e_stack
 
 # If no --base_url received, run the tests against the E2E docker containers.
 
