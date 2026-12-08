@@ -55,7 +55,7 @@ class WC_Stripe_Feature_Flags {
 	 * them without opting in. The flag lets a patch release turn them off quickly if they cause problems.
 	 *
 	 * @var string
-	 * @since x.x.x
+	 * @since 11.3.0
 	 */
 	public const ORDER_RECONCILIATION_FEATURE_FLAG_NAME = '_wcstripe_feature_order_reconciliation';
 
@@ -63,7 +63,7 @@ class WC_Stripe_Feature_Flags {
 	 * Feature flag for tracking Stripe events and processing the ones Stripe failed to deliver.
 	 *
 	 * @var string
-	 * @since x.x.x
+	 * @since 11.3.0
 	 */
 	public const EVENT_RECONCILIATION_FEATURE_FLAG_NAME = '_wcstripe_feature_event_reconciliation';
 
@@ -312,7 +312,7 @@ class WC_Stripe_Feature_Flags {
 	 *
 	 * On by default, see ORDER_RECONCILIATION_FEATURE_FLAG_NAME.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @return bool True if enabled, false otherwise.
 	 */
 	public static function is_order_reconciliation_enabled(): bool {
@@ -322,7 +322,7 @@ class WC_Stripe_Feature_Flags {
 	/**
 	 * Whether Stripe events are tracked, and the ones Stripe failed to deliver are processed.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @return bool True if enabled, false otherwise.
 	 */

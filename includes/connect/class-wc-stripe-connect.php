@@ -549,7 +549,7 @@ if ( ! class_exists( 'WC_Stripe_Connect' ) ) {
 		 * Local disconnection can proceed on failure, but the caller must surface any
 		 * unconfirmed revocations before the credentials needed to retry are cleared.
 		 *
-		 * @since x.x.x
+		 * @since 11.3.0
 		 *
 		 * @return array<string, bool> Whether revocation was confirmed for the current Connect mode.
 		 */

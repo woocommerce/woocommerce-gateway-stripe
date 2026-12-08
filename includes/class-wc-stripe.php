@@ -110,7 +110,7 @@ class WC_Stripe {
 	/**
 	 * Webhook settings.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @var WC_Stripe_Webhook_Settings
 	 */
@@ -126,7 +126,7 @@ class WC_Stripe {
 	/**
 	 * Request-scoped checkout state. Use {@see get_checkout_state()} to access it.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @var WC_Stripe_Checkout_State|null
 	 */
@@ -543,7 +543,7 @@ class WC_Stripe {
 	/**
 	 * Records a Tracks event for a change of the installed plugin version, including downgrades.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param mixed $previous_version The previously stored `wc_stripe_version` option value.
 	 * @return void
@@ -1191,7 +1191,7 @@ class WC_Stripe {
 	/**
 	 * Returns the checkout state for the current request.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @return WC_Stripe_Checkout_State
 	 */

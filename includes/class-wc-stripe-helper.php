@@ -92,7 +92,7 @@ class WC_Stripe_Helper {
 	/**
 	 * Keep shared checkout settings available without requiring a particular checkout UI bundle.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @return void
 	 */
 	public static function register_checkout_settings_script() {
@@ -1369,7 +1369,7 @@ class WC_Stripe_Helper {
 	/**
 	 * Checkout forms can be rendered by templates independently of the current post's content.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @return bool
 	 */
 	public static function should_load_classic_checkout_scripts(): bool {
