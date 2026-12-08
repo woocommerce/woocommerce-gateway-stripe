@@ -293,6 +293,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 		}
 
 		$this->assertSame( $expected_success, $response['success'] );
+		$this->assertSame( $expected_success ? [ 'pi_authorized' ] : [], $session->get( 'wc_stripe_created_payment_intent_ids', [] ) );
 
 		if ( $expected_success ) {
 			$this->assertSame( 'pi_authorized', $response['data']['id'] );

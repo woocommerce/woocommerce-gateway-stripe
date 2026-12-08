@@ -13,6 +13,22 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class WC_Stripe_Intent_Controller {
 	/**
+	 * Session key for the payment intents this shopper's checkout created for methods without deferred intents.
+	 *
+	 * @since x.x.x
+	 * @var string
+	 */
+	protected const CREATED_PAYMENT_INTENTS_SESSION_KEY = 'wc_stripe_created_payment_intent_ids';
+
+	/**
+	 * How many of the shopper's most recent intents the session remembers.
+	 *
+	 * @since x.x.x
+	 * @var int
+	 */
+	protected const MAX_REMEMBERED_PAYMENT_INTENTS = 10;
+
+	/**
 	 * Holds an instance of the gateway class.
 	 *
 	 * @since 4.2.0
@@ -369,7 +385,10 @@ class WC_Stripe_Intent_Controller {
 				}
 			}
 
-			wp_send_json_success( $this->create_payment_intent( $order_id, $payment_method_type ), 200 );
+			$payment_intent = $this->create_payment_intent( $order_id, $payment_method_type );
+			$this->remember_created_payment_intent( $payment_intent['id'] );
+
+			wp_send_json_success( $payment_intent, 200 );
 		} catch ( Exception $e ) {
 			WC_Stripe_Logger::error( 'Create payment intent error.', [ 'error_message' => $e->getMessage() ] );
 			// Send back error so it can be displayed to the customer.
@@ -760,6 +779,39 @@ class WC_Stripe_Intent_Controller {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Remembers a payment intent created for this shopper's checkout, so a later update can trust its amount to be stale
+	 * rather than foreign.
+	 *
+	 * @param mixed $intent_id The created payment intent's ID.
+	 * @return void
+	 */
+	private function remember_created_payment_intent( $intent_id ): void {
+		if ( ! is_string( $intent_id ) || '' === $intent_id || ! WC()->session instanceof WC_Session ) {
+			return;
+		}
+
+		$intent_ids   = $this->get_created_payment_intent_ids();
+		$intent_ids[] = $intent_id;
+
+		WC()->session->set( self::CREATED_PAYMENT_INTENTS_SESSION_KEY, array_slice( array_unique( $intent_ids ), -self::MAX_REMEMBERED_PAYMENT_INTENTS ) );
+	}
+
+	/**
+	 * Returns the payment intents this shopper's checkout created, oldest first.
+	 *
+	 * @return string[]
+	 */
+	private function get_created_payment_intent_ids(): array {
+		if ( ! WC()->session instanceof WC_Session ) {
+			return [];
+		}
+
+		$intent_ids = WC()->session->get( self::CREATED_PAYMENT_INTENTS_SESSION_KEY, [] );
+
+		return is_array( $intent_ids ) ? array_values( array_filter( $intent_ids, 'is_string' ) ) : [];
 	}
 
 	/**
