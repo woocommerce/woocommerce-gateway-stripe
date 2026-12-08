@@ -221,7 +221,8 @@ class WC_Stripe_Subscription_Billing_Test extends WP_UnitTestCase {
 		$saved_subscription = new WC_Subscription( $this->subscription->get_id() );
 		$this->assertSame( $expected_update ? 'new@example.com' : 'old@example.com', $saved_subscription->get_billing_email() );
 		$this->assertSame( $this->customer_billing, ( new WC_Customer( $this->customer_id ) )->get_billing() );
-		$this->assertSame( $expected_pending ? 'seti_current' : '', $saved_subscription->get_meta( '_wc_stripe_billing_update_intent' ) );
+		$expected_marker = 'error' === $status ? 'seti_older_attempt' : ( $expected_pending ? 'seti_current' : '' );
+		$this->assertSame( $expected_marker, $saved_subscription->get_meta( '_wc_stripe_billing_update_intent' ) );
 	}
 
 	public function provide_payment_changes(): array {

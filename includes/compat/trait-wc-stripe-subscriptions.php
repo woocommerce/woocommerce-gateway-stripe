@@ -320,10 +320,6 @@ trait WC_Stripe_Subscriptions_Trait {
 
 		$is_express_checkout_submission = '' !== $express_checkout_type;
 
-		// A later attempt must invalidate any earlier request still awaiting authentication.
-		$subscription->delete_meta_data( '_wc_stripe_billing_update_intent' );
-		$subscription->save_meta_data();
-
 		// ECE confirms before the shopper sees the "update all subscriptions"
 		// checkbox, so its default-checked state can't be treated as consent.
 		if ( $is_express_checkout_submission ) {
@@ -363,6 +359,10 @@ trait WC_Stripe_Subscriptions_Trait {
 					$selected_payment_type
 				);
 			}
+
+			// A later accepted attempt must invalidate any earlier request still awaiting authentication.
+			$subscription->delete_meta_data( '_wc_stripe_billing_update_intent' );
+			$subscription->save_meta_data();
 
 			$redirect           = $this->get_return_url( $subscription );
 			$new_payment_method = $this->get_upe_gateway_id_for_order( $upe_payment_method );
