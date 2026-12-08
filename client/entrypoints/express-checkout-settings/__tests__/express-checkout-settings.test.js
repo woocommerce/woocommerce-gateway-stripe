@@ -139,6 +139,24 @@ describe( 'ExpressCheckoutSettingsSection', () => {
 		).toBeInTheDocument();
 	} );
 
+	it.each( [
+		[ 'apple_pay', 'Enable Apple Pay to see the preview.' ],
+		[ 'google_pay', 'Enable Google Pay to see the preview.' ],
+	] )(
+		'passes a wallet-specific disabled preview message for %s',
+		( wallet, disabledMessage ) => {
+			useApplePayEnabledSettings.mockReturnValue( [ false, jest.fn() ] );
+			render( <ExpressCheckoutSettingsSection wallet={ wallet } /> );
+
+			expect( ExpressCheckoutPreview.mock.calls.at( -1 )[ 0 ] ).toEqual(
+				expect.objectContaining( {
+					isExpressCheckoutEnabled: false,
+					disabledMessage,
+				} )
+			);
+		}
+	);
+
 	it( 'triggers the hooks when the settings are being interacted with', async () => {
 		const setButtonTypeMock = jest.fn();
 		const setButtonSizeMock = jest.fn();

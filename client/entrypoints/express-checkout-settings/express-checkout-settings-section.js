@@ -218,6 +218,14 @@ const ExpressCheckoutSettingsSection = ( {
 								size={ size }
 								requireExpressCheckoutEnabled
 								isExpressCheckoutEnabled={ wallet.enabled }
+								disabledMessage={ sprintf(
+									/* translators: %s: wallet name (Apple Pay or Google Pay). */
+									__(
+										'Enable %s to see the preview.',
+										'woocommerce-gateway-stripe'
+									),
+									wallet.label
+								) }
 								errorMessage={ sprintf(
 									/* translators: %s: wallet name (Apple Pay or Google Pay). */
 									__(
