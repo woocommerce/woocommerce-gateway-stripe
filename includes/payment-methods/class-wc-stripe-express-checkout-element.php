@@ -630,7 +630,7 @@ class WC_Stripe_Express_Checkout_Element {
 	/**
 	 * Blocks render their own express buttons, but classic forms can share the same page.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @return bool
 	 */
 	private function should_load_classic_express_checkout_script(): bool {

@@ -52,8 +52,8 @@ class WC_Stripe_Payment_Method_Configurations {
 	/**
 	 * The cache key tracking whether the latest PMC fetch failed during the active cooldown window.
 	 *
-	 * @since x.x.x
-	 * @version x.x.x
+	 * @since 11.3.0
+	 * @version 11.3.0
 	 * @var string
 	 */
 	public const FETCH_FAILURE_COOLDOWN_CACHE_KEY = 'payment_method_config_fetch_failure_cooldown';
@@ -116,8 +116,8 @@ class WC_Stripe_Payment_Method_Configurations {
 	/**
 	 * Checks whether a payment method configuration is currently available in cache.
 	 *
-	 * @since x.x.x
-	 * @version x.x.x
+	 * @since 11.3.0
+	 * @version 11.3.0
 	 *
 	 * @return bool
 	 */
@@ -163,8 +163,8 @@ class WC_Stripe_Payment_Method_Configurations {
 	/**
 	 * Keep the fallback selections current without overwriting edits awaiting migration.
 	 *
-	 * @since x.x.x
-	 * @version x.x.x
+	 * @since 11.3.0
+	 * @version 11.3.0
 	 * @param mixed $configuration Payment method configuration returned by Stripe.
 	 */
 	private static function sync_payment_methods_to_settings( $configuration ): void {

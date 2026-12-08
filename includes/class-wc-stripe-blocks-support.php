@@ -558,7 +558,7 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 	 * Maybe update the Stripe checkout state tracking to know that we're processing a store API checkout.
 	 * The state is only updated when we have a Stripe payment method.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param PaymentContext $context Holds context for the payment.
 	 * @return void
