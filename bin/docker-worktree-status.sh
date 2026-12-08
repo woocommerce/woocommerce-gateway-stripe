@@ -152,8 +152,9 @@ while IFS=$'\t' read -r project workdir; do
 
     if [[ -n "$workdir" && -d "$workdir" ]]; then
         owned_by_us=false
+        # The label holds the compose file's directory, not the worktree root.
         for worktree_path in "${worktrees[@]}"; do
-            [[ "$workdir" == "$worktree_path" ]] && owned_by_us=true && break
+            [[ "$workdir" == "$worktree_path/tests/e2e/env" ]] && owned_by_us=true && break
         done
         # An existing directory outside this repo's worktrees owns its stack.
         [[ "$owned_by_us" == "false" ]] && continue
