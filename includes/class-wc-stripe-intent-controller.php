@@ -633,13 +633,17 @@ class WC_Stripe_Intent_Controller {
 
 		$selected_payment_type = '' !== $selected_upe_payment_type ? $selected_upe_payment_type : null;
 		$intent                = $intent_id;
+		$intent_to_validate    = $intent_id;
 		if ( '' !== $intent_id ) {
-			$intent = $this->retrieve_intent( $intent_id ) ?? $intent_id;
-			if ( is_object( $intent ) && empty( $intent->error ) ) {
-				$this->maybe_release_stale_order_intent( $order, $intent, $selected_payment_type );
+			$intent             = $this->retrieve_intent( $intent_id ) ?? $intent_id;
+			$intent_to_validate = $this->with_amount_reconciled_to_order( $intent, $order );
+			if ( is_object( $intent_to_validate ) && empty( $intent_to_validate->error ) ) {
+				// Releasing the stored intent must judge the new one exactly as validation does, or the
+				// stored intent is kept and the new one is rejected for not being the order's.
+				$this->maybe_release_stale_order_intent( $order, $intent_to_validate, $selected_payment_type );
 			}
 		}
-		$order_helper->validate_intent_for_order( $order, $this->with_amount_reconciled_to_order( $intent, $order ), $selected_payment_type );
+		$order_helper->validate_intent_for_order( $order, $intent_to_validate, $selected_payment_type );
 
 		$gateway  = $this->get_upe_gateway();
 		$amount   = $order->get_total();
