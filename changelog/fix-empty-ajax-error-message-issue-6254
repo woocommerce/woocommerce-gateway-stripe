@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Prevent an empty user-facing error when saving a confirmed intent
