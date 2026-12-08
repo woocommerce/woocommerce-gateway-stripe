@@ -5454,7 +5454,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 
 	private function is_wallet_enabled( string $wallet ): bool {
 		// Apply the existing form default without seeding the optional wallet keys.
-		$this->get_option( 'express_checkout' );
+		$this->settings['express_checkout'] = $this->get_option( 'express_checkout' );
 		if ( ! WC_Stripe_Payment_Method_Configurations::is_enabled() ) {
 			return true === WC_Stripe_Payment_Method_Configurations::get_saved_wallet_settings( $this->settings )[ $wallet ];
 		}
