@@ -1899,6 +1899,7 @@ class WC_Stripe_Express_Checkout_Helper_Test extends WP_UnitTestCase {
 		return [
 			'Sofia City in Bulgarian capitals'    => [ 'СОФИЯ', 'BG-22' ],
 			'Sofia City in Bulgarian'             => [ 'София', 'BG-22' ],
+			'Sofia City with the city suffix'     => [ 'София-град', 'BG-22' ],
 			'Sofia City as English province name' => [ 'Sofia City Province', 'BG-22' ],
 			'Sofia Province in Bulgarian'         => [ 'Софийска област', 'BG-23' ],
 			'Sofia Province in English'           => [ 'Sofia Province', 'BG-23' ],

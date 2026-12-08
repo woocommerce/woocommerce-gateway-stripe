@@ -38,6 +38,7 @@ class WC_Stripe_Express_Checkout_Button_States {
 	 *    - [0] = code (string)
 	 *    - [1] = name (string)
 	 *    - [2] = localName (string|null)
+	 *    - [3...] = other names wallets are known to send (string), optional
 	 *
 	 * @var array
 	 */
@@ -116,7 +117,7 @@ class WC_Stripe_Express_Checkout_Button_States {
 			'BG-19' => [ 'Silistra Province', 'Silistra', 'Силистра' ],
 			'BG-20' => [ 'Sliven Province', 'Sliven', 'Сливен' ],
 			'BG-21' => [ 'Smolyan Province', 'Smolyan', 'Смолян' ],
-			'BG-22' => [ 'Sofia City Province', 'Sofia', 'София' ],
+			'BG-22' => [ 'Sofia City Province', 'Sofia', 'София', 'София-град' ],
 			'BG-23' => [ 'Sofia Province', 'Sofia District', 'Софийска област' ],
 			'BG-24' => [ 'Stara Zagora Province', 'Stara Zagora', 'Стара Загора' ],
 			'BG-25' => [ 'Targovishte Province', 'Targovishte', 'Търговище' ],
