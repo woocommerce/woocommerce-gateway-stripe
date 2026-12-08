@@ -1522,8 +1522,7 @@ class WC_Stripe_Express_Checkout_Helper {
 
 		$sanitized_state_string = $this->sanitize_string( $state );
 		foreach ( $pr_states[ $country ] as $wc_state_abbr => $pr_state ) {
-			// Wallets send the same state under different names (Sofia City arrives as "София" or "София-град"),
-			// so compare against every name listed for it, not only the code, name and localName.
+			// Check if the input state matches any of the known aliases.
 			foreach ( $pr_state as $pr_state_name ) {
 				if ( ! empty( $pr_state_name ) && $sanitized_state_string === $this->sanitize_string( $pr_state_name ) ) {
 					return $wc_state_abbr;
