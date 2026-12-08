@@ -22,18 +22,13 @@ jobs:
       - id: detect
         uses: ./.github/actions/detect-code-changes
 
-  test:
+  # Build the plugin once and hand the output to the e2e matrix jobs as an artifact.
+  build:
+    name: Build plugin
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      max-parallel: 10
-      matrix:
-        project: ['default', 'express-checkout-link', 'isk', 'acss', 'optimized-checkout', 'adaptive-pricing', 'blik', 'becs']
-
-    name: E2E - ${{ matrix.project }} WP=latest, WC=latest, PHP=7.4
+    timeout-minutes: 10
     steps:
       - name: Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,9 +50,83 @@ jobs:
           key: ${{ runner.os }}-vendor-${{ hashFiles('composer.lock') }}
 
       - name: Install composer dependencies
-        if: ${{ steps.composer-cache.outputs.cache-hit == false }}
+        if: ${{ steps.composer-cache.outputs.cache-hit != 'true' }}
         shell: bash
         run: composer install --no-progress
+
+      # Node
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Cache Node deps
+        id: node-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ./node_modules
+            ~/.cache/ms-playwright
+          key: ${{ runner.os }}-node_modules-${{ hashFiles('package-lock.json') }}
+
+      - name: Install node dependencies
+        if: ${{ steps.node-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: npm ci
+
+      # Build
+
+      - name: Build plugin package
+        shell: bash
+        run: npm run build
+
+      # Note that we store the vendor/ directory from the build processs for use in the e2e jobs.
+      - name: Upload plugin build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: e2e-plugin-build
+          path: |
+            ./build
+            ./assets
+            ./release/woocommerce-gateway-stripe/vendor
+          if-no-files-found: error
+          retention-days: 5
+          # "Re-run all jobs" re-runs this job within the same run, where artifact names must be unique.
+          overwrite: true
+
+  test:
+    needs: [changes, build]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 18
+      matrix:
+        # Run every project under a classic theme (storefront) and a block theme (purple).
+        theme: ['storefront', 'purple']
+        project: ['default', 'express-checkout-link', 'isk', 'acss', 'optimized-checkout', 'optimized-checkout-link-off', 'adaptive-pricing', 'blik', 'becs']
+
+    name: E2E - ${{ matrix.project }} (${{ matrix.theme }}) WP=latest, WC=latest, PHP=7.4
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download plugin build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-plugin-build
+          path: .
+
+      # PHP
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2.40.0
+        with:
+          php-version: 7.4
+          tools: composer
+          coverage: none
 
       # Node
 
@@ -80,12 +149,13 @@ jobs:
         shell: bash
         run: npm ci
 
-      # Build
-
-      - name: Build plugin package
+      # Run after `npm ci`, as that triggers `composer install`, which
+      # would re-populate the vendor/ directory with development dependencies.
+      - name: Use production vendor directory from the plugin build
         shell: bash
         run: |
-          npm run build
+          rm -rf ./vendor
+          cp -R ./release/woocommerce-gateway-stripe/vendor ./vendor
 
       # E2E test environment
 
@@ -93,30 +163,34 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.E2E_GH_TOKEN }}
-          STRIPE_PUB_KEY: ${{ matrix.project == 'blik' && secrets.E2E_STRIPE_PUBLISHABLE_KEY_PL || matrix.project == 'becs' && secrets.E2E_STRIPE_PUBLISHABLE_KEY_AU || secrets.E2E_STRIPE_PUBLISHABLE_KEY }}
-          STRIPE_SECRET_KEY: ${{ matrix.project == 'blik' && secrets.E2E_STRIPE_SECRET_KEY_PL || matrix.project == 'becs' && secrets.E2E_STRIPE_SECRET_KEY_AU || secrets.E2E_STRIPE_SECRET_KEY }}
+          E2E_PROJECT: ${{ matrix.project }}
+          STRIPE_PUB_KEY: ${{ matrix.project == 'optimized-checkout-link-off' && secrets.E2E_STRIPE_PUBLISHABLE_KEY_LINK_OFF || matrix.project == 'blik' && secrets.E2E_STRIPE_PUBLISHABLE_KEY_PL || matrix.project == 'becs' && secrets.E2E_STRIPE_PUBLISHABLE_KEY_AU || secrets.E2E_STRIPE_PUBLISHABLE_KEY }}
+          STRIPE_SECRET_KEY: ${{ matrix.project == 'optimized-checkout-link-off' && secrets.E2E_STRIPE_SECRET_KEY_LINK_OFF || matrix.project == 'blik' && secrets.E2E_STRIPE_SECRET_KEY_PL || matrix.project == 'becs' && secrets.E2E_STRIPE_SECRET_KEY_AU || secrets.E2E_STRIPE_SECRET_KEY }}
+          WP_THEME: ${{ matrix.theme }}
         run: npm run test:e2e-setup
 
       - name: Upload e2e setup logs
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: E2E-${{ matrix.project }}-WP_latest-WC_latest-setup-logs
+          name: E2E-${{ matrix.project }}-${{ matrix.theme }}-WP_latest-WC_latest-setup-logs
           path: tests/e2e/e2e-setup.log
           if-no-files-found: ignore
           retention-days: 7
 
       - name: Run E2E tests
         env:
-          STRIPE_PUB_KEY: ${{ matrix.project == 'blik' && secrets.E2E_STRIPE_PUBLISHABLE_KEY_PL || matrix.project == 'becs' && secrets.E2E_STRIPE_PUBLISHABLE_KEY_AU || secrets.E2E_STRIPE_PUBLISHABLE_KEY }}
-          STRIPE_SECRET_KEY: ${{ matrix.project == 'blik' && secrets.E2E_STRIPE_SECRET_KEY_PL || matrix.project == 'becs' && secrets.E2E_STRIPE_SECRET_KEY_AU || secrets.E2E_STRIPE_SECRET_KEY }}
+          STRIPE_PUB_KEY: ${{ matrix.project == 'optimized-checkout-link-off' && secrets.E2E_STRIPE_PUBLISHABLE_KEY_LINK_OFF || matrix.project == 'blik' && secrets.E2E_STRIPE_PUBLISHABLE_KEY_PL || matrix.project == 'becs' && secrets.E2E_STRIPE_PUBLISHABLE_KEY_AU || secrets.E2E_STRIPE_PUBLISHABLE_KEY }}
+          STRIPE_SECRET_KEY: ${{ matrix.project == 'optimized-checkout-link-off' && secrets.E2E_STRIPE_SECRET_KEY_LINK_OFF || matrix.project == 'blik' && secrets.E2E_STRIPE_SECRET_KEY_PL || matrix.project == 'becs' && secrets.E2E_STRIPE_SECRET_KEY_AU || secrets.E2E_STRIPE_SECRET_KEY }}
         run: npm run test:e2e-run -- --project=${{ matrix.project }}
 
-      - name: Upload E2E-${{ matrix.project }}-WP_latest-WC_latest-results
-        if: ${{ failure() }}
+      - name: Upload E2E-${{ matrix.project }}-${{ matrix.theme }}-WP_latest-WC_latest-results
+        # cancelled() keeps results from jobs killed by timeout-minutes while the E2E
+        # suite is flaky; drop it once the tests pass reliably.
+        if: ${{ failure() || cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: E2E-${{ matrix.project }}-WP_latest-WC_latest-results
+          name: E2E-${{ matrix.project }}-${{ matrix.theme }}-WP_latest-WC_latest-results
           path: tests/e2e/test-results
           if-no-files-found: ignore
           retention-days: 14

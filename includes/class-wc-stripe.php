@@ -43,7 +43,12 @@ class WC_Stripe {
 	 * @return bool Whether the option was actually written (matches `update_option`).
 	 */
 	public function update_settings( array $settings ): bool {
-		return update_option( self::SETTINGS_OPTION_NAME, $settings );
+		$updated = update_option( self::SETTINGS_OPTION_NAME, $settings );
+		// A later gateway save must not put the pre-sync settings back into the option.
+		if ( $this->stripe_gateway ) {
+			$this->stripe_gateway->init_settings();
+		}
+		return $updated;
 	}
 
 	/**
@@ -103,11 +108,29 @@ class WC_Stripe {
 	public $account;
 
 	/**
+	 * Webhook settings.
+	 *
+	 * @since 11.3.0
+	 *
+	 * @var WC_Stripe_Webhook_Settings
+	 */
+	public $webhook_settings;
+
+	/**
 	 * The main Stripe gateway instance. Use get_main_stripe_gateway() to access it.
 	 *
 	 * @var null|WC_Stripe_Payment_Gateway
 	 */
 	protected $stripe_gateway = null;
+
+	/**
+	 * Request-scoped checkout state. Use {@see get_checkout_state()} to access it.
+	 *
+	 * @since 11.3.0
+	 *
+	 * @var WC_Stripe_Checkout_State|null
+	 */
+	private ?WC_Stripe_Checkout_State $checkout_state = null;
 
 	/**
 	 * Private clone method to prevent cloning of the instance of the
@@ -184,8 +207,12 @@ class WC_Stripe {
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-webhook-state.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-webhook-handler.php';
 
+		$webhook_handler = null;
 		if ( self::$instance === $this ) {
-			( new WC_Stripe_Webhook_Handler() )->register_hooks();
+			$webhook_handler = new WC_Stripe_Webhook_Handler();
+			$webhook_handler->register_hooks();
+			WC_Stripe_Event_Post_Store::get_instance()->init();
+			( new WC_Stripe_Event_Reconciler() )->init();
 		}
 
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-apple-pay-registration.php';
@@ -225,8 +252,16 @@ class WC_Stripe {
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/connect/class-wc-stripe-connect-api.php';
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-order-handler.php';
 
-		if ( self::$instance === $this ) {
-			( new WC_Stripe_Order_Handler() )->register_hooks();
+		if ( self::$instance === $this && $webhook_handler instanceof WC_Stripe_Webhook_Handler ) {
+			$order_handler = new WC_Stripe_Order_Handler();
+			$order_handler->register_hooks();
+
+			$order_reconciliation = new WC_Stripe_Order_Reconciliation( $order_handler, $webhook_handler );
+			$order_reconciliation->register_hooks();
+
+			if ( is_admin() && WC_Stripe_Feature_Flags::is_order_reconciliation_enabled() ) {
+				( new WC_Stripe_Order_Reconciliation_Admin( $order_reconciliation ) )->register_hooks();
+			}
 		}
 
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/payment-tokens/class-wc-stripe-payment-tokens.php';
@@ -243,10 +278,12 @@ class WC_Stripe {
 		}
 
 		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-account.php';
+		require_once WC_STRIPE_PLUGIN_PATH . '/includes/class-wc-stripe-webhook-settings.php';
 
-		$this->api     = new WC_Stripe_Connect_API();
-		$this->connect = new WC_Stripe_Connect( $this->api );
-		$this->account = new WC_Stripe_Account( $this->connect, 'WC_Stripe_API' );
+		$this->api              = new WC_Stripe_Connect_API();
+		$this->connect          = new WC_Stripe_Connect( $this->api );
+		$this->account          = new WC_Stripe_Account( $this->connect, 'WC_Stripe_API' );
+		$this->webhook_settings = new WC_Stripe_Webhook_Settings( 'WC_Stripe_API' );
 
 		// Guarded unlike the assignment above: the property must exist on every
 		// instance, but only the first may register the connection hooks.
@@ -460,9 +497,7 @@ class WC_Stripe {
 		add_woocommerce_inbox_variant();
 		$this->update_plugin_version();
 
-		// Add webhook reconfiguration
-		$account = self::get_instance()->account;
-		$account->maybe_reconfigure_webhooks_on_update();
+		$this->maybe_autoconfigure_webhooks();
 
 		// TODO: Remove this when we're reasonably sure most merchants have had their
 		// settings updated like this. ~80% of merchants is a good threshold.
@@ -483,6 +518,8 @@ class WC_Stripe {
 		// Try to schedule the daily async cleanup of the Stripe database cache.
 		WC_Stripe_Database_Cache::maybe_schedule_daily_async_cleanup();
 
+		( new WC_Stripe_Event_Reconciler() )->maybe_schedule_reconciliation();
+
 		// Remove lock rows left behind by requests that died while holding a lock.
 		WC_Stripe_Option_Lock::maybe_schedule_daily_cleanup();
 
@@ -495,6 +532,43 @@ class WC_Stripe {
 			$this->update_settings( $stripe_settings );
 			WC_Stripe_Logger::error( 'Settings synchronization eligibility will be re-checked after upgrade' );
 		}
+
+		if ( ! $is_new_install ) {
+			$this->record_plugin_updated_tracks_event( $previous_version );
+		}
+	}
+
+	/**
+	 * Records a Tracks event for a change of the installed plugin version, including downgrades.
+	 *
+	 * @since 11.3.0
+	 *
+	 * @param mixed $previous_version The previously stored `wc_stripe_version` option value.
+	 * @return void
+	 */
+	private function record_plugin_updated_tracks_event( $previous_version ): void {
+		// NB: we already check if tracking is enabled in record_direct_event_without_shopper_details(),
+		// but this early check avoids the account_id lookup when not necessary.
+		if ( ! WC_Stripe_Tracks::is_tracking_enabled() ) {
+			return;
+		}
+
+		$event_props = [
+			'previous_version' => is_string( $previous_version ) ? $previous_version : '',
+		];
+
+		$account_data = $this->account->get_cached_account_data();
+		if ( is_string( $account_data['id'] ?? null ) ) {
+			$event_props['account_id'] = $account_data['id'];
+		}
+
+		// install() runs on admin_init, which also fires for logged-out admin-ajax.php requests, so the
+		// first request after an update can be a shopper's. In this case, we don't want to record
+		// any details associated with the shopper.
+		WC_Stripe_Tracks::record_direct_event_without_shopper_details(
+			'wcstripe_plugin_updated',
+			WC_Stripe_Tracks::add_default_event_properties( $event_props )
+		);
 	}
 
 	/**
@@ -544,9 +618,10 @@ class WC_Stripe {
 			$stripe_settings[ WC_Stripe_Feature_Flags::UPE_CHECKOUT_FEATURE_ATTRIBUTE_NAME ] = 'yes';
 			$this->update_settings( $stripe_settings );
 
-			if ( class_exists( 'WC_Tracks' ) ) {
-				WC_Tracks::record_event( 'wcstripe_migrated_to_new_checkout_experience' );
-			}
+			WC_Stripe_Tracks::record_direct_event(
+				'wcstripe_migrated_to_new_checkout_experience',
+				WC_Stripe_Tracks::add_default_event_properties( [] )
+			);
 		}
 	}
 
@@ -562,10 +637,8 @@ class WC_Stripe {
 	 */
 	public function update_prb_location_settings() {
 		$stripe_settings = $this->get_settings();
-		$prb_locations   = isset( $stripe_settings['express_checkout_button_locations'] )
-			? $stripe_settings['express_checkout_button_locations']
-			: [];
-		if ( ! empty( $stripe_settings ) && empty( $prb_locations ) ) {
+		// An explicitly empty selection hides the buttons and must survive upgrades.
+		if ( ! empty( $stripe_settings ) && ! array_key_exists( 'express_checkout_button_locations', $stripe_settings ) ) {
 			// Use existing payment_request_button_locations if it exists.
 			if ( array_key_exists( 'payment_request_button_locations', $stripe_settings ) ) {
 				$stripe_settings['express_checkout_button_locations'] = $stripe_settings['payment_request_button_locations'];
@@ -919,7 +992,17 @@ class WC_Stripe {
 			return;
 		}
 
-		$this->account->maybe_reconfigure_webhooks_on_update( 'settings' );
+		$this->maybe_autoconfigure_webhooks();
+	}
+
+	private function maybe_autoconfigure_webhooks(): void {
+		foreach ( [ 'live', 'test' ] as $mode ) {
+			try {
+				$this->webhook_settings->maybe_autoconfigure_webhooks( $mode );
+			} catch ( Exception $e ) {
+				WC_Stripe_Logger::error( "Failed to check/reconfigure webhooks for {$mode} mode", [ 'error_message' => $e->getMessage() ] );
+			}
+		}
 	}
 
 	/**
@@ -957,7 +1040,8 @@ class WC_Stripe {
 	/**
 	 * Enable or disable UPE.
 	 *
-	 * When enabling UPE: For each currently enabled Stripe LPM, the corresponding UPE method is enabled.
+	 * When enabling UPE: the saved payment method selection is kept, including an empty list.
+	 * Card and Link are used only when the setting key is absent.
 	 *
 	 * When disabling UPE: For each currently enabled UPE method, the corresponding LPM is enabled.
 	 *
@@ -981,13 +1065,9 @@ class WC_Stripe {
 	}
 
 	protected function enable_upe( $settings ) {
-		$settings['upe_checkout_experience_accepted_payments'] = [];
-
-		if ( empty( $settings['upe_checkout_experience_accepted_payments'] ) ) {
+		// Switching checkout engines must preserve saved selections, including an empty list.
+		if ( ! array_key_exists( 'upe_checkout_experience_accepted_payments', $settings ) ) {
 			$settings['upe_checkout_experience_accepted_payments'] = [ 'card', 'link' ];
-		} else {
-			// The 'stripe' gateway must be enabled for UPE if any LPMs were enabled.
-			$settings['enabled'] = 'yes';
 		}
 
 		return $settings;
@@ -1102,6 +1182,21 @@ class WC_Stripe {
 		}
 
 		return $this->stripe_gateway;
+	}
+
+	/**
+	 * Returns the checkout state for the current request.
+	 *
+	 * @since 11.3.0
+	 *
+	 * @return WC_Stripe_Checkout_State
+	 */
+	public function get_checkout_state(): WC_Stripe_Checkout_State {
+		if ( null === $this->checkout_state ) {
+			$this->checkout_state = new WC_Stripe_Checkout_State();
+		}
+
+		return $this->checkout_state;
 	}
 
 	/**

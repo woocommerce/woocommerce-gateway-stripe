@@ -679,6 +679,22 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 			throw new WC_Stripe_Exception( print_r( $response, true ), $localized_message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 		}
 
+		// The webhook, the shopper's return and reconciliation can all deliver the same charge, and
+		// the caller's order may have been read before another of them settled it. Recording again
+		// would add the fees twice and could repeat the paid transition, so a charge already settled
+		// on this order is done. Only a read that skips this request's caches sees the other request.
+		$stored_order = $linked_order ? WC_Stripe_Order_Helper::get_instance()->get_uncached_order( $linked_order ) : null;
+		if ( $stored_order && $stored_order->is_paid() ) {
+			WC_Stripe_Logger::info(
+				'Skipping charge processing, the charge is already recorded on the paid order.',
+				[
+					'order_id'  => $linked_order->get_id(),
+					'charge_id' => $stored_order->get_transaction_id(),
+				]
+			);
+			return $response;
+		}
+
 		/**
 		 * Allow third-party code to add custom logic before processing the charge data from Stripe.
 		 *
@@ -814,6 +830,15 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 		$emails = WC()->mailer()->get_emails();
 
 		if ( empty( $emails ) || empty( $order_id ) || ! isset( $emails['WC_Email_Failed_Order'] ) ) {
+			return;
+		}
+
+		// Don't send an email if the order was already failed. We only want
+		// to send an email on the first change to a failed status.
+		if (
+			OrderStatus::FAILED === ( $status_update['to'] ?? null ) &&
+			OrderStatus::FAILED === ( $status_update['from'] ?? null )
+		) {
 			return;
 		}
 
@@ -2928,42 +2953,75 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 	/**
 	 * Update the saved payment method information with updated billing values.
 	 *
+	 * @deprecated 11.2.0 Use update_saved_payment_method_address() instead.
+	 *
 	 * @param string       $payment_method_id The payment method to update.
 	 * @param WC_Order|int $order             Order object or id.
 	 */
 	public function update_saved_payment_method( $payment_method_id, $order ) {
+		wc_deprecated_function( __METHOD__, '11.2.0', 'WC_Stripe_Payment_Gateway::update_saved_payment_method_address()' );
+
+		$this->update_saved_payment_method_address( $payment_method_id, $order );
+	}
+
+	/**
+	 * Copies the order's billing address onto a saved payment method in Stripe.
+	 *
+	 * Only the address is written: AVS needs it, and checkout must not change name, email, or phone.
+	 *
+	 * @since 11.3.0
+	 *
+	 * @param string       $payment_method_id The payment method to update.
+	 * @param WC_Order|int $order             Order object or id.
+	 * @param object|null  $payment_method    Already-retrieved PaymentMethod, to skip a request.
+	 * @return void
+	 */
+	public function update_saved_payment_method_address( $payment_method_id, $order, $payment_method = null ) {
 		$order = ! is_a( $order, 'WC_Order' ) ? wc_get_order( $order ) : $order;
 
-		if ( ! $order || ! $this->is_type_payment_method( $payment_method_id ) ) {
+		if ( ! $order instanceof WC_Order || ! $this->is_type_payment_method( $payment_method_id ) ) {
 			return;
 		}
 
 		try {
-			// Get the billing details from the order.
-			$billing_details = [
-				'address' => [
-					'city'        => $order->get_billing_city(),
-					'country'     => $order->get_billing_country(),
-					'line1'       => $order->get_billing_address_1(),
-					'line2'       => $order->get_billing_address_2(),
-					'postal_code' => $order->get_billing_postcode(),
-					'state'       => $order->get_billing_state(),
-				],
-				'email'   => $order->get_billing_email(),
-				'name'    => trim( $order->get_formatted_billing_full_name() ),
-				'phone'   => $order->get_billing_phone(),
+			$address = [
+				'city'        => $order->get_billing_city(),
+				'country'     => $order->get_billing_country(),
+				'line1'       => $order->get_billing_address_1(),
+				'line2'       => $order->get_billing_address_2(),
+				'postal_code' => $order->get_billing_postcode(),
+				'state'       => $order->get_billing_state(),
 			];
 
-			$billing_details = array_filter( $billing_details );
-			if ( empty( $billing_details ) ) {
+			if ( empty( array_filter( $address ) ) ) {
 				return;
 			}
 
-			// Update the billing details of the selected payment method in Stripe.
+			if ( ! is_object( $payment_method ) || ( $payment_method->id ?? null ) !== $payment_method_id ) {
+				$payment_method = WC_Stripe_API::get_payment_method( $payment_method_id );
+			}
+			$payment_method_customer = is_object( $payment_method ) && isset( $payment_method->customer ) ? $payment_method->customer : null;
+			$order_customer          = $this->get_stripe_customer_id( $order );
+
+			// Check ownership in Stripe: public callers may skip the saved-token checks.
+			if ( ! is_string( $payment_method_customer ) || ! is_string( $order_customer ) || $payment_method_customer !== $order_customer ) {
+				WC_Stripe_Logger::warning(
+					'Skipped saved payment method address update because the customer for the order does not match the payment method.',
+					[
+						'payment_method_id'       => $payment_method_id,
+						'payment_method_customer' => is_string( $payment_method_customer ) ? $payment_method_customer : null,
+						'order_customer'          => is_string( $order_customer ) ? $order_customer : null,
+					]
+				);
+				return;
+			}
+
 			WC_Stripe_API::update_payment_method(
 				$payment_method_id,
 				[
-					'billing_details' => $billing_details,
+					'billing_details' => [
+						'address' => $address,
+					],
 				]
 			);
 

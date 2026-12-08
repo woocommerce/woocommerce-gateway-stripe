@@ -643,7 +643,8 @@ class WC_Stripe_Intent_Controller {
 		if ( '' !== $intent_customer_id ) {
 			$customer->set_id( $intent_customer_id );
 		} else {
-			$customer->maybe_create_customer();
+			// The order controls the customer's required fields, so ensure it is included.
+			$customer->update_or_create_customer( [], null, $order );
 		}
 
 		if ( $intent_id ) {
@@ -1897,9 +1898,9 @@ class WC_Stripe_Intent_Controller {
 			// Manually update the payment method for the subscription now that we have confirmed the payment method.
 			WC_Subscriptions_Change_Payment_Gateway::update_payment_method( $subscription, $token->get_gateway_id() );
 
-			// Set the new Stripe payment method ID and customer ID on the subscription.
-			$customer = new WC_Stripe_Customer( wp_get_current_user()->ID );
-			$gateway->set_customer_id_for_subscription( $subscription, $customer->get_id() );
+			// Match the customer the setup intent was created on via get_customer_id_for_order() (subscription first,
+			// then user), which owns the new card.
+			$gateway->set_customer_id_for_subscription( $subscription, (string) $gateway->get_stripe_customer_id( $subscription ) );
 			$gateway->set_payment_method_id_for_subscription( $subscription, $token->get_token() );
 
 			// Update the saved token details to capture the current details for display purposes.
