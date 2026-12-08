@@ -513,12 +513,6 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$this->gateway->method( 'get_upe_enabled_at_checkout_payment_method_ids' )->willReturn( [ $payment_method_type ] );
 
-		WC_Stripe::get_instance()->account = $this->getMockBuilder( 'WC_Stripe_Account' )
-			->disableOriginalConstructor()
-			->onlyMethods( [ 'get_cached_account_data' ] )
-			->getMock();
-		WC_Stripe::get_instance()->account->method( 'get_cached_account_data' )->willReturn( $account_data );
-
 		$request_body = null;
 		$test_request = function ( $preempt, $parsed_args ) use ( &$request_body ) {
 			$request_body = $parsed_args['body'];
@@ -537,7 +531,18 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		add_filter( 'pre_http_request', $test_request, 10, 3 );
 
-		$this->mock_controller->create_payment_intent( $this->order->get_id(), $payment_method_type );
+		$original_account = WC_Stripe::get_instance()->account;
+		try {
+			WC_Stripe::get_instance()->account = $this->getMockBuilder( 'WC_Stripe_Account' )
+				->disableOriginalConstructor()
+				->onlyMethods( [ 'get_cached_account_data' ] )
+				->getMock();
+			WC_Stripe::get_instance()->account->method( 'get_cached_account_data' )->willReturn( $account_data );
+
+			$this->mock_controller->create_payment_intent( $this->order->get_id(), $payment_method_type );
+		} finally {
+			WC_Stripe::get_instance()->account = $original_account;
+		}
 
 		$this->assertIsArray( $request_body, 'The payment intent creation request should have been made.' );
 
@@ -2675,6 +2680,8 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 				return $checkout_fields;
 			}
 		);
+		// Previously cached fields would bypass this test's required-field filter.
+		WC_Checkout::instance()->checkout_fields = null;
 
 		$this->order->set_billing_address_2( '' );
 		WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $this->order, 'pi_same' );
