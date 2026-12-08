@@ -2898,6 +2898,93 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * An intent created before the order total changed (a shipping or coupon change after the payment element loaded)
+	 * is brought to the order total, but only when it is this shopper's own intent and nobody has tried to pay it yet.
+	 *
+	 * @dataProvider provide_update_intent_stale_amount_cases
+	 *
+	 * @param bool   $created_in_session Whether this shopper's session created the intent.
+	 * @param string $status             The intent's status.
+	 * @param bool   $same_currency      Whether the intent is in the order's currency.
+	 * @param bool   $expect_success     Whether the update succeeds.
+	 * @return void
+	 */
+	public function test_update_intent_with_a_stale_amount( bool $created_in_session, string $status, bool $same_currency, bool $expect_success ): void {
+		// Avoids creating a Stripe customer in update_intent().
+		$user_id = self::factory()->user->create();
+		update_user_option( $user_id, '_stripe_customer_id', 'cus_mock', false );
+		wp_set_current_user( $user_id );
+
+		$order_amount = WC_Stripe_Helper::get_stripe_amount( $this->order->get_total(), $this->order->get_currency() );
+		$intent       = [
+			'id'                   => 'pi_stale',
+			'object'               => 'payment_intent',
+			'status'               => $status,
+			'currency'             => $same_currency ? strtolower( $this->order->get_currency() ) : 'xxx',
+			'amount'               => $order_amount + 500,
+			'payment_method_types' => [ WC_Stripe_Payment_Methods::BLIK ],
+			'metadata'             => new stdClass(),
+		];
+
+		$update_body = null;
+		add_filter(
+			'pre_http_request',
+			function ( $preempt, $parsed_args, $url ) use ( $intent, &$update_body ) {
+				$path = (string) wp_parse_url( $url, PHP_URL_PATH );
+				if ( '/v1/payment_intents/pi_stale' === $path && 'POST' === $parsed_args['method'] ) {
+					$update_body = $parsed_args['body'];
+				}
+
+				return [
+					'response' => [ 'code' => 200 ],
+					'headers'  => [ 'Content-Type' => 'application/json' ],
+					'body'     => wp_json_encode( '/v1/payment_intents/pi_stale' === $path ? $intent : [ 'id' => 'cus_mock' ] ),
+				];
+			},
+			10,
+			3
+		);
+
+		$original_session = WC()->session;
+		WC()->session     = new WC_Session_Handler();
+		if ( $created_in_session ) {
+			WC()->session->set( 'wc_stripe_created_payment_intent_ids', [ 'pi_other', 'pi_stale' ] );
+		}
+
+		$thrown = false;
+		try {
+			$this->mock_controller->update_intent( 'pi_stale', $this->order->get_id(), false, WC_Stripe_Payment_Methods::BLIK );
+		} catch ( Exception $e ) {
+			$thrown = true;
+		} finally {
+			WC()->session = $original_session;
+		}
+
+		$this->assertSame( ! $expect_success, $thrown );
+		if ( $expect_success ) {
+			$this->assertSame( $order_amount, (int) $update_body['amount'] );
+		} else {
+			$this->assertNull( $update_body, 'A rejected intent must not be updated.' );
+		}
+	}
+
+	/**
+	 * Data provider for `test_update_intent_with_a_stale_amount`.
+	 *
+	 * @return array
+	 */
+	public function provide_update_intent_stale_amount_cases(): array {
+		$unpaid = WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD;
+
+		return [
+			'own unpaid intent is brought to the order total' => [ true, $unpaid, true, true ],
+			'intent from another session is rejected'         => [ false, $unpaid, true, false ],
+			'own intent awaiting authorization is rejected'   => [ true, WC_Stripe_Intent_Status::REQUIRES_ACTION, true, false ],
+			'own intent in another currency is rejected'      => [ true, $unpaid, false, false ],
+		];
+	}
+
+	/**
 	 * Malformed intent IDs must be rejected before any Stripe request is sent.
 	 *
 	 * @dataProvider provide_malformed_intent_ids

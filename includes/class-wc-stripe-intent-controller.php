@@ -639,7 +639,7 @@ class WC_Stripe_Intent_Controller {
 				$this->maybe_release_stale_order_intent( $order, $intent, $selected_payment_type );
 			}
 		}
-		$order_helper->validate_intent_for_order( $order, $intent, $selected_payment_type );
+		$order_helper->validate_intent_for_order( $order, $this->with_amount_reconciled_to_order( $intent, $order ), $selected_payment_type );
 
 		$gateway  = $this->get_upe_gateway();
 		$amount   = $order->get_total();
@@ -812,6 +812,33 @@ class WC_Stripe_Intent_Controller {
 		$intent_ids = WC()->session->get( self::CREATED_PAYMENT_INTENTS_SESSION_KEY, [] );
 
 		return is_array( $intent_ids ) ? array_values( array_filter( $intent_ids, 'is_string' ) ) : [];
+	}
+
+	/**
+	 * Returns the intent with its amount set to the order total, if the amount may be stale.
+	 *
+	 * A non-deferred intent keeps the cart total from when it was created, so a later shipping or coupon change makes
+	 * it differ from the order. The update that follows sets the order total before confirmation. This applies only to
+	 * an intent this session created and nobody has paid yet.
+	 *
+	 * @param stdClass|string $intent The retrieved intent, or its ID when it could not be retrieved.
+	 * @param WC_Order        $order  The order being paid.
+	 * @return stdClass|string
+	 */
+	private function with_amount_reconciled_to_order( $intent, WC_Order $order ) {
+		if ( ! is_object( $intent )
+			|| ! empty( $intent->error )
+			|| 'payment_intent' !== ( $intent->object ?? '' )
+			|| WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD !== ( $intent->status ?? '' )
+			|| ! in_array( $intent->id ?? '', $this->get_created_payment_intent_ids(), true )
+		) {
+			return $intent;
+		}
+
+		$reconciled         = clone $intent;
+		$reconciled->amount = WC_Stripe_Helper::get_stripe_amount( $order->get_total(), $order->get_currency() );
+
+		return $reconciled;
 	}
 
 	/**
