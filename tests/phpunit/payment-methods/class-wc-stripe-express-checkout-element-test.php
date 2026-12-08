@@ -200,7 +200,7 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 
 		try {
 			$element = new WC_Stripe_Express_Checkout_Element( $ajax_handler, $helper );
-			$this->assertSame( $expected, $element->javascript_params()['i18n']['go_to_checkout'] );
+			$this->assertEqualHTML( $expected, $element->javascript_params()['i18n']['go_to_checkout'] );
 		} finally {
 			remove_filter( 'gettext', $translation_filter, 10 );
 			remove_filter( 'woocommerce_get_checkout_url', $checkout_url_filter );
@@ -216,7 +216,6 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 		$sentence = 'Please go to the %1$scheckout page%2$s, fill in the required fields, and complete your order from there.';
 
 		return [
-			// kses re-encodes esc_url's &#038; as &amp;; both decode to a literal &.
 			'links to the filtered checkout URL' => [
 				'https://example.com/store/custom-checkout/?one=1&two=2',
 				$sentence,
@@ -227,10 +226,11 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 				$sentence,
 				'Please go to the checkout page, fill in the required fields, and complete your order from there.',
 			],
+			// The script is empty because kses keeps script text before WP 7.2 and drops it from 7.2.
 			'hostile translation is stripped'    => [
 				'https://example.com/checkout/',
-				'Go %1$shere%2$s <img src=x onerror="alert(1)"><script>alert(1)</script>',
-				'Go <a href="https://example.com/checkout/">here</a> alert(1)',
+				'Go %1$shere%2$s <img src=x onerror="alert(1)"><script></script>',
+				'Go <a href="https://example.com/checkout/">here</a> ',
 			],
 		];
 	}
