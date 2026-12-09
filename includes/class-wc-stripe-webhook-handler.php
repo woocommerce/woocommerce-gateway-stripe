@@ -3159,7 +3159,11 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 * @return void
 	 */
 	public function process_charge_fraud_and_risk_flags( $notification ) {
-		$charge = $notification->data->object;
+		$charge = $notification->data->object ?? null;
+
+		if ( is_null( $charge ) ) {
+			return;
+		}
 
 		$order = WC_Stripe_Helper::get_order_by_charge_id( $charge->id );
 
