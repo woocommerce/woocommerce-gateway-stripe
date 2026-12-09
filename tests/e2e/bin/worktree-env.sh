@@ -41,6 +41,8 @@ acquire_worktree_env_lock() {
 	for _ in $(seq 1 50); do
 		if mkdir "$WORKTREE_ENV_LOCK_DIR" 2>/dev/null; then
 			trap 'rmdir "$WORKTREE_ENV_LOCK_DIR" 2>/dev/null' EXIT
+			# Ctrl+C ends bash without running the EXIT trap, so exit normally (130 = interrupted).
+			trap 'exit 130' INT
 			return 0
 		fi
 		sleep 0.2
