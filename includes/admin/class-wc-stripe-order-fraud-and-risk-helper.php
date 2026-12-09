@@ -30,6 +30,10 @@ abstract class WC_Stripe_Order_Fraud_And_Risk_Helper {
 		$ref = $src_object;
 
 		for ( $i = 0; $i < $num_path_components; $i++ ) {
+			if ( ! is_object( $ref ) ) {
+				break;
+			}
+
 			$path_component = $path_components[ $i ];
 			if ( ! property_exists( $ref, $path_component ) ) {
 				$path_valid       = [];
@@ -92,7 +96,7 @@ abstract class WC_Stripe_Order_Fraud_And_Risk_Helper {
 	 * @param WC_Order $order  The order.
 	 * @return StdClass|null
 	 */
-	public static function get_order_transaction_fraud_flags( $order ) {
+	public static function get_order_transaction_fraud_and_risk_flags( $order ) {
 		$fraud_flags    = null;
 		$transaction_id = $order->get_transaction_id();
 
@@ -105,38 +109,7 @@ abstract class WC_Stripe_Order_Fraud_And_Risk_Helper {
 			$fraud_flags         = json_decode( $fraud_flags_as_json );
 		}
 
-		if ( is_null( $fraud_flags ) || $fraud_flags->charge_id !== $transaction_id ) {
-			$charge = self::get_order_transaction_by_id( $transaction_id );
-
-			if ( $charge ) {
-				self::set_order_transaction_fraud_flags( $order, $charge );
-				$fraud_flags = $order->get_meta( self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME, true );
-			}
-		}
-
 		return $fraud_flags;
-	}
-
-	/**
-	 * Return an order charge.
-	 *
-	 * @since x.x.x
-	 * @param string $charge_id  The transaction id.
-	 * @return StdClass|null
-	 */
-	public static function get_order_transaction_by_id( $charge_id ) {
-		/**
-		 * The charge returned by the API call.
-		 *
-		 * @var StdClass $charge
-		 */
-		$charge = WC_Stripe_API::retrieve( 'charges/' . $charge_id );
-
-		if ( ! is_object( $charge ) || ! empty( $charge->error ) || is_wp_error( $charge ) ) {
-			return null;
-		}
-
-		return $charge;
 	}
 
 	/**
@@ -147,23 +120,23 @@ abstract class WC_Stripe_Order_Fraud_And_Risk_Helper {
 	 * @return StdClass|null
 	 */
 	public static function order_has_transaction_fraud_flags_risk( $order ) {
-		$fraud_flags = self::get_order_transaction_fraud_flags( $order );
+		$fraud_flags = self::get_order_transaction_fraud_and_risk_flags( $order );
 
 		$check = $fraud_flags->outcome->risk_level ?? null;
 
-		if ( ! is_null( $check ) && 'normal' !== $check ) {
+		if ( ! is_null( $check ) && ( 'elevated ' === $check || 'highest ' === $check ) ) {
 			return $fraud_flags;
 		}
 
 		$check = $fraud_flags->fraud_details ?? null;
 
-		if ( is_object( $check ) && 0 !== count( get_object_vars( $check ) ) ) {
+		if ( is_object( $check ) && ( 'fraudulent' === $check->stripe_report ?? '' || 'fraudulent' === $check->user_report ?? '' ) ) {
 			return $fraud_flags;
 		}
 
 		$check = $fraud_flags->payment_method_details->card->checks->cvc_check ?? null;
 
-		if ( ! is_null( $check ) && 'pass' !== $check ) {
+		if ( ! is_null( $check ) && 'fail' === $check ) {
 			return $fraud_flags;
 		}
 

@@ -990,11 +990,16 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	 *
 	 * @since x.x.x
 	 * @param string   $post_type     Post type.
-	 * @param WC_Order $order         The order.
+	 * @param WC_Order|WP_Post $order  The order or its post on the classic editor.
 	 * @return void
 	 */
 	public function add_fraud_and_risk_meta_box( $post_type, $order ): void {
 		if ( ! in_array( $post_type, [ 'shop_order', 'woocommerce_page_wc-orders' ], true ) ) {
+			return;
+		}
+
+		$order = wc_get_order( $order );
+		if ( ! ( $order instanceof WC_Order ) ) {
 			return;
 		}
 
@@ -1008,7 +1013,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 
 		add_meta_box(
 			'fraud-and-risk',
-			'Stripe fraud and risk',
+			__( 'Stripe fraud and risk', 'woocommerce-gateway-stripe' ),
 			[ $this, 'display_fraud_and_risk_meta_box' ],
 			$screen_id,
 			'normal',
@@ -1050,37 +1055,37 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 
 		$check = $fraud_flags->outcome->risk_level ?? null;
 		if ( ! is_null( $check ) ) {
-			echo wp_kses_post( '<div>Outcome risk level: ' . $check . '</div>' );
+			echo wp_kses_post( '<div>' . esc_html__( 'Outcome risk level:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
 		}
 
 		$check = $fraud_flags->fraud_details->stripe_report ?? null;
 		if ( ! is_null( $check ) ) {
-			echo wp_kses_post( '<div>Fraud flags Stripe report: ' . $check . '</div>' );
+			echo wp_kses_post( '<div>' . esc_html__( 'Fraud flags Stripe report:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
 		}
 
 		$check = $fraud_flags->fraud_details->user_report ?? null;
 		if ( ! is_null( $check ) ) {
-			echo wp_kses_post( '<div>Fraud flags user report: ' . $check . '</div>' );
+			echo wp_kses_post( '<div>' . esc_html__( 'Fraud flags user report:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
 		}
 
 		$check = $fraud_flags->payment_method_details->card->checks->cvc_check ?? null;
 		if ( ! is_null( $check ) ) {
-			echo wp_kses_post( '<div>Payment method details card CVC check: ' . $check . '</div>' );
+			echo wp_kses_post( '<div>' . esc_html__( 'Payment method details card CVC check:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
 		}
 
 		$check = $fraud_flags->payment_method_details->card->checks->address_line1_check ?? null;
 		if ( ! is_null( $check ) ) {
-			echo wp_kses_post( '<div>Payment method details card address line1 check: ' . $check . '</div>' );
+			echo wp_kses_post( '<div>' . esc_html__( 'Payment method details card address line1 check:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
 		}
 
 		$check = $fraud_flags->payment_method_details->card->checks->address_postal_code_check ?? null;
 		if ( ! is_null( $check ) ) {
-			echo wp_kses_post( '<div>Payment method details card address postal code check: ' . $check . '</div>' );
+			echo wp_kses_post( '<div>' . esc_html__( 'Payment method details card address postal code check:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
 		}
 
 		$check = $fraud_flags->payment_method_details->card->three_d_secure->result ?? null;
 		if ( ! is_null( $check ) ) {
-			echo wp_kses_post( '<div>Payment method details card 3D secure  check: ' . $check . '</div>' );
+			echo wp_kses_post( '<div>' . esc_html__( 'Payment method details card 3D secure check:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
 		}
 	}
 
