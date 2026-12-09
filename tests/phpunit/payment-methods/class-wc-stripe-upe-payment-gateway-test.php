@@ -797,15 +797,17 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 * not the any-method aggregate: when only another wallet's locations cover the page, the
 	 * aggregate is true but Apple/Google Pay must still be reported as disabled.
 	 *
-	 * @param bool $apple_google_enabled What the helper reports for Apple/Google Pay in this context.
+	 * @param bool $apple_enabled What the helper reports for Apple Pay in this context.
+	 * @param bool $google_enabled What the helper reports for Google Pay in this context.
 	 *
 	 * @dataProvider provide_apple_google_pay_enabled
 	 */
-	public function test_javascript_params_exposes_method_specific_apple_google_pay_flags( $apple_google_enabled ) {
+	public function test_javascript_params_exposes_method_specific_apple_google_pay_flags( $apple_enabled, $google_enabled ) {
 		$helper = $this->getMockBuilder( WC_Stripe_Express_Checkout_Helper::class )
-			->onlyMethods( [ 'is_apple_google_pay_enabled', 'is_amazon_pay_enabled', 'is_link_enabled', 'is_express_checkout_enabled' ] )
+			->onlyMethods( [ 'is_apple_pay_enabled', 'is_google_pay_enabled', 'is_amazon_pay_enabled', 'is_link_enabled', 'is_express_checkout_enabled' ] )
 			->getMock();
-		$helper->method( 'is_apple_google_pay_enabled' )->willReturn( $apple_google_enabled );
+		$helper->method( 'is_apple_pay_enabled' )->willReturn( $apple_enabled );
+		$helper->method( 'is_google_pay_enabled' )->willReturn( $google_enabled );
 		// Amazon Pay alone keeps the aggregate true regardless of Apple/Google Pay.
 		$helper->method( 'is_amazon_pay_enabled' )->willReturn( true );
 		$helper->method( 'is_link_enabled' )->willReturn( false );
@@ -833,21 +835,22 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$params = $gateway->javascript_params();
 
-		// Both wallets are backed by the shared setting today, so the flags move together.
-		$this->assertSame( $apple_google_enabled, $params['isApplePayEnabled'] );
-		$this->assertSame( $apple_google_enabled, $params['isGooglePayEnabled'] );
+		$this->assertSame( $apple_enabled, $params['isApplePayEnabled'] );
+		$this->assertSame( $google_enabled, $params['isGooglePayEnabled'] );
 		$this->assertTrue( $params['isExpressCheckoutEnabled'] );
 	}
 
 	/**
 	 * Data provider for {@see test_javascript_params_exposes_method_specific_apple_google_pay_flags()}.
 	 *
-	 * @return array<string, array{0: bool}>
+	 * @return array<string, array{0: bool, 1: bool}>
 	 */
 	public function provide_apple_google_pay_enabled() {
 		return [
-			'disabled for this location' => [ false ],
-			'enabled for this location'  => [ true ],
+			'neither'     => [ false, false ],
+			'both'        => [ true, true ],
+			'Apple only'  => [ true, false ],
+			'Google only' => [ false, true ],
 		];
 	}
 
@@ -2386,6 +2389,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$payment_method_mock                     = self::MOCK_CARD_PAYMENT_METHOD_TEMPLATE;
 		$payment_method_mock['id']               = 'pm_mock';
 		$payment_method_mock['card']['exp_year'] = '2099';
+		$payment_method_mock['billing_details']  = [ 'email' => 'new@example.com' ];
 
 		$setup_intent_mock                   = self::MOCK_CARD_SETUP_INTENT_TEMPLATE;
 		$setup_intent_mock['id']             = 'seti_mock';
@@ -2427,6 +2431,37 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			$this->assertNull( $token );
 			$this->assertEmpty( WC_Payment_Tokens::get_customer_tokens( $user->ID ) );
 		}
+	}
+
+	/** @dataProvider provide_setup_intent_customers */
+	public function test_create_token_from_setup_intent_exposes_responses_only_after_success( $user_customer_id, $intent_customer_id, $should_save ): void {
+		$user = self::factory()->user->create_and_get();
+		update_user_option( $user->ID, '_stripe_customer_id', $user_customer_id );
+		$this->mock_setup_intent_requests( $intent_customer_id, $should_save );
+
+		$result = new stdClass();
+		$token  = $this->mock_gateway->create_token_from_setup_intent( 'seti_mock', $user, null, $result );
+
+		if ( $should_save ) {
+			$this->assertInstanceOf( WC_Payment_Token::class, $token );
+			$this->assertSame( 'seti_mock', $result->setup_intent->id );
+			$this->assertSame( $token->get_token(), $result->setup_intent->payment_method );
+			$this->assertSame( $token->get_token(), $result->payment_method->id );
+			$this->assertSame( 'new@example.com', $result->payment_method->billing_details->email );
+		} else {
+			$this->assertNull( $token );
+			$this->assertEquals( new stdClass(), $result );
+		}
+	}
+
+	public function test_create_token_from_setup_intent_api_failure_leaves_result_empty(): void {
+		$user = self::factory()->user->create_and_get();
+		$this->mock_gateway->expects( $this->once() )->method( 'stripe_request' )
+			->willReturn( new WP_Error( 'http_request_failed', 'Request timed out' ) );
+
+		$result = new stdClass();
+		$this->assertNull( $this->mock_gateway->create_token_from_setup_intent( 'seti_mock', $user, null, $result ) );
+		$this->assertEquals( new stdClass(), $result );
 	}
 
 	/**
@@ -9091,6 +9126,69 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$this->set_stripe_account_data( [ 'country' => 'US' ] );
 
 		return $gateway;
+	}
+
+	/**
+	 * A card change must prefill the selected subscription's address without exposing another customer's details.
+	 *
+	 * @since x.x.x
+	 * @dataProvider provide_subscription_billing_prefill
+	 * @param string $scenario Subscription ownership or lookup result.
+	 */
+	public function test_javascript_params_prefills_subscription_billing( string $scenario ): void {
+		$original_get          = $_GET;
+		$original_user_id      = get_current_user_id();
+		$original_customer     = WC()->customer;
+		$original_subscription = WC_Subscriptions::$wcs_get_subscription;
+		$owner_id              = self::factory()->user->create( [ 'role' => 'customer' ] );
+		$current_user_id       = 'guest' === $scenario ? 0 : $owner_id;
+		if ( 'other' === $scenario ) {
+			$current_user_id = self::factory()->user->create( [ 'role' => 'customer' ] );
+		}
+		wp_set_current_user( $current_user_id );
+		WC()->customer = new WC_Customer( $current_user_id );
+		WC()->customer->set_billing_email( 'profile@example.com' );
+		WC()->customer->set_billing_address_1( 'Profile street' );
+
+		$subscription = new WC_Subscription( WC_Helper_Order::create_order( $owner_id )->get_id() );
+		$subscription->set_billing_email( 'subscription@example.com' );
+		$subscription->set_billing_address_1( 'Subscription street' );
+		$subscription->save();
+		$_GET['change_payment_method'] = $subscription->get_id();
+		WC_Subscriptions::set_wcs_get_subscription(
+			static function ( $id ) use ( $subscription, $scenario ) {
+				return 'missing' !== $scenario && $subscription->get_id() === $id ? $subscription : false;
+			}
+		);
+		$gateway = $this->getMockBuilder( WC_Stripe_UPE_Payment_Gateway::class )
+			->onlyMethods( [ 'is_changing_payment_method_for_subscription', 'is_subscription_item_in_cart' ] )
+			->getMock();
+		$gateway->method( 'is_changing_payment_method_for_subscription' )->willReturn( true );
+		$gateway->method( 'is_subscription_item_in_cart' )->willReturn( false );
+		$this->set_stripe_account_data( [ 'country' => 'US' ] );
+		try {
+			$params = $gateway->javascript_params();
+			$this->assertSame( 'owner' === $scenario ? 'subscription@example.com' : 'profile@example.com', $params['customerBillingData']['email'] );
+			$this->assertSame( 'owner' === $scenario ? 'Subscription street' : 'Profile street', $params['customerBillingData']['address']['line1'] );
+		} finally {
+			$_GET                                   = $original_get;
+			WC()->customer                          = $original_customer;
+			WC_Subscriptions::$wcs_get_subscription = $original_subscription;
+			wp_set_current_user( $original_user_id );
+		}
+	}
+
+	/**
+	 * @since x.x.x
+	 * @return array
+	 */
+	public function provide_subscription_billing_prefill(): array {
+		return [
+			'owner with a different profile address' => [ 'owner' ],
+			'another customer'                       => [ 'other' ],
+			'logged out'                             => [ 'guest' ],
+			'subscription not found'                 => [ 'missing' ],
+		];
 	}
 
 	/**

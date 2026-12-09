@@ -1,7 +1,6 @@
 import { useState, useMemo } from 'react';
 import { Elements, ExpressCheckoutElement } from '@stripe/react-stripe-js';
 import { loadStripe } from '@stripe/stripe-js';
-import { __ } from '@wordpress/i18n';
 import { getDefaultBorderRadius } from 'wcstripe/express-checkout/utils';
 import InlineNotice from 'components/inline-notice';
 import {
@@ -46,6 +45,7 @@ const mapThemeConfigToButtonTheme = ( paymentMethod, buttonTheme ) => {
  * @param {string}   [props.theme]                         Button theme; see `buttonType`.
  * @param {boolean}  [props.requireExpressCheckoutEnabled] Gate the preview behind `isExpressCheckoutEnabled`. Express Checkout page only.
  * @param {boolean}  [props.isExpressCheckoutEnabled]      Current express-checkout-enabled state; only consulted when the gate is required. Owned by the caller so this component stays free of page-specific data stores.
+ * @param {string}   [props.disabledMessage]               Notice shown when the required payment method is disabled.
  * @param {string}   props.errorMessage                    Notice shown when no payment method can be previewed.
  */
 const ExpressCheckoutPreview = ( {
@@ -57,6 +57,7 @@ const ExpressCheckoutPreview = ( {
 	theme,
 	requireExpressCheckoutEnabled = false,
 	isExpressCheckoutEnabled = false,
+	disabledMessage,
 	errorMessage,
 } ) => {
 	const [ canRenderButtons, setCanRenderButtons ] = useState( true );
@@ -114,11 +115,7 @@ const ExpressCheckoutPreview = ( {
 	if ( requireExpressCheckoutEnabled && ! isExpressCheckoutEnabled ) {
 		return (
 			<InlineNotice icon status="warning" isDismissible={ false }>
-				{ __(
-					'The preview is only available when Apple Pay and Google Pay are enabled. ' +
-						'Please enable Apple Pay and Google Pay to see the preview.',
-					'woocommerce-gateway-stripe'
-				) }
+				{ disabledMessage }
 			</InlineNotice>
 		);
 	}

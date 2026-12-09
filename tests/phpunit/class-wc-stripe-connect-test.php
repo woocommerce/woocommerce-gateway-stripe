@@ -284,7 +284,19 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 			$account_data['capabilities'] = [ 'card_payments' => 'active' ];
 		}
 		$this->mock_stripe_account( $account_data );
-		$this->mock_payment_method_configurations( $preferences['upe_checkout_experience_accepted_payments'] ?? [ 'card' ] );
+		$enabled_payment_method_ids  = $preferences['upe_checkout_experience_accepted_payments'] ?? [ 'card' ];
+		$disabled_payment_method_ids = [];
+		// Matching PMC preferences isolates reconnect persistence from Stripe's authoritative wallet settings.
+		foreach ( [ 'apple_pay', 'google_pay' ] as $wallet ) {
+			if ( array_key_exists( $wallet . '_enabled', $preferences ) ) {
+				if ( 'yes' === $preferences[ $wallet . '_enabled' ] ) {
+					$enabled_payment_method_ids[] = $wallet;
+				} else {
+					$disabled_payment_method_ids[] = $wallet;
+				}
+			}
+		}
+		$this->mock_payment_method_configurations( $enabled_payment_method_ids, $disabled_payment_method_ids );
 		$prefix   = 'test' === $previous_mode ? 'test_' : '';
 		$settings = array_merge(
 			[
@@ -309,7 +321,7 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 				$this->assertSame( 'connect' === $type, $response->get_data()['is_pmc_enabled'] );
 				$snapshots['GET'] = WC_Stripe_Helper::get_stripe_settings();
 				foreach ( $snapshots as $stage => $saved ) {
-					foreach ( [ 'upe_checkout_experience_accepted_payments', 'express_checkout_button_locations', 'express_checkout_button_type', 'express_checkout_button_theme', 'express_checkout_button_size', 'optimized_checkout_element', 'adaptive_pricing' ] as $key ) {
+					foreach ( [ 'apple_pay_enabled', 'google_pay_enabled', 'apple_pay_button_locations', 'google_pay_button_locations', 'upe_checkout_experience_accepted_payments', 'express_checkout_button_locations', 'express_checkout_button_type', 'express_checkout_button_theme', 'express_checkout_button_size', 'optimized_checkout_element', 'adaptive_pricing' ] as $key ) {
 						if ( array_key_exists( $key, $preferences ) ) {
 							$this->assertSame( $preferences[ $key ], $saved[ $key ], $stage . ': ' . $key );
 						} elseif ( 'connect' === $type && 'upe_checkout_experience_accepted_payments' === $key && ( 'GET' === $stage || array_key_exists( $key, $saved ) ) ) {
@@ -320,9 +332,14 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 						}
 					}
 				}
-				foreach ( [ 'express_checkout_button_locations', 'express_checkout_button_type', 'express_checkout_button_theme', 'express_checkout_button_size' ] as $key ) {
+				foreach ( [ 'apple_pay_button_locations', 'google_pay_button_locations', 'express_checkout_button_locations', 'express_checkout_button_type', 'express_checkout_button_theme', 'express_checkout_button_size' ] as $key ) {
 					if ( array_key_exists( $key, $preferences ) ) {
 						$this->assertSame( $preferences[ $key ], $response->get_data()[ $key ], $key );
+					}
+				}
+				foreach ( [ 'apple_pay', 'google_pay' ] as $wallet ) {
+					if ( array_key_exists( $wallet . '_enabled', $preferences ) ) {
+						$this->assertSame( 'yes' === $preferences[ $wallet . '_enabled' ], $response->get_data()[ 'is_' . $wallet . '_enabled' ], $wallet );
 					}
 				}
 				if ( array_key_exists( 'upe_checkout_experience_accepted_payments', $preferences ) ) {
@@ -373,8 +390,19 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 					'adaptive_pricing'                          => 'no',
 				],
 			],
+			'saved split-wallet preferences'           => [
+				[
+					'upe_checkout_experience_accepted_payments' => [ 'card' ],
+					'express_checkout'                          => 'yes',
+					'apple_pay_enabled'                         => 'yes',
+					'google_pay_enabled'                        => 'no',
+					'apple_pay_button_locations'                => [ 'product' ],
+					'google_pay_button_locations'               => [ 'cart', 'checkout' ],
+					'express_checkout_button_locations'         => [ 'product', 'cart', 'checkout' ],
+				],
+			],
 		];
-		foreach ( [ 'missing settings stay missing', 'custom selections' ] as $name ) {
+		foreach ( [ 'missing settings stay missing', 'custom selections', 'saved split-wallet preferences' ] as $name ) {
 			$cases[ 'app: ' . $name ] = [ $cases[ $name ][0], 'test', [ 'country' => 'US' ], 'app' ];
 		}
 		return $cases;

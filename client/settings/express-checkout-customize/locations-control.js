@@ -9,6 +9,7 @@ import { __ } from '@wordpress/i18n';
  * caller's settings store so this component stays presentational.
  *
  * @param {Object}   props
+ * @param {string}   [props.heading]                 Distinguishes wallets when controls share a page.
  * @param {boolean}  props.methodEnabled             Whether the method is enabled; gates the checkboxes.
  * @param {string[]} props.locations                 Currently enabled location keys.
  * @param {Function} props.onChange                  Receives the next array of enabled location keys.
@@ -19,6 +20,7 @@ const ExpressCheckoutLocationsControl = ( {
 	locations,
 	onChange,
 	showChangePaymentMethod = false,
+	heading = __( 'Show express checkouts on', 'woocommerce-gateway-stripe' ),
 } ) => {
 	const definitions = getExpressCheckoutLocationDefinitions().filter(
 		( location ) => ! location.subscriptionsOnly || showChangePaymentMethod
@@ -37,12 +39,7 @@ const ExpressCheckoutLocationsControl = ( {
 
 	return (
 		<>
-			<h4>
-				{ __(
-					'Show express checkouts on',
-					'woocommerce-gateway-stripe'
-				) }
-			</h4>
+			<h4>{ heading }</h4>
 			<ul className="payment-request-settings__location">
 				{ definitions.map( ( location ) => (
 					<li key={ location.key }>
