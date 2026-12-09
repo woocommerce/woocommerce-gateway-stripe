@@ -3149,6 +3149,15 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 		$this->run_webhook_received_action( $notification->type, $notification );
 	}
 
+	/**
+	 * Process webhook charge fraud and risk flags.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @param object $notification
+	 *
+	 * @return void
+	 */
 	public function process_charge_fraud_and_risk_flags( $notification ) {
 		$charge = $notification->data->object;
 
