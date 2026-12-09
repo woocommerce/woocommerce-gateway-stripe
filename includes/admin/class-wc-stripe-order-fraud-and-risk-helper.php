@@ -130,7 +130,7 @@ abstract class WC_Stripe_Order_Fraud_And_Risk_Helper {
 
 		$check = $fraud_flags->fraud_details ?? null;
 
-		if ( is_object( $check ) && ( 'fraudulent' === $check->stripe_report ?? '' || 'fraudulent' === $check->user_report ?? '' ) ) {
+		if ( is_object( $check ) && ( 'fraudulent' === ( $check->stripe_report ?? '' ) || 'fraudulent' === ( $check->user_report ?? '' ) ) ) {
 			return $fraud_flags;
 		}
 
