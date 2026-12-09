@@ -232,8 +232,10 @@ class WC_Stripe_Admin_Notices_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		$notices->admin_notices();
 		$output = ob_get_clean();
 
-		$this->assertStringContainsString( '<a href="https://dashboard.stripe.com/customers/cus_123" target="_blank" rel="noopener noreferrer">Stripe customer page</a>', $output );
-		$this->assertStringContainsString( '<a href="https://dashboard.stripe.com/logs/req_123" class="button" target="_blank" rel="noopener noreferrer">Stripe request log</a>', $output );
+		$this->assertEqualHTML(
+			'<div class="notice notice-info" style="position:relative;overflow: auto;"><p><a href="https://dashboard.stripe.com/customers/cus_123" target="_blank" rel="noopener noreferrer">Stripe customer page</a></p><a href="https://dashboard.stripe.com/logs/req_123" class="button" target="_blank" rel="noopener noreferrer">Stripe request log</a></div>',
+			$output
+		);
 	}
 
 	/**
