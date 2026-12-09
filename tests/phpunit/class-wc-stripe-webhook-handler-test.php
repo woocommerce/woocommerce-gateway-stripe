@@ -5519,6 +5519,38 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		return WC_Stripe_Webhook_State_Fixtures::get_corrupt_value_cases();
 	}
 
+	public function provide_failed_charge_notifications(): Generator {
+		$test_data_files = glob( __DIR__ . '/dummy-data/webhook-charge-fraud-and-risk-payloads/*' );
+
+		foreach ( $test_data_files as &$test_data_file ) {
+			yield basename( $test_data_file ) => [ file_get_contents( $test_data_file ) ];
+		}
+	}
+	/**
+	 * @dataProvider provide_failed_charge_notifications
+	 */
+	public function test_process_charge_faud_and_risk_flags( $notification_as_json ) {
+		$notification = json_decode( $notification_as_json );
+		$charge       = $notification->data->object;
+		$order        = WC_Helper_Order::create_order();
+
+		$order->set_transaction_id( $charge->id );
+		$order->save();
+		$webhook_handler = new WC_Stripe_Webhook_Handler();
+		$webhook_handler->process_webhook( $notification_as_json );
+
+		$flags = WC_Stripe_Order_Fraud_And_Risk_Helper::get_order_transaction_fraud_flags( $order );
+
+		$this->assertTrue( is_object( $flags ) );
+
+		$this->assertEquals( $charge->outcome->risk_level, $flags->outcome->risk_level );
+		$this->assertEquals( $charge->outcome->risk_score, $flags->outcome->risk_score );
+		$this->assertEquals( $charge->outcome->type, $flags->outcome->type );
+		$this->assertEquals( $charge->outcome->reason, $flags->outcome->reason );
+		$this->assertEquals( $charge->fraud_details, $flags->fraud_details );
+		$this->assertEquals( $charge->payment_method_details->card->checks, $flags->payment_method_details->card->checks );
+		$this->assertEquals( $charge->payment_method_details->card->three_d_secure, $flags->payment_method_details->card->three_d_secure );
+	}
 	/**
 	 * Points the store's webhook secrets at the secret these tests sign with.
 	 *

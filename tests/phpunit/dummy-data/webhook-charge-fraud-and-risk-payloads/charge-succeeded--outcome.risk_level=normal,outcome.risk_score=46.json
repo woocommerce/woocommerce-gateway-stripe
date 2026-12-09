@@ -1,0 +1,154 @@
+{
+  "id": "evt_3UkMyxJlUF0dQbSB1Mnq1zsW",
+  "object": "event",
+  "api_version": "2026-03-25.dahlia",
+  "created": 1796730896,
+  "data": {
+    "object": {
+      "id": "ch_3UkMyxJlUF0dQbSB1LcBqM9T",
+      "object": "charge",
+      "amount": 6888,
+      "amount_captured": 6888,
+      "amount_refunded": 0,
+      "application": "ca_BC3QunyBFJIQULdxege9Gyg8WjKI1vXD",
+      "application_fee": null,
+      "application_fee_amount": null,
+      "balance_transaction": "txn_3UkMyxJlUF0dQbSB1jsfAVJV",
+      "billing_details": {
+        "address": {
+          "city": "Bucuresti Sector 3",
+          "country": "RO",
+          "line1": "Bd. Octavian Goga nr. 4",
+          "line2": "Bl. M26, sc. 1, ap. 14, et. 5, sector 3",
+          "postal_code": "030982",
+          "state": "B"
+        },
+        "email": "admin@example.com",
+        "name": "Adrian Dobrescu",
+        "phone": "+40722112945",
+        "tax_id": null
+      },
+      "calculated_statement_descriptor": "WERDE",
+      "captured": true,
+      "created": 1796730895,
+      "currency": "usd",
+      "customer": "cus_Vlazm1Crts2IjJ",
+      "description": "WPGP - Order 72",
+      "destination": null,
+      "dispute": null,
+      "disputed": false,
+      "failure_balance_transaction": null,
+      "failure_code": null,
+      "failure_message": null,
+      "fraud_details": {},
+      "livemode": false,
+      "metadata": {
+        "order_key": "wc_order_YQ9hnMNIdJSbs",
+        "tax_amount": "1288",
+        "site_url": "https://roland-veracious-kaleidoscopically.ngrok-free.dev",
+        "pmc_enabled": "yes",
+        "customer_email": "admin@example.com",
+        "customer_name": "Adrian Dobrescu",
+        "signature": "72:f37bd216b31cc415c662aee75eba9b17",
+        "order_id": "72",
+        "is_legacy_checkout_enabled": "no",
+        "payment_type": "single",
+        "is_oc_enabled": "no"
+      },
+      "on_behalf_of": null,
+      "order": null,
+      "outcome": {
+        "advice_code": null,
+        "network_advice_code": null,
+        "network_decline_code": null,
+        "network_status": "approved_by_network",
+        "reason": null,
+        "risk_level": "normal",
+        "risk_score": 46,
+        "seller_message": "Payment complete.",
+        "type": "authorized"
+      },
+      "paid": true,
+      "payment_intent": "pi_3UkMyxJlUF0dQbSB14hcHXbz",
+      "payment_method": "pm_1UkMyoJlUF0dQbSBl6JD5ZsZ",
+      "payment_method_details": {
+        "card": {
+          "amount_authorized": 6888,
+          "authorization_code": "784700",
+          "brand": "visa",
+          "checks": {
+            "address_line1_check": "pass",
+            "address_postal_code_check": "pass",
+            "cvc_check": "pass"
+          },
+          "country": "US",
+          "electronic_commerce_indicator": "07",
+          "exp_month": 12,
+          "exp_year": 2030,
+          "extended_authorization": {
+            "status": "disabled"
+          },
+          "fingerprint": "gxht4C9XNBvJN5UA",
+          "funding": "credit",
+          "incremental_authorization": {
+            "status": "unavailable"
+          },
+          "installments": null,
+          "last4": "1017",
+          "mandate": null,
+          "multicapture": {
+            "status": "unavailable"
+          },
+          "network": "visa",
+          "network_token": {
+            "used": false
+          },
+          "network_transaction_id": "103120104116526",
+          "overcapture": {
+            "maximum_amount_capturable": 6888,
+            "status": "unavailable"
+          },
+          "regulated_status": "unregulated",
+          "three_d_secure": null,
+          "transaction_link_id": null,
+          "wallet": null
+        },
+        "type": "card"
+      },
+      "radar_options": {},
+      "receipt_email": null,
+      "receipt_number": null,
+      "receipt_url": "https://pay.stripe.com/receipts/payment/CAcaFwoVYWNjdF8xUHk4eFpKbFVGMGRRYlNCKJDg39gGMgZ2aPHp6xI6LBY6vwjUq_YXSz19U-vir6DHb4Lmu6j5BJjM_BIBerKm_qO1wto71PcAvP_j",
+      "refunded": false,
+      "review": null,
+      "shipping": {
+        "address": {
+          "city": "Bucuresti Sector 3",
+          "country": "RO",
+          "line1": "Bd. Octavian Goga nr. 4",
+          "line2": "Bl. M26, sc. 1, ap. 14, et. 5, sector 3",
+          "postal_code": "030982",
+          "state": "B"
+        },
+        "carrier": null,
+        "name": "Adrian Dobrescu",
+        "phone": "+40722112945",
+        "tracking_number": null
+      },
+      "source": null,
+      "source_transfer": null,
+      "statement_descriptor": null,
+      "statement_descriptor_suffix": null,
+      "status": "succeeded",
+      "transfer_data": null,
+      "transfer_group": null
+    }
+  },
+  "livemode": false,
+  "pending_webhooks": 5,
+  "request": {
+    "id": "req_Yxn12F0kk39QjW",
+    "idempotency_key": "cd5fb862-967f-4bf8-96e9-e048da907456"
+  },
+  "type": "charge.succeeded"
+}

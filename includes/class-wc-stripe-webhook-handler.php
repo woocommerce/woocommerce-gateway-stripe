@@ -3072,11 +3072,13 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 
 			case 'charge.succeeded':
 				$this->process_webhook_charge_succeeded( $notification );
+				$this->process_charge_fraud_and_risk_flags( $notification );
 				break;
 
 			case 'charge.failed':
 			case 'charge.expired':
 				$this->process_webhook_charge_failed( $notification );
+				$this->process_charge_fraud_and_risk_flags( $notification );
 				break;
 
 			case 'charge.captured':
@@ -3147,6 +3149,18 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 		$this->run_webhook_received_action( $notification->type, $notification );
 	}
 
+	public function process_charge_fraud_and_risk_flags( $notification ) {
+		$charge = $notification->data->object;
+
+		$order = WC_Stripe_Helper::get_order_by_charge_id( $charge->id );
+
+		if ( ! $order ) {
+			WC_Stripe_Logger::warning( 'Could not find order via charge ID: ' . $charge->id );
+			return;
+		}
+
+		 WC_Stripe_Order_Fraud_And_Risk_Helper::set_order_transaction_fraud_flags( $order, $charge );
+	}
 	/**
 	 * Helper function to run the `wc_stripe_webhook_received` action consistently.
 	 *
