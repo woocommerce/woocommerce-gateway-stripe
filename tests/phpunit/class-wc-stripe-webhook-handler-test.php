@@ -4548,14 +4548,17 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		$order->save();
 
 		// WooCommerce already creates a full refund when the status becomes refunded.
-		if ( ! wc_get_order( $order->get_id() )->get_refunds() ) {
-			wc_create_refund(
-				[
-					'order_id' => $order->get_id(),
-					'amount'   => 10,
-				]
-			);
-		}
+		$refunds = wc_get_order( $order->get_id() )->get_refunds();
+		$refund  = $refunds ? $refunds[0] : wc_create_refund(
+			[
+				'order_id' => $order->get_id(),
+				'amount'   => 10,
+			]
+		);
+
+		// The failure handler only acts on the record that carries the event's Stripe refund ID.
+		$order_helper->update_stripe_refund_id_for_refund( $refund, $refund_id );
+		$refund->save_meta_data();
 
 		$notification = (object) [
 			'data' => (object) [
