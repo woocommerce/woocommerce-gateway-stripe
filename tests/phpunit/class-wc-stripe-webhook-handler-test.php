@@ -4448,12 +4448,16 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	 * before 10.9.0 carry none, and picking one by its position among the order's refunds would
 	 * remove a manual or paid out refund whenever the guess is wrong.
 	 *
+	 * The failure is logged as an error only when a record without an ID is left on the order, since
+	 * that record may be the failed refund's. Otherwise the event is a repeat or names an unknown refund.
+	 *
 	 * @param array  $records         Fixture refund records as `[ amount, stripe refund ID or null ]`.
 	 * @param string $event_refund_id Stripe refund ID the event is for.
+	 * @param bool   $logs_error      Whether the ignored failure is logged as an error.
 	 *
 	 * @dataProvider provide_test_process_webhook_refund_updated_ignores_a_refund_no_record_carries
 	 */
-	public function test_process_webhook_refund_updated_ignores_a_refund_no_record_carries( array $records, string $event_refund_id ) {
+	public function test_process_webhook_refund_updated_ignores_a_refund_no_record_carries( array $records, string $event_refund_id, bool $logs_error ) {
 		$order_helper = WC_Stripe_Order_Helper::get_instance();
 		$order        = $this->create_captured_stripe_order( 'ch_123' );
 		$order_id     = $order->get_id();
@@ -4473,9 +4477,22 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 			->expects( $this->never() )
 			->method( 'update_fees' );
 
+		$original_logger = WC_Stripe_Logger::$logger;
+		$mock_logger     = $this->createMock( WC_Logger::class );
+		$mock_logger
+			->expects( $logs_error ? $this->once() : $this->never() )
+			->method( 'error' )
+			->with( $this->stringContains( $event_refund_id ) );
+		WC_Stripe_Logger::$logger = $mock_logger;
+
 		$notification = $this->get_refund_updated_notification( $event_refund_id, 'ch_123', 400 );
 		$notification->data->object->failure_balance_transaction = 'txn_failure';
-		$this->mock_webhook_handler->process_webhook_refund_updated( $notification );
+
+		try {
+			$this->mock_webhook_handler->process_webhook_refund_updated( $notification );
+		} finally {
+			WC_Stripe_Logger::$logger = $original_logger;
+		}
 
 		$this->assertSame( $records_before, $this->get_refund_records_summary( $order_id ) );
 		$this->assertSame( [], preg_grep( '/Refund failed for/', $this->get_order_note_contents( $order_id ) ) );
@@ -4491,18 +4508,27 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 			'latest refund, sole record has no ID'       => [
 				'records'         => [ [ 4.00, null ] ],
 				'event_refund_id' => 're_latest',
+				'logs_error'      => true,
 			],
 			'latest refund, next to a paid out refund'   => [
 				'records'         => [ [ 6.00, 're_paid_out' ], [ 4.00, null ] ],
 				'event_refund_id' => 're_latest',
+				'logs_error'      => true,
 			],
 			'latest refund, order has no refund records' => [
 				'records'         => [],
 				'event_refund_id' => 're_latest',
+				'logs_error'      => false,
+			],
+			'latest refund, every record carries an ID'  => [
+				'records'         => [ [ 6.00, 're_paid_out' ] ],
+				'event_refund_id' => 're_latest',
+				'logs_error'      => false,
 			],
 			'refund the order does not know'             => [
 				'records'         => [ [ 4.00, null ] ],
 				'event_refund_id' => 're_unknown',
+				'logs_error'      => true,
 			],
 		];
 	}

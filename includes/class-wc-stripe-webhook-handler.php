@@ -1232,7 +1232,14 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 			// was either handled already or belongs to a record created before 10.9.0, which
 			// carries no ID, and the two cannot be told apart.
 			if ( ! $refund ) {
-				WC_Stripe_Logger::debug( "No refund record to update for failed refund {$stripe_refund_id} on order {$order_id}" );
+				// A record without an ID may be this refund's, and WooCommerce still counts it as refunded.
+				// When every record carries an ID, none of them is this refund's.
+				if ( count( $order->get_refunds() ) > count( $order_helper->get_refunds_with_stripe_refund_ids( $order ) ) ) {
+					WC_Stripe_Logger::error( "Refund {$stripe_refund_id} for order {$order_id} failed or was canceled, but no refund record carries its ID. A refund record without a Stripe refund ID may need to be removed manually." );
+				} else {
+					WC_Stripe_Logger::debug( "No refund record to update for failed refund {$stripe_refund_id} on order {$order_id}" );
+				}
+
 				return;
 			}
 
