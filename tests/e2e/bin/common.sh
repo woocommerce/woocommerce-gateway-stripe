@@ -3,8 +3,8 @@
 CWD=$(pwd)
 E2E_ROOT="$CWD/tests/e2e"
 
-. "$(dirname "${BASH_SOURCE[0]}")/worktree-env.sh"
-. "$(dirname "${BASH_SOURCE[0]}")/e2e-stack-defaults.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/worktree-env.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/e2e-stack-defaults.sh"
 # Grep rather than source .env so unrelated keys can't leak into the scripts.
 env_file_value() {
 	env_file_last_value "$CWD/.env" "$1"

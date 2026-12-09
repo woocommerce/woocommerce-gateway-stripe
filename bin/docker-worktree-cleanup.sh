@@ -62,7 +62,7 @@ fi
 # worktree claimed in .env is its own to remove: no claim means it never ran
 # e2e, and the main-checkout default project means the .env was copied from the
 # main checkout, whose stack that teardown would kill.
-. "$(dirname "${BASH_SOURCE[0]}")/../tests/e2e/bin/e2e-stack-defaults.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/../tests/e2e/bin/e2e-stack-defaults.sh"
 if [[ -z "$E2E_COMPOSE_PROJECT" ]]; then
     echo "No e2e stack reserved for this worktree, skipping e2e teardown."
 elif [[ "$E2E_COMPOSE_PROJECT" == "$E2E_DEFAULT_COMPOSE_PROJECT" ]]; then

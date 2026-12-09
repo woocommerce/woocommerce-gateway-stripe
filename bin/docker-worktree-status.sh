@@ -31,8 +31,8 @@ done < <(git -C "$REPO_ROOT" worktree list --porcelain)
 # cannot stand in for the main checkout.
 MAIN_CHECKOUT="${worktrees[0]}"
 
-. "$SCRIPT_DIR/../tests/e2e/bin/e2e-stack-defaults.sh"
-. "$SCRIPT_DIR/../tests/e2e/bin/worktree-env.sh"
+source "$SCRIPT_DIR/../tests/e2e/bin/e2e-stack-defaults.sh"
+source "$SCRIPT_DIR/../tests/e2e/bin/worktree-env.sh"
 
 # Query docker once up front; the per-worktree loop greps these snapshots
 # instead of paying two `docker ps` round-trips per worktree.

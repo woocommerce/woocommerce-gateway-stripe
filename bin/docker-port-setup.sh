@@ -8,7 +8,7 @@ ENV_FILE=".env"
 PORT_RANGE_START=8170
 PORT_RANGE_END=8189
 MAIN_CHECKOUT_DEFAULT_PORT=8072
-. "$(dirname "${BASH_SOURCE[0]}")/../tests/e2e/bin/worktree-env.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/../tests/e2e/bin/worktree-env.sh"
 
 is_main_checkout() {
     if ! git rev-parse --is-inside-work-tree &>/dev/null; then
