@@ -56,6 +56,9 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 
 		delete_option( 'wc_stripe_optimized_checkout_default_on' );
 		WC_Stripe_Helper::update_main_stripe_settings( [] );
+
+		// This suite covers the confirmation flow; legacy-behavior tests opt out explicitly.
+		PMC_Test_Helper::enable_confirmation_flow();
 	}
 
 	/**
@@ -116,6 +119,9 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		$this->webhook_settings->method( 'is_webhook_enabled' )->willReturn( $webhook_enabled );
 		WC_Stripe::get_instance()->webhook_settings = $this->webhook_settings;
 
+		$this->mock_payment_method_configurations( [ 'klarna' ], [ 'card', 'link', 'apple_pay', 'google_pay' ] );
+		$this->stripe_api->expects( $this->never() )->method( 'update_payment_method_configurations' );
+
 		$result                 = new stdClass();
 		$result->publishableKey = 'pk_test_123'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
 		$result->secretKey      = 'sk_test_123'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
@@ -164,7 +170,9 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 
 		$this->assertSame( $expected_oc, $settings['optimized_checkout_element'] ?? '' );
 		$this->assertSame( $expected_ap, $settings['adaptive_pricing'] ?? '' );
-		$this->assertSame( [ 'card', 'link' ], $settings['upe_checkout_experience_accepted_payments'] );
+		$this->assertSame( 'yes', $settings['pmc_enabled'] );
+		$this->assertSame( [ 'klarna' ], WC_Stripe_Payment_Method_Configurations::get_upe_enabled_payment_method_ids() );
+		$this->assertSame( 'no', WC_Stripe_Helper::get_stripe_settings()['express_checkout'] );
 
 		// Marker is always consumed, even when not applied.
 		$this->assertEquals( false, get_option( 'wc_stripe_optimized_checkout_default_on' ) );
@@ -288,6 +296,7 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		$prefix   = 'test' === $previous_mode ? 'test_' : '';
 		$settings = array_merge(
 			[
+				'testmode'                  => 'test' === $previous_mode ? 'yes' : 'no',
 				$prefix . 'publishable_key' => 'pk_' . $previous_mode . '_previous',
 				$prefix . 'secret_key'      => 'sk_' . $previous_mode . '_previous',
 				'pmc_enabled'               => 'connect' === $type ? 'yes' : 'no',
@@ -298,6 +307,12 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		update_option( 'wc_stripe_optimized_checkout_default_on', 'yes' );
 		add_filter( 'pre_update_option_woocommerce_stripe_settings', [ WC_Stripe::get_instance(), 'gateway_settings_update' ], 10, 2 );
 
+		// Synchronization survives a reconnect only when the credentials it was verified against
+		// are unchanged: same connection type, same mode, same publishable key. The live-previous
+		// case connects a test key for the first time, so those selections await review and the
+		// PMC is never read, which is also why nothing mirrors it into the settings below.
+		$sync_preserved = 'connect' === $type && 'test' === $previous_mode;
+
 		try {
 			for ( $attempt = 0; $attempt < 2; $attempt++ ) {
 				$this->invoke_save_stripe_keys( 'pk_test_previous', 'sk_test_previous', 'test', $type );
@@ -306,13 +321,13 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 				$controller = new WC_REST_Stripe_Settings_Controller( new WC_Stripe_UPE_Payment_Gateway() );
 				$response   = $controller->get_settings();
 				$this->assertSame( 200, $response->get_status() );
-				$this->assertSame( 'connect' === $type, $response->get_data()['is_pmc_enabled'] );
+				$this->assertSame( $sync_preserved, $response->get_data()['is_pmc_enabled'] );
 				$snapshots['GET'] = WC_Stripe_Helper::get_stripe_settings();
 				foreach ( $snapshots as $stage => $saved ) {
 					foreach ( [ 'upe_checkout_experience_accepted_payments', 'express_checkout_button_locations', 'express_checkout_button_type', 'express_checkout_button_theme', 'express_checkout_button_size', 'optimized_checkout_element', 'adaptive_pricing' ] as $key ) {
 						if ( array_key_exists( $key, $preferences ) ) {
 							$this->assertSame( $preferences[ $key ], $saved[ $key ], $stage . ': ' . $key );
-						} elseif ( 'connect' === $type && 'upe_checkout_experience_accepted_payments' === $key && ( 'GET' === $stage || array_key_exists( $key, $saved ) ) ) {
+						} elseif ( $sync_preserved && 'upe_checkout_experience_accepted_payments' === $key && ( 'GET' === $stage || array_key_exists( $key, $saved ) ) ) {
 							// The active PMC may be read during reconnect; the settings GET always reads and persists it.
 							$this->assertSame( [ 'card' ], $saved[ $key ], $stage . ': ' . $key );
 						} else {
@@ -338,6 +353,85 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		} finally {
 			remove_filter( 'pre_update_option_woocommerce_stripe_settings', [ WC_Stripe::get_instance(), 'gateway_settings_update' ] );
 		}
+	}
+
+	public function test_disconnected_store_keeps_local_selections_on_reconnect(): void {
+		$this->mock_stripe_account( [ 'country' => 'US' ] );
+		$this->mock_payment_method_configurations( [ 'card', 'link' ], [ 'klarna' ] );
+		$this->stripe_api->expects( $this->never() )->method( 'update_payment_method_configurations' );
+		WC_Stripe_Helper::update_main_stripe_settings(
+			[
+				'pmc_enabled'                               => 'no',
+				'upe_checkout_experience_accepted_payments' => [ 'klarna' ],
+			]
+		);
+		$this->invoke_save_stripe_keys( 'pk_test_previous', 'sk_test_previous' );
+		$this->assertSame( 'no', WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
+		$this->assertSame( [ 'klarna' ], WC_Stripe_Payment_Method_Configurations::get_upe_enabled_payment_method_ids() );
+	}
+
+	/**
+	 * A retained settings row without the flag identifies a store whose choices predate the
+	 * confirmation flow; a first connection must not decide for it — the flag stays absent so
+	 * the comparison flow runs. Only a brand-new row receives 'yes', via the creation seed.
+	 */
+	public function test_first_connection_leaves_unset_pmc_preference_to_the_row(): void {
+		$this->mock_stripe_account( [ 'country' => 'US' ] );
+		$this->mock_payment_method_configurations( [ 'card' ] );
+		$this->stripe_api->expects( $this->never() )->method( 'update_payment_method_configurations' );
+		WC_Stripe_Helper::update_main_stripe_settings( [ 'upe_checkout_experience_accepted_payments' => [ 'klarna' ] ] );
+
+		$this->invoke_save_stripe_keys( 'pk_test_first', 'sk_test_first' );
+
+		$settings = WC_Stripe_Helper::get_stripe_settings();
+		$this->assertArrayNotHasKey( 'pmc_enabled', $settings );
+		$this->assertSame( [ 'klarna' ], $settings['upe_checkout_experience_accepted_payments'] );
+	}
+
+	/**
+	 * The scheduled App OAuth token refresh re-saves the same account's keys with type `app`;
+	 * it must not revoke a synchronization state the merchant already confirmed.
+	 */
+	public function test_app_oauth_renewal_preserves_confirmed_sync(): void {
+		$this->mock_stripe_account( [ 'country' => 'US' ] );
+		$this->mock_payment_method_configurations( [ 'card' ] );
+		$this->stripe_api->expects( $this->never() )->method( 'update_payment_method_configurations' );
+		WC_Stripe_Helper::update_main_stripe_settings(
+			[
+				'pmc_enabled'          => 'yes',
+				'testmode'             => 'yes',
+				'test_publishable_key' => 'pk_test_same',
+				'test_secret_key'      => 'sk_test_before_refresh',
+				'test_connection_type' => 'app',
+			]
+		);
+
+		$this->invoke_save_stripe_keys( 'pk_test_same', 'sk_test_refreshed', 'test', 'app' );
+
+		$this->assertSame( 'yes', WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
+	}
+
+	/**
+	 * Without the confirmation feature flag, a Connect OAuth enables sync and force-runs the
+	 * DB-to-PMC migration, writing to Stripe. The gateway instantiation that precedes the forced
+	 * run already mirrored the fetched configuration over the saved list, so the push reflects
+	 * the mirrored selections.
+	 */
+	public function test_save_stripe_keys_migrates_to_pmc_when_confirmation_flag_off(): void {
+		update_option( WC_Stripe_Feature_Flags::PMC_SYNC_CONFIRMATION_FEATURE_FLAG_NAME, 'no' );
+		$this->mock_stripe_account( [ 'country' => 'US' ] );
+		$this->mock_payment_method_configurations( [ 'card' ], [ 'klarna' ] );
+		$this->expect_payment_method_configurations_update( [ 'card' ], [ 'klarna' ] );
+		WC_Stripe_Helper::update_main_stripe_settings(
+			[
+				'upe_checkout_experience_accepted_payments' => [ 'card', 'klarna' ],
+				'express_checkout'                          => 'no',
+			]
+		);
+
+		$this->invoke_save_stripe_keys( 'pk_test_123', 'sk_test_123' );
+
+		$this->assertSame( 'yes', WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
 	}
 
 	public function provide_reconnect_preferences(): array {
