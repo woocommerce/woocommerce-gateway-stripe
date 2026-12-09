@@ -7,7 +7,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * WC_Stripe_Checkout_State class.
  *
- * @since x.x.x
+ * @since 11.3.0
  */
 final class WC_Stripe_Checkout_State {
 

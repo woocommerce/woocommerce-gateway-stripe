@@ -727,6 +727,13 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		if ( is_wc_endpoint_url( 'add-payment-method' ) || $is_pay_for_order || $is_change_payment_method ) {
 			$customer     = WC()->customer instanceof WC_Customer ? WC()->customer : null;
 			$billing_data = $this->get_deferred_flow_billing_data( $is_pay_for_order, $pay_for_order_order, $customer );
+			if ( $is_change_payment_method && function_exists( 'wcs_get_subscription' ) ) {
+				$subscription = wcs_get_subscription( absint( $_GET['change_payment_method'] ?? 0 ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+				if ( $subscription instanceof WC_Order && get_current_user_id() > 0 && $subscription->get_customer_id() === get_current_user_id() ) {
+					// Subscriptions can have different billing addresses from the customer's default.
+					$billing_data = $this->build_billing_data_from_source( $subscription );
+				}
+			}
 			if ( null !== $billing_data ) {
 				$stripe_params['customerBillingData'] = $billing_data;
 			}
@@ -1846,7 +1853,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Unlinks the order's stored Checkout Session before a new payment attempt, unless its payment may still succeed.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order $order                  The order being paid.
 	 * @param string   $replacement_session_id The Checkout Session about to be linked, if any.
@@ -1915,7 +1922,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Retrieves a Checkout Session from Stripe, returning the raw response, which may be an error.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param string $checkout_session_id Stripe Checkout Session ID.
 	 * @return mixed The Stripe response.
@@ -1932,7 +1939,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Checks whether Stripe reports the Checkout Session as missing on the connected account.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param string $checkout_session_id Stripe Checkout Session ID.
 	 * @param mixed  $response            Stripe's response for the session.
@@ -1952,7 +1959,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Builds the response for a new payment attempt turned away because an earlier one may still succeed.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @return array The failure response.
 	 */
@@ -1966,7 +1973,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Expires a remote Checkout Session that is still open, so it can no longer take a payment.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param string $checkout_session_id Stripe Checkout Session ID.
 	 * @param mixed  $checkout_session    The session as already retrieved from Stripe, or null to retrieve it here.
@@ -2018,7 +2025,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	 * processing, and a failed one leaves it completed as well. Only the PaymentIntent tells the two
 	 * apart, so anything other than a confirmed failure counts as "may still succeed".
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param object   $checkout_session The completed Checkout Session, already validated by `expire_checkout_session_if_open()`.
 	 * @param WC_Order $order            The order being paid.
@@ -2061,7 +2068,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Returns the status of a completed Checkout Session's PaymentIntent.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param string $intent_id The PaymentIntent ID from the session.
 	 * @return string The PaymentIntent status.
@@ -2332,7 +2339,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	 * Expiring the Session is what stops it charging in that case, so a Session that cannot be
 	 * shown to be expired or completed fails the request rather than answering success.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param string   $checkout_session_id The Checkout Session ID the checkout page submitted.
 	 * @param WC_Order $order               The already-paid order.
@@ -2366,7 +2373,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	 * the shopper (for example an open 3D Secure challenge) is not handled here: it does not block
 	 * the session, and can still complete after it.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order $order The pending order being paid.
 	 * @return stdClass|null The earlier intent when it paid for the order, so no session may be linked; null otherwise.
@@ -4018,8 +4025,9 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	 * Adds a token to current user from a setup intent id.
 	 *
 	 * When a subscription's payment method is changing, callers pass the subscription as a third
-	 * argument. It is read with func_get_arg() instead of a declared parameter, so subclasses that
-	 * override this method with the original two parameters keep working.
+	 * argument. An optional fourth stdClass lets callers reuse the fetched Stripe responses without
+	 * changing the token return value. These arguments use func_get_arg() so subclasses that override
+	 * this method with the original two parameters keep working.
 	 *
 	 * @param string  $setup_intent_id ID of the setup intent.
 	 * @param WP_User $user            User to add token to.
@@ -4071,7 +4079,14 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			$customer = new WC_Stripe_Customer( wp_get_current_user()->ID );
 			$customer->clear_cache();
 
-			return $payment_method->create_payment_token_for_user( $user->ID, $payment_method_object );
+			$token  = $payment_method->create_payment_token_for_user( $user->ID, $payment_method_object );
+			$result = func_num_args() > 3 ? func_get_arg( 3 ) : null;
+			if ( $token instanceof WC_Payment_Token && $result instanceof stdClass ) {
+				$result->setup_intent   = $setup_intent;
+				$result->payment_method = $payment_method_object;
+			}
+
+			return $token;
 		} catch ( Exception $e ) {
 			wc_add_notice( $e->getMessage(), 'error', [ 'icon' => 'error' ] );
 			WC_Stripe_Logger::error( 'Error in creating token from setup intent.', [ 'error_message' => $e->getMessage() ] );

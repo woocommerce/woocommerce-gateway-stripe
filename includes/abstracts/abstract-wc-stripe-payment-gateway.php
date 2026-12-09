@@ -2969,7 +2969,7 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 	 *
 	 * Only the address is written: AVS needs it, and checkout must not change name, email, or phone.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param string       $payment_method_id The payment method to update.
 	 * @param WC_Order|int $order             Order object or id.
