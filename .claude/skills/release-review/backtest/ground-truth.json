@@ -1,0 +1,230 @@
+{
+  "releases": [
+    {
+      "release": "10.8.0",
+      "base": "10.7.0",
+      "held_out": false
+    },
+    {
+      "release": "10.9.0",
+      "base": "10.8.5",
+      "held_out": false
+    },
+    {
+      "release": "11.0.0",
+      "base": "10.9.1",
+      "held_out": true
+    },
+    {
+      "release": "11.1.0",
+      "base": "11.0.1",
+      "held_out": true
+    }
+  ],
+  "escapes": [
+    {
+      "id": "E01",
+      "release": "10.8.0",
+      "patch": "10.8.1",
+      "fix_commit": "9f58870e9",
+      "pr": 5556,
+      "summary": "Classic checkout blocked card and Link when the order had no billing country",
+      "lens": "setting-combinations",
+      "in_scope": null,
+      "introduced_by": null,
+      "note": ""
+    },
+    {
+      "id": "E02",
+      "release": "10.8.0",
+      "patch": "10.8.1",
+      "fix_commit": "20db6b6f8",
+      "pr": 5553,
+      "summary": "Save payment method checkbox offered for SEPA-converting methods in the Adaptive Pricing checkout",
+      "lens": "setting-combinations",
+      "in_scope": null,
+      "introduced_by": null,
+      "note": ""
+    },
+    {
+      "id": "E03",
+      "release": "10.8.0",
+      "patch": "10.8.1",
+      "fix_commit": "ff6cbe70d",
+      "pr": 5550,
+      "summary": "Fatal when saving redirect payment methods as SEPA tokens in the Adaptive Pricing webhook",
+      "lens": "setting-combinations",
+      "in_scope": null,
+      "introduced_by": null,
+      "note": ""
+    },
+    {
+      "id": "E04",
+      "release": "10.8.0",
+      "patch": "10.8.2",
+      "fix_commit": "90bfe4d2b",
+      "pr": 5577,
+      "summary": "Adaptive Pricing orders left in Pending Payment after a declined payment",
+      "lens": "webhook-ordering",
+      "in_scope": null,
+      "introduced_by": null,
+      "note": "Commit dd57c2256 carries the same subject and PR number"
+    },
+    {
+      "id": "E05",
+      "release": "10.8.0",
+      "patch": "10.8.2",
+      "fix_commit": "bf06618a1",
+      "pr": 5576,
+      "summary": "Adaptive Pricing orders stuck in pending because the settlement webhook skipped a locked order",
+      "lens": "webhook-ordering",
+      "in_scope": null,
+      "introduced_by": null,
+      "note": ""
+    },
+    {
+      "id": "E06",
+      "release": "10.8.0",
+      "patch": "10.8.2",
+      "fix_commit": "8e0eb7914",
+      "pr": 5507,
+      "summary": "Classic checkout submitted an empty payment method while the Payment Element re-mounted",
+      "lens": "other",
+      "in_scope": null,
+      "introduced_by": null,
+      "note": ""
+    },
+    {
+      "id": "E07",
+      "release": "10.8.0",
+      "patch": "10.8.2",
+      "fix_commit": "7fb38a21b",
+      "pr": 5559,
+      "summary": "Adaptive Pricing checkout sessions misclassified as agentic in webhooks",
+      "lens": "webhook-ordering",
+      "in_scope": null,
+      "introduced_by": null,
+      "note": ""
+    },
+    {
+      "id": "E08",
+      "release": "10.8.0",
+      "patch": "10.8.2",
+      "fix_commit": "ab77c7a02",
+      "pr": 5568,
+      "summary": "Adaptive Pricing failed against a third-party Stripe.js version",
+      "lens": "coexistence",
+      "in_scope": null,
+      "introduced_by": null,
+      "note": ""
+    },
+    {
+      "id": "E09",
+      "release": "10.8.0",
+      "patch": "10.8.2",
+      "fix_commit": "89b6e2911",
+      "pr": 5571,
+      "summary": "Adaptive Pricing could be enabled while webhooks were not working",
+      "lens": "setting-combinations",
+      "in_scope": null,
+      "introduced_by": null,
+      "note": ""
+    },
+    {
+      "id": "E10",
+      "release": "10.8.0",
+      "patch": "10.8.3",
+      "fix_commit": "cb054f7f5",
+      "pr": 5618,
+      "summary": "Adaptive Pricing did not render on the checkout page when enabled",
+      "lens": "setting-combinations",
+      "in_scope": null,
+      "introduced_by": null,
+      "note": ""
+    },
+    {
+      "id": "E11",
+      "release": "10.9.0",
+      "patch": "10.9.1",
+      "fix_commit": "aff2e0fd3",
+      "pr": 5853,
+      "summary": "Classic checkout submitted an empty payment method when a required field was missing",
+      "lens": "coexistence",
+      "in_scope": null,
+      "introduced_by": null,
+      "note": ""
+    },
+    {
+      "id": "E12",
+      "release": "10.9.0",
+      "patch": "10.9.1",
+      "fix_commit": "91b23cea3",
+      "pr": 5869,
+      "summary": "Express checkout failures left the wallet sheet open with no error",
+      "lens": "other",
+      "in_scope": null,
+      "introduced_by": null,
+      "note": ""
+    },
+    {
+      "id": "E13",
+      "release": "10.9.0",
+      "patch": "10.9.1",
+      "fix_commit": "1d6ac3acd",
+      "pr": 5841,
+      "summary": "Checkout Session not recreated when the shopper logged in or out mid-checkout",
+      "lens": "other",
+      "in_scope": null,
+      "introduced_by": null,
+      "note": ""
+    },
+    {
+      "id": "E14",
+      "release": "10.9.0",
+      "patch": "10.9.1",
+      "fix_commit": "ffd49dddd",
+      "pr": 5864,
+      "summary": "Checkout page reported as the cart page when express checkout buttons were enabled",
+      "lens": "coexistence",
+      "in_scope": null,
+      "introduced_by": null,
+      "note": ""
+    },
+    {
+      "id": "E15",
+      "release": "10.9.0",
+      "patch": "10.9.1",
+      "fix_commit": "df5977b74",
+      "pr": 5800,
+      "summary": "Express checkout failed when automatic account password generation was disabled",
+      "lens": "setting-combinations",
+      "in_scope": null,
+      "introduced_by": null,
+      "note": ""
+    },
+    {
+      "id": "E16",
+      "release": "11.0.0",
+      "patch": "11.0.1",
+      "fix_commit": "2c8949d7a",
+      "pr": 6044,
+      "summary": "Non-card methods failed under Optimized Checkout with Dynamic Payment Methods when a statement descriptor was set",
+      "lens": "setting-combinations",
+      "in_scope": true,
+      "introduced_by": "ff2ae823e",
+      "note": "Settled 2026-12-07: the unset() the fix extends was added by ff2ae823e (#5683), which is in 11.0.0 and not in 10.9.1. Other escapes are not settled yet."
+    },
+    {
+      "id": "E17",
+      "release": "11.1.0",
+      "patch": "11.1.1",
+      "fix_commit": "2d8a56250",
+      "pr": 6098,
+      "summary": "Non-Stripe gateways blocked on the Pay for Order, change payment method and add payment method forms",
+      "lens": "coexistence",
+      "in_scope": null,
+      "introduced_by": null,
+      "note": ""
+    }
+  ]
+}
