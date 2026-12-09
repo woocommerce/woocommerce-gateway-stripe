@@ -1120,6 +1120,292 @@ class WC_Stripe_Express_Checkout_Helper_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Tests for `is_product_available_for_purchase`.
+	 *
+	 * @param callable $get_product Function to get a product.
+	 * @param bool     $expected    Expected availability.
+	 * @return void
+	 *
+	 * @dataProvider provide_test_is_product_available_for_purchase
+	 */
+	public function test_is_product_available_for_purchase( callable $get_product, bool $expected ): void {
+		// Unpublished products are purchasable by users who can edit them, so run as an
+		// admin to prove the explicit status check is what rejects them.
+		wp_set_current_user( self::factory()->user->create( [ 'role' => 'administrator' ] ) );
+
+		$product = $get_product();
+
+		$helper = new WC_Stripe_Express_Checkout_Helper();
+		// There have been some changes to WC_Product->is_purchasable() between WooCommerce 11.1-11.4,
+		// which directly impact the behaviour of the code under test. To pass across these versions, we need
+		// to check whether our product is purchasable in addition to our expectation.
+		$expected = $expected && $product->is_purchasable();
+
+		$this->assertSame( $expected, $helper->is_product_available_for_purchase( $product ) );
+	}
+
+	/**
+	 * Data provider for {@see test_is_product_available_for_purchase()}.
+	 *
+	 * @return array
+	 */
+	public function provide_test_is_product_available_for_purchase(): array {
+		$test_cases = $this->get_product_availability_scenarios();
+		return array_map(
+			function ( $scenario ) {
+				// Drop the product type from the data.
+				return [ $scenario[0], $scenario[1] ];
+			},
+			$test_cases
+		);
+	}
+
+	/**
+	 * Test for `get_product` when called from a product page shortcode.
+	 *
+	 * @param callable $get_product Function to get a product.
+	 * @param bool     $expect_product Whether to expect a product.
+	 * @return void
+	 * @dataProvider provide_test_shortcode_get_product_checks_product_availability
+	 */
+	public function test_shortcode_get_product_checks_product_availability( callable $get_product, bool $expect_product ): void {
+		global $post, $wp_query;
+
+		$initial_post     = $post;
+		$initial_wp_query = $wp_query;
+
+		try {
+			$product    = $get_product();
+			$product_id = $product->get_id();
+
+			// Mock $post and $wp_query to simulate a product page shortcode on a non-product page.
+			$post     = new WP_Post(
+				(object) [
+					'ID'           => 99999,
+					'post_content' => sprintf( '[product_page id="%d"]', $product_id ),
+				]
+			);
+			$wp_query = $this->getMockBuilder( WP_Query::class )
+				->disableOriginalConstructor()
+				->onlyMethods( [ 'is_singular' ] )
+				->getMock();
+			$wp_query->method( 'is_singular' )
+				->willReturnCallback(
+					function ( $post_types ) {
+						// Ensure that we return false when we receive is_singular( [ 'product' ] ), which is what is_product() calls.
+						if ( is_array( $post_types ) && in_array( 'product', $post_types ) && 1 === count( $post_types ) ) {
+							return false;
+						}
+						return true;
+					}
+				);
+
+			// There have been some changes to WC_Product->is_purchasable() between WooCommerce 11.1-11.4,
+			// which directly impact the behaviour of the code under test. To pass across these versions, we need
+			// to check whether our product is purchasable in addition to our expectation.
+			$expect_product = $expect_product && $product->is_purchasable();
+
+			$helper          = new WC_Stripe_Express_Checkout_Helper();
+			$fetched_product = $helper->get_product();
+
+			if ( ! $expect_product ) {
+				$this->assertFalse( $fetched_product );
+			} else {
+				$this->assertInstanceOf( WC_Product::class, $fetched_product );
+				$this->assertSame( $product->get_id(), $fetched_product->get_id() );
+			}
+		} finally {
+			$post     = $initial_post;
+			$wp_query = $initial_wp_query;
+		}
+	}
+
+	/**
+	 * Data provider for {@see test_shortcode_get_product_checks_product_availability()}.
+	 *
+	 * @return array
+	 */
+	public function provide_test_shortcode_get_product_checks_product_availability(): array {
+		$test_cases = $this->get_product_availability_scenarios();
+		return array_map(
+			function ( $scenario ) {
+				// Only simple products are supported by the product_page shortcode.
+				return [ $scenario[0], $scenario[1] && 'simple' === $scenario[2] ];
+			},
+			$test_cases
+		);
+	}
+
+	/**
+	 * Helper function to provide product availability scenarios, which are returned as a nested array of callable functions.
+	 *
+	 * The outer array is keyed by product type (simple or variation).
+	 * The inner array is keyed by product scenario (published, catalog-hidden, draft, pending, private, password-protected, no-price).
+	 * The values are the callable functions that create the product along with whether the product is purchasable.
+	 *
+	 * @return array
+	 */
+	private function get_product_availability_scenarios(): array {
+		// Use dynamic functions to ensure that the products are created while the test is running.
+		$build_variation_and_parent = function (): array {
+			$parent = WC_Helper_Product::create_variation_product();
+			// WooCommerce defers syncing the parent's price until shutdown; without it the
+			// parent has no price and is never purchasable.
+			WC_Product_Variable::sync( $parent );
+			$parent    = wc_get_product( $parent->get_id() );
+			$variation = wc_get_product( $parent->get_children()[0] );
+
+			return [ $parent, $variation ];
+		};
+
+		$published_simple_product = function () {
+			return WC_Helper_Product::create_simple_product();
+		};
+
+		$published_simple_product_with_parent = function () {
+			$parent_product = WC_Helper_Product::create_simple_product();
+			$simple_product = WC_Helper_Product::create_simple_product();
+			$simple_product->set_parent_id( $parent_product->get_id() );
+			$simple_product->save();
+			return $simple_product;
+		};
+
+		$published_simple_product_with_draft_parent = function () {
+			$parent_product = WC_Helper_Product::create_simple_product();
+			$parent_product->set_status( 'draft' );
+			$parent_product->save();
+			$simple_product = WC_Helper_Product::create_simple_product();
+			$simple_product->set_parent_id( $parent_product->get_id() );
+			$simple_product->save();
+
+			return $simple_product;
+		};
+
+		// Note that this case forces the child product to be purchasable. WooCommerce treats any product with a
+		// non-published parent as not purchasable, so we want to force it to be sellable so we can test
+		// our code that checks the child product type.
+		$sellable_simple_product_with_draft_parent = function () use ( $published_simple_product_with_draft_parent ) {
+			$simple_product = $published_simple_product_with_draft_parent();
+
+			add_filter(
+				'woocommerce_is_purchasable',
+				function ( $is_purchasable, $product ) use ( $simple_product ) {
+					if ( $product->get_id() === $simple_product->get_id() ) {
+						return true;
+					}
+					return $is_purchasable;
+				},
+				10,
+				2
+			);
+
+			return $simple_product;
+		};
+
+		$catalog_hidden_simple_product = function () {
+			$product = WC_Helper_Product::create_simple_product();
+			$product->set_catalog_visibility( 'hidden' );
+			$product->save();
+			return $product;
+		};
+
+		$draft_simple_product = function () {
+			$product = WC_Helper_Product::create_simple_product();
+			$product->set_status( 'draft' );
+			$product->save();
+			return $product;
+		};
+
+		$pending_simple_product = function () {
+			$product = WC_Helper_Product::create_simple_product();
+			$product->set_status( 'pending' );
+			$product->save();
+			return $product;
+		};
+
+		$private_simple_product = function () {
+			$product = WC_Helper_Product::create_simple_product();
+			$product->set_status( 'private' );
+			$product->save();
+			return $product;
+		};
+
+		$password_protected_simple_product = function () {
+			$product = WC_Helper_Product::create_simple_product();
+			$product->set_post_password( 'secret' );
+			$product->save();
+			return $product;
+		};
+
+		$no_price_simple_product = function () {
+			$product = WC_Helper_Product::create_simple_product();
+			$product->set_regular_price( '' );
+			$product->set_price( '' );
+			$product->save();
+			return $product;
+		};
+
+		$basic_variation = function () use ( $build_variation_and_parent ) {
+			return $build_variation_and_parent()[1];
+		};
+
+		$private_variation = function () use ( $build_variation_and_parent ) {
+			$product = $build_variation_and_parent()[1];
+			$product->set_status( 'private' );
+			$product->save();
+			return $product;
+		};
+
+		$draft_variation = function () use ( $build_variation_and_parent ) {
+			$product = $build_variation_and_parent()[1];
+			$product->set_status( 'draft' );
+			$product->save();
+			return $product;
+		};
+
+		$variation_with_no_price = function () use ( $build_variation_and_parent ) {
+			$variation = $build_variation_and_parent()[1];
+			$variation->set_regular_price( '' );
+			$variation->set_price( '' );
+			$variation->save();
+			return $variation;
+		};
+
+		$variation_with_draft_parent = function () use ( $build_variation_and_parent ) {
+			[ $draft_variable, $variation ] = $build_variation_and_parent();
+			$draft_variable->set_status( 'draft' );
+			$draft_variable->save();
+			return $variation;
+		};
+
+		$variation_with_password_protected_parent = function () use ( $build_variation_and_parent ) {
+			[ $password_protected_variable, $variation ] = $build_variation_and_parent();
+			$password_protected_variable->set_post_password( 'secret' );
+			$password_protected_variable->save();
+			return $variation;
+		};
+
+		return [
+			'published simple product'                   => [ $published_simple_product, true, 'simple' ],
+			'published simple product with parent'       => [ $published_simple_product_with_parent, true, 'simple' ],
+			'published simple product with draft parent' => [ $published_simple_product_with_draft_parent, true, 'simple' ],
+			'sellable simple product with draft parent'  => [ $sellable_simple_product_with_draft_parent, true, 'simple' ],
+			'catalog-hidden simple product'              => [ $catalog_hidden_simple_product, true, 'simple' ],
+			'draft simple product'                       => [ $draft_simple_product, false, 'simple' ],
+			'pending simple product'                     => [ $pending_simple_product, false, 'simple' ],
+			'private simple product'                     => [ $private_simple_product, false, 'simple' ],
+			'password-protected simple product'          => [ $password_protected_simple_product, false, 'simple' ],
+			'no-price simple product'                    => [ $no_price_simple_product, false, 'simple' ],
+			'published variation'                        => [ $basic_variation, true, 'variation' ],
+			'private variation'                          => [ $private_variation, false, 'variation' ],
+			'draft variation'                            => [ $draft_variation, false, 'variation' ],
+			'variation with no price'                    => [ $variation_with_no_price, false, 'variation' ],
+			'variation with draft parent'                => [ $variation_with_draft_parent, false, 'variation' ],
+			'variation with password-protected parent'   => [ $variation_with_password_protected_parent, false, 'variation' ],
+		];
+	}
+
+	/**
 	 * Tests for `get_button_locations`.
 	 *
 	 * @param string $express_checkout_type Express checkout type.
@@ -2896,6 +3182,50 @@ class WC_Stripe_Express_Checkout_Helper_Test extends WP_UnitTestCase {
 			'normal price'       => [ '10.23', 1023 ],
 			'above Stripe limit' => [ '10000000000.00', null ],
 			'integer wraparound' => [ '184467440737095520.00', null ],
+		];
+	}
+
+	/**
+	 * A product URL carries a non-ASCII global attribute term by name or by its encoded slug; variations store the slug.
+	 *
+	 * @dataProvider provide_url_values_for_global_attribute_term
+	 *
+	 * @param string $shade Value of the attribute in the query string, as PHP decodes it.
+	 */
+	public function test_get_product_data_matches_variation_preselected_in_url( string $shade ): void {
+		update_option( 'woocommerce_calc_taxes', 'no' );
+		$product = WC_Helper_Product::create_variation_product_with_non_ascii_attributes();
+
+		$mock_gateway = $this->getMockBuilder( WC_Stripe_UPE_Payment_Gateway::class )
+			->disableOriginalConstructor()
+			->getMock();
+		$helper       = $this->getMockBuilder( WC_Stripe_Express_Checkout_Helper::class )
+			->setConstructorArgs( [ $mock_gateway ] )
+			->onlyMethods( [ 'is_product', 'get_product' ] )
+			->getMock();
+		$helper->method( 'is_product' )->willReturn( true );
+		$helper->method( 'get_product' )->willReturn( $product );
+
+		$_GET['attribute_pa_shade'] = $shade;
+		$_GET['attribute_label']    = '大';
+		try {
+			$data = $helper->get_product_data();
+		} finally {
+			unset( $_GET['attribute_pa_shade'], $_GET['attribute_label'] );
+		}
+
+		$this->assertSame( 2000, $data['displayItems'][0]['amount'] );
+	}
+
+	/**
+	 * Data provider for {@see test_get_product_data_matches_variation_preselected_in_url()}.
+	 *
+	 * @return array<string, array{string}>
+	 */
+	public function provide_url_values_for_global_attribute_term(): array {
+		return [
+			'term name'                                => [ '綠' ],
+			'encoded slug, as in variation permalinks' => [ '%e7%b6%a0' ],
 		];
 	}
 }

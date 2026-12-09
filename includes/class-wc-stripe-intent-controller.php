@@ -643,7 +643,8 @@ class WC_Stripe_Intent_Controller {
 		if ( '' !== $intent_customer_id ) {
 			$customer->set_id( $intent_customer_id );
 		} else {
-			$customer->maybe_create_customer();
+			// The order controls the customer's required fields, so ensure it is included.
+			$customer->update_or_create_customer( [], null, $order );
 		}
 
 		if ( $intent_id ) {
@@ -1130,7 +1131,7 @@ class WC_Stripe_Intent_Controller {
 	/**
 	 * A completed automatic refund must not be undone by a delayed browser callback.
 	 *
-	 * @since 11.2.0
+	 * @since 11.1.2
 	 * @param WC_Order $order The order being confirmed.
 	 * @throws WC_Stripe_Exception When payment processing has been closed.
 	 */
@@ -1885,8 +1886,9 @@ class WC_Stripe_Intent_Controller {
 				throw new WC_Stripe_Exception( 'intent_not_found', __( "We're not able to process this subscription change payment request payment. Please try again later.", 'woocommerce-gateway-stripe' ) );
 			}
 
-			$gateway = $this->get_upe_gateway();
-			$token   = $gateway->create_token_from_setup_intent( $setup_intent_id, $subscription->get_user(), $subscription );
+			$gateway             = $this->get_upe_gateway();
+			$setup_intent_result = new stdClass();
+			$token               = $gateway->create_token_from_setup_intent( $setup_intent_id, $subscription->get_user(), $subscription, $setup_intent_result );
 
 			if ( ! $token ) {
 				throw new WC_Stripe_Exception( 'token_creation_failed', __( "We can't process your payment method change at this time. Please try again later.", 'woocommerce-gateway-stripe' ) );
@@ -1901,6 +1903,32 @@ class WC_Stripe_Intent_Controller {
 			// then user), which owns the new card.
 			$gateway->set_customer_id_for_subscription( $subscription, (string) $gateway->get_stripe_customer_id( $subscription ) );
 			$gateway->set_payment_method_id_for_subscription( $subscription, $token->get_token() );
+
+			if ( $setup_intent_id === $subscription->get_meta( '_wc_stripe_billing_update_intent' ) ) {
+				$intent                   = $setup_intent_result->setup_intent ?? null;
+				$payment_method           = $setup_intent_result->payment_method ?? null;
+				$intent_payment_method_id = $intent->payment_method ?? null;
+				if ( ! isset( $intent, $payment_method ) ) {
+					// Older gateway overrides may return a token without exposing the Stripe responses.
+					$intent                   = WC_Stripe_API::retrieve( 'setup_intents/' . $setup_intent_id . '?expand[]=payment_method' );
+					$payment_method           = $intent->payment_method ?? null;
+					$intent_payment_method_id = $payment_method->id ?? null;
+				}
+				if ( ! is_object( $payment_method ) ) {
+					WC_Stripe_Logger::error(
+						'Could not load billing details after a subscription payment method change.',
+						[
+							'subscription_id' => $subscription_id,
+							'setup_intent_id' => $setup_intent_id,
+						]
+					);
+					wc_add_notice( __( 'Your payment method was updated, but the billing details could not be saved.', 'woocommerce-gateway-stripe' ), 'notice' );
+				} elseif ( WC_Stripe_Intent_Status::SUCCEEDED === ( $intent->status ?? null ) && $token->get_token() === $intent_payment_method_id && $token->get_token() === ( $payment_method->id ?? null ) ) {
+					$gateway->update_subscription_billing_details( $subscription, $payment_method );
+					$subscription->delete_meta_data( '_wc_stripe_billing_update_intent' );
+					$subscription->save_meta_data();
+				}
+			}
 
 			// Update the saved token details to capture the current details for display purposes.
 			// Errors are intentionally ignored as the changes are cosmetic and don't impact renewals.

@@ -65,7 +65,7 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 		wp_dequeue_style( $this->get_block_style_handle() );
 		wp_deregister_style( $this->get_block_style_handle() );
 
-		foreach ( array_merge( [ $this->get_block_script_handle(), 'stripe' ], $this->registered_test_scripts ) as $handle ) {
+		foreach ( array_merge( [ $this->get_block_script_handle(), 'stripe', 'wc-stripe-checkout-settings' ], $this->registered_test_scripts ) as $handle ) {
 			wp_dequeue_script( $handle );
 			wp_deregister_script( $handle );
 		}
@@ -74,6 +74,11 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 		// The constructor registers this at a priority unique to it, and it throws when it
 		// fires, so a leaked instance would abort an unrelated test's checkout.
 		remove_all_actions( 'woocommerce_rest_checkout_process_payment_with_context', 10000 );
+		remove_all_actions( 'woocommerce_rest_checkout_process_payment_with_context', 1 );
+
+		$checkout_state = new ReflectionProperty( WC_Stripe::class, 'checkout_state' );
+		$checkout_state->setAccessible( true );
+		$checkout_state->setValue( WC_Stripe::get_instance(), null );
 
 		foreach ( $this->initialized_blocks_support as $blocks_support ) {
 			remove_filter( 'woocommerce_hydration_request_after_callbacks', [ $blocks_support, 'clear_hydrated_payment_method_for_default_token' ] );
@@ -204,6 +209,9 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 		$handles = $blocks_support->get_payment_method_script_handles();
 
 		$this->assertSame( [ $this->get_block_script_handle() ], $handles );
+		$this->assertContains( 'wc-stripe-checkout-settings', wp_scripts()->registered[ $this->get_block_script_handle() ]->deps );
+		$this->assertContains( 'jquery-blockui', wp_scripts()->registered[ $this->get_block_script_handle() ]->deps );
+		$this->assertNotContains( 'wc-stripe-upe-classic', wp_scripts()->registered[ $this->get_block_script_handle() ]->deps );
 		$this->assertTrue( wp_style_is( $this->get_block_style_handle(), 'registered' ) );
 		$this->assertFalse( wp_style_is( $this->get_block_style_handle(), 'enqueued' ) );
 	}
@@ -592,6 +600,77 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 			'lookalike method id' => [ 'stripey', '' ],
 			'unregistered split'  => [ 'stripe_not_a_payment_method', '' ],
 		];
+	}
+
+	/**
+	 * Ensure that the constructor registers the expected actions for the woocommerce_rest_checkout_process_payment_with_context hook.
+	 *
+	 * @return void
+	 */
+	public function test_constructor_registers_rest_checkout_process_payment_with_context_hooks(): void {
+		$expected_actions = [
+			'maybe_update_stripe_checkout_type' => 1,
+			'add_express_checkout_order_meta'   => 8,
+			'add_stripe_intents'                => 9999,
+			'fail_unprocessed_payment'          => 10000,
+		];
+		$blocks_support   = new WC_Stripe_Blocks_Support();
+
+		foreach ( $expected_actions as $action => $priority ) {
+			$this->assertSame( $priority, has_action( 'woocommerce_rest_checkout_process_payment_with_context', [ $blocks_support, $action ] ) );
+		}
+	}
+
+	/**
+	 * @dataProvider provide_checkout_type_payment_methods
+	 *
+	 * @param string $payment_method        The payment method id on the payment context.
+	 * @param bool   $expected_is_store_api Whether the order should be flagged as a Store API checkout.
+	 *
+	 * @return void
+	 */
+	public function test_maybe_update_stripe_checkout_type( string $payment_method, bool $expected_is_store_api ): void {
+		$blocks_support = new WC_Stripe_Blocks_Support();
+		$order          = WC_Helper_Order::create_order();
+
+		$context = new \Automattic\WooCommerce\StoreApi\Payments\PaymentContext();
+		$context->set_payment_method( $payment_method );
+		$context->set_order( $order );
+
+		$blocks_support->maybe_update_stripe_checkout_type( $context );
+
+		$this->assertSame( $expected_is_store_api, woocommerce_gateway_stripe()->get_checkout_state()->is_store_api_checkout( $order->get_id() ) );
+	}
+
+	/**
+	 * Data provider for {@see test_maybe_update_stripe_checkout_type()}.
+	 *
+	 * @return array[]
+	 */
+	public function provide_checkout_type_payment_methods(): array {
+		return [
+			'main gateway'        => [ 'stripe', true ],
+			'split UPE gateway'   => [ 'stripe_us_bank_account', true ],
+			'another gateway'     => [ 'cheque', false ],
+			'lookalike method id' => [ 'stripey', false ],
+			'unregistered split'  => [ 'stripe_not_a_payment_method', false ],
+		];
+	}
+
+	/**
+	 * The payment context arrives from a hook, so a context without an order must be ignored rather than fatal.
+	 *
+	 * @return void
+	 */
+	public function test_maybe_update_stripe_checkout_type_ignores_context_without_order(): void {
+		$blocks_support = new WC_Stripe_Blocks_Support();
+
+		$context = new \Automattic\WooCommerce\StoreApi\Payments\PaymentContext();
+		$context->set_payment_method( 'stripe' );
+
+		$blocks_support->maybe_update_stripe_checkout_type( $context );
+
+		$this->assertFalse( woocommerce_gateway_stripe()->get_checkout_state()->is_store_api_checkout( 0 ) );
 	}
 
 	private function create_saved_card( int $user_id, string $payment_method_id, string $gateway_id = WC_Stripe_UPE_Payment_Gateway::ID, bool $is_default = false ): WC_Stripe_Payment_Token_CC {

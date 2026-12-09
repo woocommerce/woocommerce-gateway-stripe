@@ -2,23 +2,44 @@ import { test, expect } from '@playwright/test';
 import { payments } from '../../utils';
 import { assertLinkModalLoads, getLinkButton, openLinkPopup } from './utils';
 
-const { clickAddToCartButton, getCartTotal } = payments;
+const {
+	addProductToCartFromProductPageBySlug,
+	getCartTotal,
+	selectProductVariation,
+} = payments;
 
 const addProductToCart = async ( page, productSlug = 'beanie' ) => {
-	// Add a product to the cart
-	await page.goto( `/product/${ productSlug }` );
-
-	await clickAddToCartButton( page );
-
-	// Wait for the cart update to complete - look for success message or cart count update
-	await expect(
-		page.getByText( 'has been added to your cart' )
-	).toBeVisible();
+	await addProductToCartFromProductPageBySlug( page, productSlug );
 };
 
-const testLink = async ( page, navigateTo, isBlockPage = false ) => {
+const testLink = async (
+	page,
+	navigateTo,
+	isBlockPage = false,
+	needsClassicCheckout = false
+) => {
 	await page.goto( navigateTo );
 	await assertLinkModalLoads( page, isBlockPage );
+
+	const bundles = await page.evaluate( () =>
+		performance
+			.getEntriesByType( 'resource' )
+			.map( ( resource ) => new URL( resource.name ).pathname )
+			.filter( ( path ) =>
+				/\/build\/(express-checkout|upe-classic|upe-blocks)\.js$/.test(
+					path
+				)
+			)
+			.map( ( path ) => path.split( '/' ).pop() )
+			.sort()
+	);
+	const expectedBundles = isBlockPage
+		? [ 'upe-blocks.js' ]
+		: [ 'express-checkout.js' ];
+	if ( needsClassicCheckout ) {
+		expectedBundles.push( 'upe-classic.js' );
+	}
+	expect( bundles ).toEqual( expectedBundles.sort() );
 };
 
 test.describe( 'customer can use Link express checkout', () => {
@@ -32,7 +53,7 @@ test.describe( 'customer can use Link express checkout', () => {
 
 	test( 'inside the checkout page (classic)', async ( { page } ) => {
 		await addProductToCart( page );
-		await testLink( page, '/checkout-shortcode', false );
+		await testLink( page, '/checkout-shortcode', false, true );
 	} );
 
 	test( 'waits for a Classic container added after document readiness', async ( {
@@ -269,8 +290,8 @@ test.describe( 'customer can use Link express checkout', () => {
 		}
 
 		// Reloading would reset availability and hide a stale-cache failure.
-		const popup = await openLinkPopup( page, true, { maxRetries: 0 } );
-		await popup.close();
+		const { close } = await openLinkPopup( page, true, { maxRetries: 0 } );
+		await close();
 	} );
 
 	test( 'inside the checkout page (block)', async ( { page } ) => {
@@ -299,10 +320,8 @@ test.describe( 'express checkout and variable products', () => {
 		page,
 	} ) => {
 		await page.goto( '/product/hoodie' );
-		await page
-			.getByLabel( 'color', { exact: true } )
-			.selectOption( 'Blue' );
-		await page.getByLabel( 'Logo', { exact: true } ).selectOption( 'Yes' );
+		await selectProductVariation( page, 'color', 'Blue' );
+		await selectProductVariation( page, 'Logo', 'Yes' );
 		const linkButton = await getLinkButton( page );
 		await expect( linkButton ).toBeVisible();
 	} );

@@ -1,5 +1,6 @@
 <?php
 
+use Automattic\WooCommerce\Enums\ProductStatus;
 use Automattic\WooCommerce\Enums\ProductType;
 use Automattic\WooCommerce\Enums\ProductTaxStatus;
 
@@ -343,11 +344,15 @@ class WC_Stripe_Express_Checkout_Helper {
 			foreach ( $variation_attributes as $attribute_name => $attribute_values ) {
 				$attribute_key = 'attribute_' . sanitize_title( $attribute_name );
 
+				// Global attribute terms are matched by slug, and a product URL carries the slug or the term name.
+				// sanitize_title() keeps a slug and converts a term name to its slug; wc_clean() would empty an encoded slug.
+				$is_global_attribute = taxonomy_exists( $attribute_name );
+
 				// Passed value via GET takes precedence, then POST, otherwise get the default value for given attribute
 				if ( isset( $_GET[ $attribute_key ] ) ) {
-					$attributes[ $attribute_key ] = wc_clean( wp_unslash( $_GET[ $attribute_key ] ) );
+					$attributes[ $attribute_key ] = $is_global_attribute ? map_deep( wp_unslash( $_GET[ $attribute_key ] ), 'sanitize_title' ) : wc_clean( wp_unslash( $_GET[ $attribute_key ] ) );
 				} elseif ( isset( $_POST[ $attribute_key ] ) ) {
-					$attributes[ $attribute_key ] = wc_clean( wp_unslash( $_POST[ $attribute_key ] ) );
+					$attributes[ $attribute_key ] = $is_global_attribute ? map_deep( wp_unslash( $_POST[ $attribute_key ] ), 'sanitize_title' ) : wc_clean( wp_unslash( $_POST[ $attribute_key ] ) );
 				} else {
 					$attributes[ $attribute_key ] = $product->get_variation_default_attribute( $attribute_name );
 				}
@@ -764,13 +769,17 @@ class WC_Stripe_Express_Checkout_Helper {
 	/**
 	 * Get product from product page or product_page shortcode.
 	 *
-	 * @return WC_Product|false Product object, or false if product is not found.
+	 * @return WC_Product|false Product object, or false if product is not found or not available for purchase.
 	 */
 	public function get_product() {
 		global $post;
 
 		if ( is_product() ) {
-			return wc_get_product( $post->ID );
+			$product = wc_get_product( $post->ID );
+			if ( ! $product instanceof WC_Product || ! $this->is_product_available_for_purchase( $product ) ) {
+				return false;
+			}
+			return $product;
 		} elseif ( wc_post_content_has_shortcode( 'product_page' ) ) {
 			// Get id from product_page shortcode.
 			preg_match( '/\[product_page id="(?<id>\d+)"\]/', $post->post_content, $shortcode_match );
@@ -779,10 +788,69 @@ class WC_Stripe_Express_Checkout_Helper {
 				return false;
 			}
 
-			return wc_get_product( $shortcode_match['id'] );
+			$product = wc_get_product( $shortcode_match['id'] );
+			// The product page shortcode doesn't work for variations, so explicitly exclude them.
+			if (
+				! $product instanceof WC_Product
+				|| $product instanceof WC_Product_Variation
+				|| ProductType::VARIATION === $product->get_type() // This is technically redundant, but is defensive to support custom variation products.
+				|| ! $this->is_product_available_for_purchase( $product )
+			) {
+				return false;
+			}
+
+			return $product;
 		}
 
 		return false;
+	}
+
+	/**
+	 * Determine whether a product is purchasable and visible to the current user, who may or may not be logged in.
+	 *
+	 * WC_Product::is_purchasable() permits unpublished products to users who can edit
+	 * them. Express checkout requires a published product while retaining WooCommerce's
+	 * standard visibility rules.
+	 *
+	 * @since 11.3.0
+	 *
+	 * @param WC_Product $product Product object.
+	 * @return bool Returns true if the product is available for purchase, false otherwise.
+	 */
+	public function is_product_available_for_purchase( WC_Product $product ): bool {
+		if ( ! $this->is_product_published_and_purchasable( $product ) ) {
+			return false;
+		}
+
+		// For any product that is not a variation, we only need to check password protection.
+		if ( ! $product instanceof WC_Product_Variation ) {
+			return ! post_password_required( $product->get_id() );
+		}
+
+		// For variations, we need to check the parent product's status, purchasability, and password protection..
+		$parent_id = $product->get_parent_id();
+		if ( ! $parent_id ) {
+			return false;
+		}
+
+		$parent_product = wc_get_product( $parent_id );
+		if ( ! $parent_product instanceof WC_Product || $parent_product instanceof WC_Product_Variation || ! $this->is_product_published_and_purchasable( $parent_product ) ) {
+			return false;
+		}
+
+		return ! post_password_required( $parent_product->get_id() );
+	}
+
+	/**
+	 * Checks if a product is published and purchasable.
+	 *
+	 * @since 11.3.0
+	 *
+	 * @param WC_Product $product Product object.
+	 * @return bool Returns true if the product is published and purchasable, false otherwise.
+	 */
+	private function is_product_published_and_purchasable( WC_Product $product ): bool {
+		return ProductStatus::PUBLISH === $product->get_status() && $product->is_purchasable();
 	}
 
 	/**
@@ -1052,7 +1120,7 @@ class WC_Stripe_Express_Checkout_Helper {
 	/**
 	 * Returns true if one of the variations has stock, false otherwise.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param array $variations The variations to check.
 	 * @return bool True if one of the variations has stock, false otherwise.
