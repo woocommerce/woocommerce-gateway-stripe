@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Shared by tests/e2e/bin/common.sh and the bin/docker-* worktree scripts so
-# every script derives worktree ids and reads and allocates .env values the
-# same way.
+# Shared by tests/e2e/bin/common.sh and the bin/docker-* worktree scripts.
 
 # Compose project names only allow [a-z0-9_-], so anything that feeds one
 # (including a hand-edited WORKTREE_ID from .env) must pass through this.
@@ -10,15 +8,13 @@ sanitize_worktree_id() {
 }
 
 # Usage: env_file_last_value <env-file> <key>
-# Last occurrence wins, matching how `source .env` resolves duplicate keys;
-# grepping all occurrences would turn a duplicated key into a multiline value.
+# Prints the key's value, or nothing if absent. The last occurrence wins, as with `source`.
 env_file_last_value() {
 	grep "^$2=" "$1" 2>/dev/null | tail -1 | cut -d= -f2-
 }
 
-# Prints the value every other worktree's .env holds for key $1. Those files
-# are the only record of what a worktree has claimed while its containers are
-# stopped, when the port itself looks free.
+# Prints key $1's value from every other worktree's .env: the only record of
+# what a worktree holds while its containers are stopped.
 other_worktree_env_values() {
 	local key=$1 current_dir line
 	current_dir=$(pwd)
@@ -32,10 +28,8 @@ other_worktree_env_values() {
 	done < <(git worktree list --porcelain 2>/dev/null)
 }
 
-# An allocation reads every worktree's .env and then writes one, so two runs
-# racing each other could pick the same value. Holds a lock in the shared git
-# dir until the calling shell (or subshell) exits. A lock that a killed run
-# left behind must not block callers for good, hence the timeout.
+# Lets one run choose ports at a time. The lock is a directory, because `mkdir`
+# fails when it exists. A leftover one is skipped after 10s (50 tries, 0.2s apart).
 acquire_worktree_env_lock() {
 	WORKTREE_ENV_LOCK_DIR="$(git rev-parse --git-common-dir 2>/dev/null || echo /tmp)/wcstripe-worktree-env.lock"
 	for _ in $(seq 1 50); do
@@ -52,14 +46,12 @@ acquire_worktree_env_lock() {
 }
 
 # Usage: find_free_port <key> <range-start> <range-end>
-# Picks the first port in the range that no other worktree's .env claims under
-# <key> and that is not bound on the host. The port is the function's stdout,
-# so progress messages go to stderr.
+# Prints the first port that no other worktree's .env holds under <key> and nothing listens on.
 find_free_port() {
-	local key=$1 range_start=$2 range_end=$3 port
-	local reserved=" $(other_worktree_env_values "$key" | tr '\n' ' ')"
+	local key=$1 range_start=$2 range_end=$3 port reserved
+	reserved=$(other_worktree_env_values "$key")
 	for port in $(seq "$range_start" "$range_end"); do
-		if [[ "$reserved" == *" $port "* ]]; then
+		if grep -qx "$port" <<< "$reserved"; then
 			echo "  Port $port reserved by another worktree, skipping..." >&2
 			continue
 		fi
