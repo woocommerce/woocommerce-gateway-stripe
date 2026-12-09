@@ -26,9 +26,7 @@ while IFS= read -r line; do
     fi
 done < <(git -C "$REPO_ROOT" worktree list --porcelain)
 
-# `git worktree list` always puts the main working tree first. REPO_ROOT is
-# wherever this script was invoked from, which may itself be a worktree, so it
-# cannot stand in for the main checkout.
+# `git worktree list` always lists the main working tree first.
 MAIN_CHECKOUT="${worktrees[0]}"
 
 source "$SCRIPT_DIR/../tests/e2e/bin/e2e-stack-defaults.sh"
@@ -77,7 +75,7 @@ for worktree_path in "${worktrees[@]}"; do
         fi
     fi
 
-    # The main checkout runs e2e on the defaults and never claims a stack in
+    # The main checkout runs e2e on the defaults and never reserves a stack in
     # its .env, so there is nothing to read for it.
     if [[ -z "$e2e_project" && "$worktree_path" == "$MAIN_CHECKOUT" ]]; then
         e2e_project="$E2E_DEFAULT_COMPOSE_PROJECT"
@@ -131,18 +129,12 @@ for container_name in $containers; do
     [[ "$found" == "false" ]] && orphan_containers+=("$container_name")
 done
 
-# E2E stacks whose worktree is gone (or whose .env no longer references them)
-# keep three containers plus a named volume alive; surface them for cleanup.
-# Ownership comes from the compose working-dir label: a stack whose directory
-# is not one of this repo's worktrees (a second clone, some other project)
-# is not ours to flag, let alone to suggest tearing down.
+# Flag e2e stacks that no worktree has reserved in its .env. A stack started from
+# a directory outside this repo's worktrees (a second clone) is not ours to flag.
 orphan_e2e_projects=()
 orphan_e2e_display=()
-seen_e2e_projects=" "
 while IFS=$'\t' read -r project workdir; do
     [[ -z "$project" ]] && continue
-    [[ "$seen_e2e_projects" == *" $project "* ]] && continue
-    seen_e2e_projects="$seen_e2e_projects$project "
 
     found=false
     for known in "${known_e2e_projects[@]}"; do
