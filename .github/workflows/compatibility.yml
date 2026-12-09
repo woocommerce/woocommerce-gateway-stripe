@@ -27,7 +27,7 @@ jobs:
       fail-fast: false
       matrix:
         woocommerce: [ 'beta' ]
-        wordpress:   [ 'latest' ]
+        wordpress:   [ 'beta' ]
         php:         [ '7.4', '8.5' ]
 
     name: Beta (PHP=${{ matrix.php }}, WP=${{ matrix.wordpress }}, WC=${{ matrix.woocommerce }})
