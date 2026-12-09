@@ -148,10 +148,7 @@ redirect_output cli wp core install \
 echo " - Raising the memory limit"
 redirect_output cli wp config set WP_MEMORY_LIMIT 256M
 
-# `wp core install` is a no-op when the DB (a bind mount that outlives
-# `down --volumes`) already holds an install, so a stack re-created on a
-# different host port would keep 301-redirecting to the old one. Pin the
-# URLs to this run's port explicitly.
+# `wp core install` skips an existing site, so set its URL to this run's port.
 redirect_output cli wp option update home "http://localhost:${E2E_WP_PORT}"
 redirect_output cli wp option update siteurl "http://localhost:${E2E_WP_PORT}"
 
