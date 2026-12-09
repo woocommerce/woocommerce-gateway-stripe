@@ -7,5 +7,7 @@ const container = document.getElementById(
 );
 
 if ( container ) {
-	createRoot( container ).render( <ExpressCheckoutPage /> );
+	createRoot( container ).render(
+		<ExpressCheckoutPage wallet={ container.dataset.wallet || null } />
+	);
 }

@@ -90,6 +90,8 @@ class Migrate_Payment_Methods_From_DB_To_PMC_Upgrade_Test extends WP_UnitTestCas
 			'is_manual_capture_enabled'         => false,
 			'is_saved_cards_enabled'            => false,
 			'is_express_checkout_enabled'       => true,
+			'is_apple_pay_enabled'              => true,
+			'is_google_pay_enabled'             => false,
 			'express_checkout_button_locations' => [ 'cart' ],
 			'link_button_locations'             => [ 'cart' ],
 			'amazon_pay_button_locations'       => [],
@@ -192,7 +194,10 @@ class Migrate_Payment_Methods_From_DB_To_PMC_Upgrade_Test extends WP_UnitTestCas
 
 			$this->new_request();
 			$response = $this->read_settings();
-			$expected['woocommerce_stripe_settings']['pmc_enabled'] = 'yes';
+			// The local fallback must retain the separate wallet preferences from Stripe.
+			$expected['woocommerce_stripe_settings']['pmc_enabled']        = 'yes';
+			$expected['woocommerce_stripe_settings']['apple_pay_enabled']  = 'yes';
+			$expected['woocommerce_stripe_settings']['google_pay_enabled'] = 'no';
 			$this->assertSame( $this->sort_keys( $expected ), $this->sort_keys( $this->snapshot() ), "$attempt: settings after GET" );
 			$this->assertSame( $this->sort_keys( $visible ), $this->sort_keys( array_intersect_key( $response, $visible ) ), "$attempt: merchant-visible settings" );
 			$this->assertSame( [], $this->http->unexpected, "$attempt: unexpected HTTP" );
