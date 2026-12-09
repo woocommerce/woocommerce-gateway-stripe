@@ -186,4 +186,150 @@ class WC_Stripe_Logger_Test extends WP_UnitTestCase {
 			'debug'   => [ 'debug' ],
 		];
 	}
+	public function test_redaction_handles_object_properties_and_cycles_without_mutation() {
+		$data        = new class() {
+			protected $email = 'private@example.com';
+			public $child;
+		};
+		$data->child = $data;
+		$redacted    = WC_Stripe_Logger::redact_sensitive_data( $data );
+		$this->assertSame( '[REDACTED]', $redacted["\0*\0email"] );
+		$this->assertStringNotContainsString( 'private@example.com', print_r( $redacted, true ) );
+		$this->assertSame( $data, $data->child );
+		$this->assertSame( 'private@example.com', ( (array) $data )["\0*\0email"] );
+
+		$array          = [ 'email' => 'private@example.com' ];
+		$array['child'] = &$array;
+		$this->assertStringNotContainsString( 'private@example.com', print_r( WC_Stripe_Logger::redact_sensitive_data( $array ), true ) );
+		$this->assertSame( 'private@example.com', $array['email'] );
+	}
+
+	/**
+	 * @dataProvider provide_credential_masks
+	 */
+	public function test_credential_mask_compatibility( string $value, string $expected ) {
+		$this->assertSame( $expected, WC_Stripe_Logger::redact_string( $value ) );
+
+		$context = [
+			'code'          => $value,
+			'state'         => $value,
+			'_wpnonce'      => $value,
+			'client_secret' => $value,
+			'email'         => 'private@example.com',
+		];
+		$normal  = WC_Stripe_Logger::redact_sensitive_data( $context );
+		$this->assertSame( $value, $normal['code'] );
+		$this->assertSame( $value, $normal['state'] );
+		$this->assertSame( $value, $normal['_wpnonce'] );
+		$this->assertSame( $expected, $normal['client_secret'] );
+		$this->assertSame( '[REDACTED]', $normal['email'] );
+	}
+
+	public function provide_credential_masks() {
+		return [
+			'nonce'  => [ '1234567890', '123...890' ],
+			'secret' => [ 'pi_example_secret_for_confirmation', 'pi_examp...mation' ],
+			'short'  => [ '123', '[REDACTED]' ],
+		];
+	}
+
+	/**
+	 * Personal and payment details are replaced in full, credentials stay partially masked,
+	 * and the redacted copy leaves the given data untouched.
+	 *
+	 * @dataProvider provide_redact_sensitive_data_cases
+	 */
+	public function test_redact_sensitive_data_replaces_personal_data( $data, $expected ) {
+		$original = wp_json_encode( $data );
+
+		$this->assertSame( $expected, WC_Stripe_Logger::redact_sensitive_data( $data ) );
+		$this->assertSame( $original, wp_json_encode( $data ) );
+	}
+
+	public function provide_redact_sensitive_data_cases() {
+		return [
+			'scalar value'       => [
+				[
+					'id'    => 'cus_example',
+					'email' => 'jenny.rosen@example.com',
+				],
+				[
+					'id'    => 'cus_example',
+					'email' => '[REDACTED]',
+				],
+			],
+			'structured value'   => [
+				[ 'billing_details' => [ 'address' => [ 'city' => 'San Francisco' ] ] ],
+				[ 'billing_details' => '[REDACTED]' ],
+			],
+			'nested objects'     => [
+				(object) [
+					'card' => (object) [
+						'brand'     => 'visa',
+						'last4'     => '4242',
+						'exp_month' => 12,
+					],
+				],
+				[
+					'card' => [
+						'brand'     => 'visa',
+						'last4'     => '[REDACTED]',
+						'exp_month' => '[REDACTED]',
+					],
+				],
+			],
+			'list of objects'    => [
+				[ 'data' => [ (object) [ 'name' => 'Jenny Rosen' ], (object) [ 'name' => null ] ] ],
+				[ 'data' => [ [ 'name' => '[REDACTED]' ], [ 'name' => null ] ] ],
+			],
+			'empty values'       => [
+				[
+					'phone'    => '',
+					'shipping' => null,
+					'address'  => [],
+				],
+				[
+					'phone'    => '',
+					'shipping' => null,
+					'address'  => [],
+				],
+			],
+			'credential and PII' => [
+				[
+					'client_secret' => 'pi_example_secret_for_confirmation',
+					'description'   => 'Name: Jenny Rosen, Guest',
+				],
+				[
+					'client_secret' => 'pi_examp...mation',
+					'description'   => '[REDACTED]',
+				],
+			],
+			'other known fields' => [
+				[
+					'id'                   => 'pm_example',
+					'tax_id'               => '000.000.000-00',
+					'dob'                  => [
+						'day'   => 1,
+						'month' => 2,
+						'year'  => 1990,
+					],
+					'cashtag'              => '$jennyrosen',
+					'verified_name'        => 'Jenny Rosen',
+					'dynamic_last4'        => '4242',
+					'shipping_address_zip' => '94103',
+					'query'                => "name:'Jenny Rosen' AND email:'jenny.rosen@example.com'",
+				],
+				[
+					'id'                   => 'pm_example',
+					'tax_id'               => '[REDACTED]',
+					'dob'                  => '[REDACTED]',
+					'cashtag'              => '[REDACTED]',
+					'verified_name'        => '[REDACTED]',
+					'dynamic_last4'        => '[REDACTED]',
+					'shipping_address_zip' => '[REDACTED]',
+					'query'                => '[REDACTED]',
+				],
+			],
+		];
+	}
 }
