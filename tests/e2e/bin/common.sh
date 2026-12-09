@@ -5,10 +5,6 @@ E2E_ROOT="$CWD/tests/e2e"
 
 source "$(dirname "${BASH_SOURCE[0]}")/worktree-env.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/e2e-stack-defaults.sh"
-# Grep rather than source .env so unrelated keys can't leak into the scripts.
-env_file_value() {
-	env_file_last_value "$CWD/.env" "$1"
-}
 
 ADMIN_USER=${ADMIN_USER-admin}
 ADMIN_PASSWORD=${ADMIN_PASSWORD-admin}
@@ -34,28 +30,22 @@ check_dep() {
 	fi
 }
 
-# Claims a compose project and two host ports for this worktree by appending
-# them to .env, which is where other worktrees' claims, worktree:status and
-# worktree:cleanup look. The ranges are disjoint from the dev-site range in
-# bin/docker-port-setup.sh and from the main checkout's e2e defaults.
-# Runs in a subshell so the lock's EXIT trap fires when the claim is written
-# and cannot replace, or be replaced by, a trap of the calling script.
+# Appends this worktree's e2e project and ports to .env. Runs in a subshell so
+# the lock's EXIT trap stays separate from the calling script's.
 reserve_e2e_stack() (
 	acquire_worktree_env_lock
 
-	worktree_id=$(env_file_value WORKTREE_ID)
+	worktree_id=$(env_file_last_value "$CWD/.env" WORKTREE_ID)
 	id_line=
 	if [[ -z "$worktree_id" ]]; then
-		# Recorded with the claim: worktree:cleanup assumes the main checkout's
-		# id for a .env that names none, and would drop its test database.
+		# Without an id in .env, worktree:cleanup would assume the main checkout's.
 		worktree_id=$(sanitize_worktree_id "$(basename "$CWD")")
 		id_line="WORKTREE_ID=$worktree_id"$'\n'
 	fi
 	project="$E2E_DEFAULT_COMPOSE_PROJECT-$(sanitize_worktree_id "$worktree_id")"
-	# Sanitizing maps distinct names (foo-bar, foo.bar) to the same id, and two
-	# worktrees sharing a project would force-recreate each other's stack.
+	# Two worktrees on one project would recreate each other's containers.
 	if other_worktree_env_values E2E_COMPOSE_PROJECT | grep -qxF "$project"; then
-		error "The e2e project $project is already claimed in another worktree's .env."
+		error "The e2e project $project is already reserved in another worktree's .env."
 		echo "  Its name comes from WORKTREE_ID=$worktree_id in $CWD/.env. If that file was copied"
 		echo "  from another checkout, delete it and run 'npm run worktree:setup'; otherwise"
 		echo "  set a unique WORKTREE_ID in it."
@@ -70,31 +60,25 @@ reserve_e2e_stack() (
 	echo "Reserved e2e stack $project (ports $wp_port/$db_port) for this worktree in .env"
 )
 
-# Docker paths call this before touching a stack; a remote --base_url run
-# never touches a local one, so it must not call it. The compose project and
-# host ports are machine-global, so a worktree left on the defaults would
-# operate on the main checkout's stack. It claims its own on first use instead
-# of at worktree:setup, so only worktrees that run e2e hold ports. The main
-# checkout (git-dir == git-common-dir), CI and non-git copies keep the defaults.
+# Only for runs against the local Docker stack, not remote --base_url runs. A worktree
+# reserves its own stack on first use; the main checkout and CI keep the defaults.
 use_isolated_e2e_stack() {
 	if [[ -z "$E2E_COMPOSE_PROJECT" ]] \
 		&& [[ "$(git rev-parse --git-dir 2>/dev/null)" != "$(git rev-parse --git-common-dir 2>/dev/null)" ]]; then
-		local claimed
-		claimed=$(env_file_value E2E_COMPOSE_PROJECT)
+		local reserved
+		reserved=$(env_file_last_value "$CWD/.env" E2E_COMPOSE_PROJECT)
 		# The default project in a worktree's .env was copied from the main checkout.
-		if [[ -z "$claimed" || "$claimed" == "$E2E_DEFAULT_COMPOSE_PROJECT" ]]; then
+		if [[ -z "$reserved" || "$reserved" == "$E2E_DEFAULT_COMPOSE_PROJECT" ]]; then
 			reserve_e2e_stack || exit 1
 		fi
 	fi
 
-	# Resolution: env var > .env key > default (two lines per var: one ${:-}
-	# holds one fallback). Exported so docker compose can interpolate them in
-	# env/docker-compose.yml.
-	export E2E_COMPOSE_PROJECT=${E2E_COMPOSE_PROJECT:-$(env_file_value E2E_COMPOSE_PROJECT)}
+	# Env var, then .env, then default (one fallback per line). Exported for the compose file.
+	export E2E_COMPOSE_PROJECT=${E2E_COMPOSE_PROJECT:-$(env_file_last_value "$CWD/.env" E2E_COMPOSE_PROJECT)}
 	export E2E_COMPOSE_PROJECT=${E2E_COMPOSE_PROJECT:-$E2E_DEFAULT_COMPOSE_PROJECT}
-	export E2E_WP_PORT=${E2E_WP_PORT:-$(env_file_value E2E_WP_PORT)}
+	export E2E_WP_PORT=${E2E_WP_PORT:-$(env_file_last_value "$CWD/.env" E2E_WP_PORT)}
 	export E2E_WP_PORT=${E2E_WP_PORT:-$E2E_DEFAULT_WP_PORT}
-	export E2E_DB_PORT=${E2E_DB_PORT:-$(env_file_value E2E_DB_PORT)}
+	export E2E_DB_PORT=${E2E_DB_PORT:-$(env_file_last_value "$CWD/.env" E2E_DB_PORT)}
 	export E2E_DB_PORT=${E2E_DB_PORT:-$E2E_DEFAULT_DB_PORT}
 }
 
