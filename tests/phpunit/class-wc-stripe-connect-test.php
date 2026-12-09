@@ -1108,6 +1108,95 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	}
 
 	/**
+	 * @dataProvider provide_refresh_listener_cases
+	 */
+	public function test_refresh_skips_connection_listeners_only_during_its_settings_write( string $mode, bool $throw ): void {
+		$prefix = 'test' === $mode ? 'test_' : '';
+		WC_Stripe::get_instance()->update_settings(
+			[
+				'enabled'                   => 'no',
+				'testmode'                  => 'test' === $mode ? 'yes' : 'no',
+				$prefix . 'publishable_key' => 'pk_old',
+				$prefix . 'secret_key'      => 'rk_old',
+				$prefix . 'refresh_token'   => 'rt_old',
+				$prefix . 'connection_type' => 'app',
+			]
+		);
+		$this->mock_stripe_account();
+		$api = $this->getMockBuilder( WC_Stripe_Connect_API::class )->disableOriginalConstructor()->getMock();
+		$api->method( 'refresh_stripe_app_oauth_keys' )->willReturn(
+			(object) [
+				'publishableKey' => 'pk_new',
+				'secretKey'      => 'rk_new',
+				'refreshToken'   => 'rt_new',
+			]
+		);
+		$apple_pay = $this->getMockBuilder( WC_Stripe_Apple_Pay_Registration::class )
+			->onlyMethods( [ 'register_domain_if_configured' ] )->getMock();
+		$apple_pay->expects( $this->once() )->method( 'register_domain_if_configured' );
+		$apple_pay_callback = [ $apple_pay, 'register_domain_on_updated_settings' ];
+		$sync_callback      = [ WC_Stripe_Remote_Config_Scheduler::class, 'maybe_sync_on_connection_change' ];
+		$had_sync_callback  = has_action( 'update_option_woocommerce_stripe_settings', $sync_callback );
+		add_action( 'update_option_woocommerce_stripe_settings', $sync_callback, 10, 2 );
+		add_action( 'update_option_woocommerce_stripe_settings', $apple_pay_callback, 11, 2 );
+		as_unschedule_all_actions( WC_Stripe_Remote_Config_Scheduler::SYNC_ACTION, [], WC_Stripe_Remote_Config_Scheduler::SCHEDULER_GROUP );
+
+		$observed_writes = 0;
+		$observer        = function () use ( &$observed_writes, $throw ) {
+			++$observed_writes;
+			$this->assertTrue( WC_Stripe_Connect::is_refreshing_connection() );
+			if ( is_multisite() ) {
+				switch_to_blog( get_current_blog_id() + 1 );
+				try {
+					$this->assertFalse( WC_Stripe_Connect::is_refreshing_connection() );
+				} finally {
+					restore_current_blog();
+				}
+			}
+			if ( $throw ) {
+				throw new RuntimeException( 'Settings listener failed' );
+			}
+		};
+		add_action( 'update_option_woocommerce_stripe_settings', $observer, 20 );
+		try {
+			try {
+				( new WC_Stripe_Connect( $api ) )->refresh_connection();
+				$this->assertFalse( $throw );
+			} catch ( RuntimeException $e ) {
+				$this->assertTrue( $throw );
+				$this->assertSame( 'Settings listener failed', $e->getMessage() );
+			}
+			remove_action( 'update_option_woocommerce_stripe_settings', $observer, 20 );
+			$this->assertSame( 1, $observed_writes );
+			$this->assertFalse( WC_Stripe_Connect::is_refreshing_connection() );
+			$this->assertFalse( as_has_scheduled_action( WC_Stripe_Remote_Config_Scheduler::SYNC_ACTION, [], WC_Stripe_Remote_Config_Scheduler::SCHEDULER_GROUP ) );
+			$this->assertSame( 'rk_new', WC_Stripe_API::get_secret_key() );
+
+			$settings                           = WC_Stripe_Helper::get_stripe_settings();
+			$settings[ $prefix . 'secret_key' ] = 'rk_reconnected';
+			WC_Stripe::get_instance()->update_settings( $settings );
+			$this->assertTrue( as_has_scheduled_action( WC_Stripe_Remote_Config_Scheduler::SYNC_ACTION, [], WC_Stripe_Remote_Config_Scheduler::SCHEDULER_GROUP ) );
+		} finally {
+			remove_action( 'update_option_woocommerce_stripe_settings', $observer, 20 );
+			remove_action( 'update_option_woocommerce_stripe_settings', $apple_pay_callback, 11 );
+			if ( false === $had_sync_callback ) {
+				remove_action( 'update_option_woocommerce_stripe_settings', $sync_callback, 10 );
+			}
+			as_unschedule_all_actions( WC_Stripe_Remote_Config_Scheduler::SYNC_ACTION, [], WC_Stripe_Remote_Config_Scheduler::SCHEDULER_GROUP );
+			WC_Stripe_API::set_secret_key( '' );
+		}
+	}
+
+	public function provide_refresh_listener_cases(): array {
+		return [
+			'live refresh'   => [ 'live', false ],
+			'test refresh'   => [ 'test', false ],
+			'live exception' => [ 'live', true ],
+			'test exception' => [ 'test', true ],
+		];
+	}
+
+	/**
 	 * A dead refresh token must stop the 55-minute refresh loop immediately
 	 * and clear the account cache so the merchant is prompted to reconnect, rather than burning
 	 * the full 10-attempt retry budget. A transient failure, or a failure from an older Connect Server that forwards no Stripe

@@ -18,6 +18,24 @@ if ( ! class_exists( 'WC_Stripe_Connect' ) ) {
 		private $api;
 
 		/**
+		 * Scope settings listeners to the site whose credentials are being rotated.
+		 *
+		 * @var int|null
+		 */
+		private static $refreshing_blog_id = null;
+
+		/**
+		 * Identifies credential rotation even when refresh_connection() is called outside Action Scheduler.
+		 *
+		 * @since x.x.x
+		 * @internal
+		 * @return bool
+		 */
+		public static function is_refreshing_connection(): bool {
+			return get_current_blog_id() === self::$refreshing_blog_id;
+		}
+
+		/**
 		 * Constructor.
 		 *
 		 * @param WC_Stripe_Connect_API $api stripe connect api.
@@ -722,9 +740,12 @@ if ( ! class_exists( 'WC_Stripe_Connect' ) ) {
 			}
 
 			WC_Stripe_Database_Cache::delete( WC_Stripe_API::INVALID_API_KEY_ERROR_COUNT_CACHE_KEY );
+			$previous_refreshing_blog_id = self::$refreshing_blog_id;
+			self::$refreshing_blog_id    = get_current_blog_id();
 			try {
 				WC_Stripe::get_instance()->update_settings( $settings );
 			} finally {
+				self::$refreshing_blog_id = $previous_refreshing_blog_id;
 				WC_Stripe_API::set_secret_key( '' );
 			}
 
