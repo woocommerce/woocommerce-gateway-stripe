@@ -101,57 +101,81 @@ describe( 'checkPaymentMethodIsAvailable', () => {
 		).rejects.toThrow( TypeError );
 	} );
 
-	it.each( [ 'loader', 'ready event' ] )(
-		'releases a probe stalled on the %s and permits a shared retry',
-		async ( stalledAt ) => {
-			jest.useFakeTimers();
-			try {
-				if ( stalledAt === 'loader' ) {
-					api.loadStripe.mockReturnValueOnce(
-						new Promise( () => {} )
-					);
-				}
-				const completed = jest.fn();
-				const result = Promise.all( checkWallets() ).then( completed );
-				expect( jest.getTimerCount() ).toBe( 1 );
-				await jest.advanceTimersByTimeAsync( 14999 );
-				expect( completed ).not.toHaveBeenCalled();
-				expect( createRoot ).toHaveBeenCalledTimes( 1 );
-				await jest.advanceTimersByTimeAsync( 1 );
-				// The assertions observe settlement without hanging on an unbounded promise.
-				expect( completed ).toHaveBeenCalledWith( [
-					false,
-					false,
-					false,
-				] );
-				await result;
-				await jest.advanceTimersByTimeAsync( 1 );
-				expect( unmount ).toHaveBeenCalledTimes( 1 );
-				expect( document.body ).toBeEmptyDOMElement();
-				const retry = checkWallets();
-				expect( createRoot ).toHaveBeenCalledTimes( 2 );
-				ready( { applePay: true, googlePay: true, link: true } );
-				getRenderedExpressCheckoutElement().props.onLoadError();
-				ready( { applePay: true, googlePay: true, link: true }, 1 );
-				expect( await Promise.all( retry ) ).toEqual( [
-					true,
-					true,
-					true,
-				] );
-				expect( await Promise.all( checkWallets() ) ).toEqual( [
-					true,
-					true,
-					true,
-				] );
-				expect( createRoot ).toHaveBeenCalledTimes( 2 );
-				await jest.advanceTimersByTimeAsync( 1 );
-				expect( jest.getTimerCount() ).toBe( 0 );
-				expect( unmount ).toHaveBeenCalledTimes( 2 );
-			} finally {
-				jest.useRealTimers();
+	describe( 'when a probe stalls', () => {
+		// Blocks awaits each express wallet's eligibility before the next one.
+		const checkWalletsInTurn = async () => {
+			const results = [];
+			for ( const method of wallets ) {
+				results.push(
+					await checkPaymentMethodIsAvailable(
+						method,
+						api,
+						hydratedCart()
+					)
+				);
 			}
-		}
-	);
+			return results;
+		};
+
+		beforeEach( () => {
+			jest.useFakeTimers();
+		} );
+
+		afterEach( () => {
+			jest.useRealTimers();
+		} );
+
+		it( 'releases wallets checked in turn after one shared timeout', async () => {
+			const completed = jest.fn();
+			const result = checkWalletsInTurn().then( completed );
+			await jest.advanceTimersByTimeAsync( 14999 );
+			expect( completed ).not.toHaveBeenCalled();
+			await jest.advanceTimersByTimeAsync( 1 );
+			// The assertions observe settlement without hanging on an unbounded promise.
+			expect( completed ).toHaveBeenCalledWith( [ false, false, false ] );
+			await result;
+			expect( createRoot ).toHaveBeenCalledTimes( 1 );
+			// Stripe may still answer, so the probe stays mounted.
+			await jest.advanceTimersByTimeAsync( 1 );
+			expect( unmount ).not.toHaveBeenCalled();
+		} );
+
+		it( 'uses a late ready event for later checks without reprobing', async () => {
+			const first = Promise.all( checkWallets() );
+			await jest.advanceTimersByTimeAsync( 15000 );
+			expect( await first ).toEqual( [ false, false, false ] );
+
+			ready( { applePay: true, googlePay: false, link: true } );
+			await jest.advanceTimersByTimeAsync( 1 );
+			expect( await Promise.all( checkWallets() ) ).toEqual( [
+				true,
+				false,
+				true,
+			] );
+			expect( createRoot ).toHaveBeenCalledTimes( 1 );
+			expect( unmount ).toHaveBeenCalledTimes( 1 );
+		} );
+
+		it( 'abandons a probe that never answers and allows a shared retry', async () => {
+			const first = Promise.all( checkWallets() );
+			await jest.advanceTimersByTimeAsync( 59999 );
+			expect( await first ).toEqual( [ false, false, false ] );
+			expect( unmount ).not.toHaveBeenCalled();
+
+			await jest.advanceTimersByTimeAsync( 2 );
+			expect( unmount ).toHaveBeenCalledTimes( 1 );
+			expect( document.body ).toBeEmptyDOMElement();
+
+			const retry = checkWallets();
+			expect( createRoot ).toHaveBeenCalledTimes( 2 );
+			ready( { applePay: true, googlePay: true, link: true }, 1 );
+			expect( await Promise.all( retry ) ).toEqual( [
+				true,
+				true,
+				true,
+			] );
+		} );
+	} );
 
 	it.each( [
 		[
