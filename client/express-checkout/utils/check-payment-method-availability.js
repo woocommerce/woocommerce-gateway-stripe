@@ -17,6 +17,7 @@ import { transformPriceWithMinorUnits } from 'wcstripe/express-checkout/transfor
 
 const availabilityProbes = new Map();
 const PROBE_TIMEOUT_MS = 15000;
+const PROBE_ABANDON_MS = 60000;
 const MAX_CACHED_AMAZON_PAY_PROBES = 20;
 
 const getPaymentMethodsToProbe = ( paymentMethod ) => {
@@ -65,67 +66,88 @@ class ProbeErrorBoundary extends Component {
 	}
 }
 
-const probePaymentMethods = ( api, elementsOptions, paymentMethods ) =>
-	new Promise( ( resolve ) => {
-		const containerEl = document.createElement( 'div' );
-		containerEl.style.display = 'none';
-		document.body.appendChild( containerEl );
-		let root;
-		let settled = false;
+/**
+ * Mounts a hidden Express Checkout Element to discover which wallets Stripe offers.
+ *
+ * @param {Object} api             The WCStripeAPI instance used to load Stripe.
+ * @param {Object} elementsOptions Options for the Stripe Elements group.
+ * @param {Object} paymentMethods  The Express Checkout Element wallet options.
+ * @return {{result: Promise<Object|null>, outcome: Promise<Object|null>}} The probe's settlements.
+ */
+const probePaymentMethods = ( api, elementsOptions, paymentMethods ) => {
+	let resolveResult;
+	let resolveOutcome;
+	const result = new Promise( ( resolve ) => {
+		resolveResult = resolve;
+	} );
+	const outcome = new Promise( ( resolve ) => {
+		resolveOutcome = resolve;
+	} );
 
-		const settleProbe = ( availablePaymentMethods ) => {
-			if ( settled ) {
-				return;
-			}
-			settled = true;
-			clearTimeout( timeout );
-			resolve( availablePaymentMethods );
+	const containerEl = document.createElement( 'div' );
+	containerEl.style.display = 'none';
+	document.body.appendChild( containerEl );
+	let root;
+	let settled = false;
 
-			// Defer root cleanup because React may emit readiness or errors during commit.
-			setTimeout( () => {
-				root?.unmount();
-				containerEl.remove();
-			} );
-		};
-		const failProbe = () => settleProbe( null );
-		// A missing SDK event must not keep every compatible wallet waiting forever.
-		const timeout = setTimeout( failProbe, PROBE_TIMEOUT_MS );
+	const settleProbe = ( availablePaymentMethods ) => {
+		if ( settled ) {
+			return;
+		}
+		settled = true;
+		clearTimeout( timeout );
+		clearTimeout( abandonTimeout );
+		// No-op for callers already released by the timeout.
+		resolveResult( availablePaymentMethods );
+		resolveOutcome( availablePaymentMethods );
 
-		try {
-			root = createRoot( containerEl );
-			// Release failed loader probes so later wallet checks can retry.
-			const stripe = Promise.resolve( api.loadStripe() ).then(
-				( loaded ) => {
-					if ( ! loaded || loaded.error ) {
-						failProbe();
-						return null;
-					}
-					return loaded;
-				},
-				() => {
+		// Defer root cleanup because React may emit readiness or errors during commit.
+		setTimeout( () => {
+			root?.unmount();
+			containerEl.remove();
+		} );
+	};
+	const failProbe = () => settleProbe( null );
+	// A missing SDK event must not keep every compatible wallet waiting forever.
+	const timeout = setTimeout( () => resolveResult( null ), PROBE_TIMEOUT_MS );
+	// Nor may a request that never answers keep a hidden element mounted for the life of the page.
+	const abandonTimeout = setTimeout( failProbe, PROBE_ABANDON_MS );
+
+	try {
+		root = createRoot( containerEl );
+		// Release failed loader probes so later wallet checks can retry.
+		const stripe = Promise.resolve( api.loadStripe() ).then(
+			( loaded ) => {
+				if ( ! loaded || loaded.error ) {
 					failProbe();
 					return null;
 				}
-			);
-			root.render(
-				<ProbeErrorBoundary onError={ failProbe }>
-					<Elements stripe={ stripe } options={ elementsOptions }>
-						<ExpressCheckoutElement
-							onLoadError={ failProbe }
-							options={ { paymentMethods } }
-							onReady={ ( event ) =>
-								settleProbe(
-									event.availablePaymentMethods ?? {}
-								)
-							}
-						/>
-					</Elements>
-				</ProbeErrorBoundary>
-			);
-		} catch {
-			failProbe();
-		}
-	} );
+				return loaded;
+			},
+			() => {
+				failProbe();
+				return null;
+			}
+		);
+		root.render(
+			<ProbeErrorBoundary onError={ failProbe }>
+				<Elements stripe={ stripe } options={ elementsOptions }>
+					<ExpressCheckoutElement
+						onLoadError={ failProbe }
+						options={ { paymentMethods } }
+						onReady={ ( event ) =>
+							settleProbe( event.availablePaymentMethods ?? {} )
+						}
+					/>
+				</Elements>
+			</ProbeErrorBoundary>
+		);
+	} catch {
+		failProbe();
+	}
+
+	return { result, outcome };
+};
 
 /**
  * Checks whether a given express payment method is available in the current context.
@@ -227,21 +249,25 @@ const checkAvailabilityWithTotals = async (
 	}
 	const key = JSON.stringify( [ cacheOptions, paymentMethods ] );
 	if ( ! probes.has( key ) ) {
-		const probe = probePaymentMethods(
+		const { result, outcome } = probePaymentMethods(
 			api,
 			elementsOptions,
 			paymentMethods
-		).then( ( availablePaymentMethods ) => {
-			// Errors are not cached, so a later call retries. An empty result is cached.
-			if (
-				availablePaymentMethods === null &&
-				probes.get( key ) === probe
-			) {
-				probes.delete( key );
+		);
+		outcome.then( ( availablePaymentMethods ) => {
+			// An evicted or replaced probe must not touch its key's newer entry.
+			if ( probes.get( key ) !== result ) {
+				return;
 			}
-			return availablePaymentMethods;
+			// Errors are not cached, so a later call retries. An empty result is cached.
+			if ( availablePaymentMethods === null ) {
+				probes.delete( key );
+			} else {
+				// After a timeout, `result` holds null; later checks need the real answer.
+				probes.set( key, Promise.resolve( availablePaymentMethods ) );
+			}
 		} );
-		probes.set( key, probe );
+		probes.set( key, result );
 		// Amount-sensitive Amazon results must not grow forever or evict card discovery.
 		if ( isAmazonPay && probes.size > MAX_CACHED_AMAZON_PAY_PROBES ) {
 			probes.delete( probes.keys().next().value );
