@@ -2607,16 +2607,21 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 			WC()->session->set( 'wc_stripe_created_payment_intent_ids', [ 'pi_new' ] );
 		}
 
-		$thrown = false;
+		$exception = null;
 		try {
 			$this->mock_controller->update_intent( 'pi_new', $this->order->get_id(), false, WC_Stripe_Payment_Methods::BLIK );
 		} catch ( Exception $e ) {
-			$thrown = true;
+			$exception = $e;
 		} finally {
 			WC()->session = $original_session;
 		}
 
-		$this->assertSame( ! $expect_replaced, $thrown );
+		if ( $expect_replaced ) {
+			$this->assertNull( $exception );
+		} else {
+			$this->assertInstanceOf( Exception::class, $exception );
+			$this->assertSame( "We're not able to process this request. Please try again later.", $exception->getMessage() );
+		}
 		$this->assertSame( $expect_replaced ? 'pi_new' : 'pi_old', $order_helper->get_stripe_intent_id( wc_get_order( $this->order->get_id() ) ) );
 		$this->assertSame( $expect_replaced, in_array( 'POST /v1/payment_intents/pi_old/cancel', $requests->getArrayCopy(), true ) );
 	}
@@ -2995,14 +3000,21 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 			'pre_http_request',
 			function ( $preempt, $parsed_args, $url ) use ( $intent, &$update_body ) {
 				$path = (string) wp_parse_url( $url, PHP_URL_PATH );
-				if ( '/v1/payment_intents/pi_stale' === $path && 'POST' === $parsed_args['method'] ) {
-					$update_body = $parsed_args['body'];
+				if ( '/v1/payment_intents/pi_stale' === $path ) {
+					$body = $intent;
+					if ( 'POST' === $parsed_args['method'] ) {
+						$update_body = $parsed_args['body'];
+					}
+				} elseif ( '/v1/customers/cus_mock' === $path ) {
+					$body = [ 'id' => 'cus_mock' ];
+				} else {
+					return $preempt;
 				}
 
 				return [
 					'response' => [ 'code' => 200 ],
 					'headers'  => [ 'Content-Type' => 'application/json' ],
-					'body'     => wp_json_encode( '/v1/payment_intents/pi_stale' === $path ? $intent : [ 'id' => 'cus_mock' ] ),
+					'body'     => wp_json_encode( $body ),
 				];
 			},
 			10,
@@ -3015,16 +3027,21 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 			WC()->session->set( 'wc_stripe_created_payment_intent_ids', [ 'pi_other', 'pi_stale' ] );
 		}
 
-		$thrown = false;
+		$exception = null;
 		try {
 			$this->mock_controller->update_intent( 'pi_stale', $this->order->get_id(), false, WC_Stripe_Payment_Methods::BLIK );
 		} catch ( Exception $e ) {
-			$thrown = true;
+			$exception = $e;
 		} finally {
 			WC()->session = $original_session;
 		}
 
-		$this->assertSame( ! $expect_success, $thrown );
+		if ( $expect_success ) {
+			$this->assertNull( $exception );
+		} else {
+			$this->assertInstanceOf( Exception::class, $exception );
+			$this->assertSame( "We're not able to process this request. Please try again later.", $exception->getMessage() );
+		}
 		if ( $expect_success ) {
 			$this->assertSame( $order_amount, (int) $update_body['amount'] );
 		} else {
