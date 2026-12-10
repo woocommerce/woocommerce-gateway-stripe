@@ -1595,6 +1595,7 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 			$subscription_notes = $mock_subscription->get_captured_notes();
 			$this->assertNotEmpty( $subscription_notes );
 			$this->assertStringContainsString( 'Stripe Radar blocked payment for the saved payment method', $subscription_notes[0] );
+			$this->assertStringContainsString( 'The automatic retry has been cancelled', $subscription_notes[0] );
 		} finally {
 			// Clean up.
 			remove_filter( 'pre_http_request', $pre_http_request_callback );
