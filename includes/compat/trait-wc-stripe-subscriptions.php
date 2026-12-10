@@ -787,28 +787,25 @@ trait WC_Stripe_Subscriptions_Trait {
 							? wcs_get_subscriptions_for_renewal_order( $renewal_order )
 							: [];
 
-						$retry_cancelled         = false;
 						$pending_retry_cancelled = false;
 						if ( class_exists( 'WCS_Retry_Manager' ) && method_exists( 'WCS_Retry_Manager', 'is_retry_enabled' ) && WCS_Retry_Manager::is_retry_enabled() && method_exists( 'WCS_Retry_Manager', 'store' ) ) {
 							$retry_store = WCS_Retry_Manager::store();
 							$last_retry  = method_exists( $retry_store, 'get_last_retry_for_order' ) ? $retry_store->get_last_retry_for_order( $renewal_order->get_id() ) : null;
 							if ( $last_retry && 'pending' === $last_retry->get_status() ) {
 								$last_retry->update_status( 'cancelled' );
-								$retry_cancelled         = true;
 								$pending_retry_cancelled = true;
 							}
 							foreach ( $subscriptions as $subscription ) {
 								if ( $subscription->get_date( 'payment_retry' ) > 0 ) {
 									$subscription->delete_date( 'payment_retry' );
-									$retry_cancelled = true;
 								}
 							}
 						}
 
-						// A retry that is running keeps its payment_retry date until it finishes, so
-						// clearing that date doesn't mean a retry was cancelled when we skipped the rule.
+						// Only a pending retry counts as cancelled. A retry that is running keeps its
+						// payment_retry date until it finishes, so clearing that date cancels nothing.
 						$radar_note = $radar_cause;
-						if ( $pending_retry_cancelled || ( $retry_cancelled && ! $retry_rule_skipped ) ) {
+						if ( $pending_retry_cancelled ) {
 							$radar_note .= ' ' . $retry_cancelled_suffix;
 						} elseif ( $retry_rule_skipped ) {
 							$radar_note .= ' ' . $retry_skipped_suffix;

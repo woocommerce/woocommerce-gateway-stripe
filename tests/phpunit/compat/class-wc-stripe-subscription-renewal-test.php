@@ -1604,15 +1604,16 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Charge outcome, whether a retry is running, whether the order keeps its retry rule, and the expected note.
+	 * Charge outcome, whether a retry is running, whether a retry rule is left, whether the order keeps its retry rule, and the expected note.
 	 *
 	 * @return array
 	 */
 	public function provide_renewal_decline_retry_rule_cases(): array {
 		return [
-			'Radar block hides the retry rule'    => [ 'blocked', false, false, 'No automatic retry was scheduled' ],
-			'Radar block during a running retry'  => [ 'blocked', true, false, 'No automatic retry was scheduled' ],
-			'issuer decline keeps the retry rule' => [ 'issuer_declined', false, true, null ],
+			'Radar block hides the retry rule'    => [ 'blocked', false, true, false, 'No automatic retry was scheduled' ],
+			'Radar block during a running retry'  => [ 'blocked', true, true, false, 'No automatic retry was scheduled' ],
+			'Radar block on the last retry'       => [ 'blocked', true, false, false, '' ],
+			'issuer decline keeps the retry rule' => [ 'issuer_declined', false, true, true, null ],
 		];
 	}
 
@@ -1624,10 +1625,11 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 	 *
 	 * @param string      $charge_outcome_type   The outcome.type of the declined charge.
 	 * @param bool        $is_running_retry      Whether this attempt is a retry, which keeps its payment_retry date until it finishes.
+	 * @param bool        $has_rule_left         Whether Subscriptions has a retry rule left for this attempt.
 	 * @param bool        $expect_rule_kept      Whether the order's retry rule stays visible during the status change.
-	 * @param string|null $expected_note_suffix  Text the renewal order note must contain, or null for no Radar note.
+	 * @param string|null $expected_note_suffix  Text the Radar note must contain, '' for a Radar note without a retry suffix, or null for no Radar note.
 	 */
-	public function test_renewal_decline_retry_rule_during_failed_status_change( string $charge_outcome_type, bool $is_running_retry, bool $expect_rule_kept, ?string $expected_note_suffix ) {
+	public function test_renewal_decline_retry_rule_during_failed_status_change( string $charge_outcome_type, bool $is_running_retry, bool $has_rule_left, bool $expect_rule_kept, ?string $expected_note_suffix ) {
 		// Arrange.
 		$renewal_order = WC_Helper_Order::create_order();
 		$other_order   = WC_Helper_Order::create_order();
@@ -1691,7 +1693,7 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 		add_filter( 'pre_http_request', $pre_http_request_callback, 10, 3 );
 
 		// Any non-null value stands in for a retry rule.
-		$rule          = new stdClass();
+		$rule          = $has_rule_left ? new stdClass() : null;
 		$rules_on_fail = null;
 		$on_failed     = function ( $failed_order_id ) use ( $rule, $other_order, &$rules_on_fail ) {
 			$rules_on_fail = [
@@ -1715,6 +1717,10 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 			$notes = implode( "\n", wp_list_pluck( wc_get_order_notes( [ 'order_id' => $order_id ] ), 'content' ) );
 			if ( null === $expected_note_suffix ) {
 				$this->assertStringNotContainsString( 'Stripe Radar blocked', $notes );
+			} elseif ( '' === $expected_note_suffix ) {
+				$this->assertStringContainsString( 'Stripe Radar blocked', $notes );
+				$this->assertStringNotContainsString( 'The automatic retry has been cancelled', $notes );
+				$this->assertStringNotContainsString( 'No automatic retry was scheduled', $notes );
 			} else {
 				$this->assertStringContainsString( $expected_note_suffix, $notes );
 			}
