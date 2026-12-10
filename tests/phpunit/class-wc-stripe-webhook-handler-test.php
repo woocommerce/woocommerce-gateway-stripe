@@ -5538,8 +5538,9 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		$order->save();
 		$webhook_handler = new WC_Stripe_Webhook_Handler();
 		$webhook_handler->process_webhook( $notification_as_json );
+		$order = wc_get_order( $order->get_id() );
 
-		$flags = WC_Stripe_Order_Fraud_And_Risk_Helper::get_order_transaction_fraud_flags( $order );
+		$flags = WC_Stripe_Order_Fraud_And_Risk_Helper::get_order_transaction_fraud_and_risk_flags( $order );
 
 		$this->assertEmpty( $order->get_transaction_id(), 'The fraud report must resolve through the PaymentIntent when no transaction ID was recorded.' );
 		$this->assertTrue( is_object( $flags ) );
