@@ -3166,9 +3166,17 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 		}
 
 		$order = WC_Stripe_Helper::get_order_by_charge_id( $charge->id );
+		if ( ! $order && ! empty( $charge->payment_intent ) ) {
+			$order = WC_Stripe_Helper::get_order_by_intent_id( $charge->payment_intent );
+
+			// A charge can only update fraud data on the order that owns its exact PaymentIntent.
+			if ( $order && WC_Stripe_Order_Helper::get_instance()->get_stripe_intent_id( $order ) !== $charge->payment_intent ) {
+				$order = false;
+			}
+		}
 
 		if ( ! $order ) {
-			WC_Stripe_Logger::warning( 'Could not find order via charge ID: ' . $charge->id );
+			WC_Stripe_Logger::warning( 'Could not find order via charge or PaymentIntent ID: ' . $charge->id );
 			return;
 		}
 

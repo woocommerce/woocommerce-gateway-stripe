@@ -97,19 +97,12 @@ abstract class WC_Stripe_Order_Fraud_And_Risk_Helper {
 	 * @return StdClass|null
 	 */
 	public static function get_order_transaction_fraud_and_risk_flags( $order ) {
-		$fraud_flags    = null;
-		$transaction_id = $order->get_transaction_id();
-
-		if ( ! $transaction_id ) {
-			return $fraud_flags;
-		}
-
 		if ( $order->meta_exists( self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME ) ) {
 			$fraud_flags_as_json = $order->get_meta( self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME, true );
-			$fraud_flags         = json_decode( $fraud_flags_as_json );
+			return json_decode( $fraud_flags_as_json );
 		}
 
-		return $fraud_flags;
+		return null;
 	}
 
 	/**
@@ -124,7 +117,7 @@ abstract class WC_Stripe_Order_Fraud_And_Risk_Helper {
 
 		$check = $fraud_flags->outcome->risk_level ?? null;
 
-		if ( ! is_null( $check ) && ( 'elevated ' === $check || 'highest ' === $check ) ) {
+		if ( ! is_null( $check ) && ( 'elevated' === $check || 'highest' === $check ) ) {
 			return $fraud_flags;
 		}
 
