@@ -428,7 +428,7 @@ class WC_Stripe_Checkout_Session_Manager {
 	/**
 	 * Build payment_intent_data for a new Checkout Session.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @return array
 	 */
@@ -453,7 +453,7 @@ class WC_Stripe_Checkout_Session_Manager {
 		 * change later based on taxes, discounts, or shopper modifications to the cart.
 		 *
 		 * @see https://docs.stripe.com/api/checkout/sessions/create#create_checkout_session-payment_intent_data
-		 * @since x.x.x
+		 * @since 11.3.0
 		 *
 		 * @param array $payment_intent_data The payment_intent_data to be used when creating the Checkout Session.
 		 * @param array $context             {

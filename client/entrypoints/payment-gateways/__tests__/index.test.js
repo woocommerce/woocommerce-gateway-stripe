@@ -4,7 +4,10 @@ import DisableConfirmationModal from '../disable-confirmation-modal';
 
 jest.mock( '../../../data', () => ( {
 	useEnabledPaymentMethodIds: jest.fn().mockReturnValue( [ [] ] ),
-	useExpressCheckoutEnabledSettings: jest.fn().mockReturnValue( '' ),
+	useGooglePayEnabledSettings: jest
+		.fn()
+		.mockReturnValue( [ false, jest.fn() ] ),
+	useApplePayEnabledSettings: jest.fn().mockReturnValue( '' ),
 } ) );
 
 describe( 'DisableConfirmationModal', () => {

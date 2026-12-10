@@ -629,7 +629,7 @@ class WC_Stripe_Order_Helper {
 	/**
 	 * Deletes the Stripe setup intent for order.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order|null $order
 	 * @return false|void
@@ -756,7 +756,7 @@ class WC_Stripe_Order_Helper {
 	/**
 	 * Indicates whether an Adaptive Pricing order note was already added to the order for the specified presentment currency and amount.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order|null $order    The order to check.
 	 * @param string        $currency The presentment currency.
@@ -777,7 +777,7 @@ class WC_Stripe_Order_Helper {
 	/**
 	 * Adds a record for an Adaptive Pricing order note for the specified presentment currency and amount.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order|null $order    The order to add the record to.
 	 * @param string        $currency The presentment currency.
@@ -800,7 +800,7 @@ class WC_Stripe_Order_Helper {
 	/**
 	 * Helper function to normalize an Adaptive Pricing note amount.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param string $currency The presentment currency.
 	 * @param string $amount   The presentment amount as a string.
@@ -1757,7 +1757,7 @@ class WC_Stripe_Order_Helper {
 	/**
 	 * Reads the order from storage, past the copies this request has cached.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @internal Not part of the public API; it can change without notice.
 	 *
 	 * @param WC_Order $order The order to read again.
@@ -1939,7 +1939,7 @@ class WC_Stripe_Order_Helper {
 	 * Helper function to get an array of order meta data that is intended to accumulate over time. The goal of the function is
 	 * to reduce boilerplate in the helper due to `null` checks everywhere.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order|null $order The order to get meta for.
 	 * @param string        $key   The meta key to get.
@@ -1981,7 +1981,7 @@ class WC_Stripe_Order_Helper {
 	 * Helper function to add an item to an array of order meta data that is intended to accumulate over time. The goal of the function is
 	 * to reduce boilerplate in the helper due to `null` checks everywhere.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order|null $order The order to add meta for.
 	 * @param string        $key   The meta key to add a value to.
