@@ -644,7 +644,7 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 	/**
 	 * Refunds and disputes can invalidate a charge while its payment status remains succeeded.
 	 *
-	 * @since 11.2.0
+	 * @since 11.1.2
 	 * @param mixed $charge The charge, or an absent or unexpanded charge reference.
 	 * @return bool
 	 */
@@ -677,6 +677,22 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 			WC_Stripe_Logger::error( 'Aborting, charge has been refunded or disputed.' );
 			$localized_message = __( 'Payment processing failed. Please retry.', 'woocommerce-gateway-stripe' );
 			throw new WC_Stripe_Exception( print_r( $response, true ), $localized_message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+
+		// The webhook, the shopper's return and reconciliation can all deliver the same charge, and
+		// the caller's order may have been read before another of them settled it. Recording again
+		// would add the fees twice and could repeat the paid transition, so a charge already settled
+		// on this order is done. Only a read that skips this request's caches sees the other request.
+		$stored_order = $linked_order ? WC_Stripe_Order_Helper::get_instance()->get_uncached_order( $linked_order ) : null;
+		if ( $stored_order && $stored_order->is_paid() ) {
+			WC_Stripe_Logger::info(
+				'Skipping charge processing, the charge is already recorded on the paid order.',
+				[
+					'order_id'  => $linked_order->get_id(),
+					'charge_id' => $stored_order->get_transaction_id(),
+				]
+			);
+			return $response;
 		}
 
 		/**
@@ -814,6 +830,15 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 		$emails = WC()->mailer()->get_emails();
 
 		if ( empty( $emails ) || empty( $order_id ) || ! isset( $emails['WC_Email_Failed_Order'] ) ) {
+			return;
+		}
+
+		// Don't send an email if the order was already failed. We only want
+		// to send an email on the first change to a failed status.
+		if (
+			OrderStatus::FAILED === ( $status_update['to'] ?? null ) &&
+			OrderStatus::FAILED === ( $status_update['from'] ?? null )
+		) {
 			return;
 		}
 
@@ -2944,7 +2969,7 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 	 *
 	 * Only the address is written: AVS needs it, and checkout must not change name, email, or phone.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param string       $payment_method_id The payment method to update.
 	 * @param WC_Order|int $order             Order object or id.

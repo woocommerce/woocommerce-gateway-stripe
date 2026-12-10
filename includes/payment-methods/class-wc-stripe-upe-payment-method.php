@@ -95,6 +95,13 @@ abstract class WC_Stripe_UPE_Payment_Method extends WC_Payment_Gateway {
 	protected $can_refund = true;
 
 	/**
+	 * Seconds to wait before the next subscription renewal retry; increases with each retry.
+	 *
+	 * @var int
+	 */
+	protected $retry_interval = 1;
+
+	/**
 	 * Wether this UPE method is enabled
 	 *
 	 * @var bool
@@ -340,7 +347,7 @@ abstract class WC_Stripe_UPE_Payment_Method extends WC_Payment_Gateway {
 		// When OC is enabled _and_ we are on a page where OC is permitted, we use the OC payment container to render all the methods.
 		// Non-deferred-intent methods (e.g. BLIK, ACSS) cannot render inside the OC Payment Element,
 		// so they skip this check and keep their normal availability as their own entries.
-		if ( $main_stripe_gateway->is_optimized_checkout_active() && $this->supports_deferred_intent() ) {
+		if ( $main_stripe_gateway->is_optimized_checkout_active() && $this->supports_deferred_intent() && null !== WC_Stripe_Payment_Method_Configurations::get_configuration_id() ) {
 			$enabled_methods     = $main_stripe_gateway->get_upe_enabled_at_checkout_payment_method_ids();
 			$non_express_methods = array_filter(
 				$enabled_methods,
@@ -997,7 +1004,7 @@ abstract class WC_Stripe_UPE_Payment_Method extends WC_Payment_Gateway {
 	 * checkout buttons use on that page; the session cart is irrelevant to either. Both
 	 * carry the order key as the `key` query parameter, which must match the order.
 	 *
-	 * @since 11.2.0
+	 * @since 11.1.2
 	 * @return WC_Order|null
 	 */
 	private function get_order_being_paid(): ?WC_Order {
@@ -1029,7 +1036,7 @@ abstract class WC_Stripe_UPE_Payment_Method extends WC_Payment_Gateway {
 	/**
 	 * Determines whether the current cart or order total converts to an amount Stripe can charge.
 	 *
-	 * @since 11.2.0
+	 * @since 11.1.2
 	 * @param string $current_store_currency The store's currency.
 	 * @return bool
 	 */

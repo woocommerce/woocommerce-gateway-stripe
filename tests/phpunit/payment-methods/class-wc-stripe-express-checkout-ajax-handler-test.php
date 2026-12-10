@@ -35,8 +35,19 @@ class WC_Stripe_Express_Checkout_Ajax_Handler_Test extends WP_UnitTestCase {
 		$stripe_settings['test_secret_key']      = 'sk_test_key';
 		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
 
+		// Mock all methods in WC_Stripe_Express_Checkout_Helper except the constructor
+		// and is_product_available_for_purchase(), as we want to call the real
+		// product availability implementation.
+		$mocked_methods = array_values(
+			array_diff(
+				get_class_methods( WC_Stripe_Express_Checkout_Helper::class ),
+				[ '__construct', 'is_product_available_for_purchase' ]
+			)
+		);
+
 		$this->express_checkout_helper = $this->getMockBuilder( WC_Stripe_Express_Checkout_Helper::class )
 			->disableOriginalConstructor()
+			->onlyMethods( $mocked_methods )
 			->getMock();
 		$this->ajax_handler            = new WC_Stripe_Express_Checkout_Ajax_Handler( $this->express_checkout_helper );
 	}
@@ -103,7 +114,7 @@ class WC_Stripe_Express_Checkout_Ajax_Handler_Test extends WP_UnitTestCase {
 
 	/**
 	 * The on-demand nonce endpoint must return a verifiable nonce for every
-	 * wc-ajax action the express checkout client can call.
+	 * wc-ajax action and Store API request the express checkout client can send.
 	 *
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
@@ -111,6 +122,7 @@ class WC_Stripe_Express_Checkout_Ajax_Handler_Test extends WP_UnitTestCase {
 	public function test_ajax_get_express_checkout_nonces_returns_verifiable_nonces() {
 		Ajax_Test_Helper::init_hooks();
 
+		$start_time = time();
 		try {
 			ob_start();
 			$this->ajax_handler->ajax_get_express_checkout_nonces();
@@ -120,24 +132,32 @@ class WC_Stripe_Express_Checkout_Ajax_Handler_Test extends WP_UnitTestCase {
 		} finally {
 			Ajax_Test_Helper::remove_hooks();
 		}
+		$end_time = time();
 
 		$this->assertIsArray( $response );
 		$this->assertTrue( $response['success'] );
 
 		$expected_actions = [
-			'shipping'                  => 'wc-stripe-express-checkout-shipping',
-			'normalize_address'         => 'wc-stripe-express-checkout-normalize-address',
-			'get_cart_details'          => 'wc-stripe-get-cart-details',
-			'update_shipping'           => 'wc-stripe-update-shipping-method',
-			'add_to_cart'               => 'wc-stripe-add-to-cart',
-			'get_selected_product_data' => 'wc-stripe-get-selected-product-data',
-			'clear_cart'                => 'wc-stripe-clear-cart',
+			'shipping'                      => 'wc-stripe-express-checkout-shipping',
+			'normalize_address'             => 'wc-stripe-express-checkout-normalize-address',
+			'get_cart_details'              => 'wc-stripe-get-cart-details',
+			'update_shipping'               => 'wc-stripe-update-shipping-method',
+			'add_to_cart'                   => 'wc-stripe-add-to-cart',
+			'get_selected_product_data'     => 'wc-stripe-get-selected-product-data',
+			'clear_cart'                    => 'wc-stripe-clear-cart',
+			// A cached product page prints these two, so the first Store API write
+			// needs fresh copies from here.
+			'wc_store_api'                  => 'wc_store_api',
+			'wc_store_api_express_checkout' => 'wc_store_api_express_checkout',
 		];
 
-		$this->assertSame( array_keys( $expected_actions ), array_keys( $response['data'] ) );
 		foreach ( $expected_actions as $key => $action ) {
-			$this->assertNotFalse( wp_verify_nonce( $response['data'][ $key ], $action ), "Nonce '{$key}' must verify against '{$action}'." );
+			$this->assertNotFalse( wp_verify_nonce( $response['data'][ $key ] ?? '', $action ), "Nonce '{$key}' must verify against '{$action}'." );
 		}
+
+		// The only non-nonce entry: WooCommerce Blocks uses it to order Store API nonces.
+		$this->assertGreaterThanOrEqual( $start_time, $response['data']['wc_store_api_timestamp'] );
+		$this->assertLessThanOrEqual( $end_time, $response['data']['wc_store_api_timestamp'] );
 	}
 
 	/**
@@ -410,6 +430,119 @@ class WC_Stripe_Express_Checkout_Ajax_Handler_Test extends WP_UnitTestCase {
 		$this->assertArrayHasKey( 'displayItems', $response, 'response: ' . wp_json_encode( $response ) );
 		$this->assertSame( $product->get_name(), $response['displayItems'][0]['label'] );
 		$this->assertSame( 1000, $response['displayItems'][0]['amount'] );
+	}
+
+	/**
+	 * Test ajax_get_selected_product_data prices the variation the posted attributes select.
+	 *
+	 * @dataProvider provide_posted_variation_attributes
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 *
+	 * @param array<string, string> $attributes      Posted attributes, as the variation form sends them.
+	 * @param int                   $expected_amount Expected line amount in cents.
+	 */
+	public function test_ajax_get_selected_product_data_matches_posted_variation( array $attributes, int $expected_amount ) {
+		Ajax_Test_Helper::init_hooks();
+
+		$product = WC_Helper_Product::create_variation_product_with_non_ascii_attributes();
+
+		$this->express_checkout_helper->method( 'is_invalid_subscription_product' )->willReturn( false );
+		$this->express_checkout_helper->method( 'get_product_price' )->willReturnCallback(
+			static function ( $priced_product ) {
+				return (float) $priced_product->get_price();
+			}
+		);
+		$this->express_checkout_helper->method( 'get_taxes_like_cart' )->willReturn( [] );
+		$this->express_checkout_helper->method( 'get_total_label' )->willReturn( 'Total' );
+
+		try {
+			$security_nonce       = wp_create_nonce( 'wc-stripe-get-selected-product-data' );
+			$_REQUEST['security'] = $security_nonce;
+			$_POST['security']    = $security_nonce;
+			$_POST['product_id']  = $product->get_id();
+			$_POST['qty']         = 1;
+			$_POST['attributes']  = wp_slash( $attributes );
+
+			WC()->session->init();
+
+			ob_start();
+			$this->ajax_handler->ajax_get_selected_product_data();
+			$output = ob_get_clean();
+
+			$response = json_decode( $output, true );
+		} finally {
+			Ajax_Test_Helper::remove_hooks();
+			unset( $_POST['product_id'], $_POST['qty'], $_POST['attributes'], $_POST['security'], $_REQUEST['security'] );
+		}
+
+		$this->assertArrayHasKey( 'displayItems', $response, 'response: ' . wp_json_encode( $response ) );
+		$this->assertSame( $expected_amount, $response['displayItems'][0]['amount'] );
+	}
+
+	/**
+	 * Data provider for {@see test_ajax_get_selected_product_data_matches_posted_variation()}.
+	 *
+	 * @return array<string, array{array<string, string>, int}>
+	 */
+	public function provide_posted_variation_attributes() {
+		return [
+			'percent-encoded global term slug' => [
+				[
+					'attribute_pa_shade' => '%e7%b6%a0',
+					'attribute_label'    => '大',
+				],
+				2000,
+			],
+			'custom value with quotes'         => [
+				[
+					'attribute_pa_shade' => '%e7%b6%a0',
+					'attribute_label'    => '5" wide',
+				],
+				3000,
+			],
+		];
+	}
+
+	/**
+	 * Test ajax_add_to_cart adds the variation selected by a percent-encoded global term slug.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_ajax_add_to_cart_matches_percent_encoded_term_slug() {
+		Ajax_Test_Helper::init_hooks();
+
+		$product = WC_Helper_Product::create_variation_product_with_non_ascii_attributes();
+
+		$this->express_checkout_helper->method( 'build_display_items' )->willReturn( [] );
+
+		try {
+			$security_nonce       = wp_create_nonce( 'wc-stripe-add-to-cart' );
+			$_REQUEST['security'] = $security_nonce;
+			$_POST['security']    = $security_nonce;
+			$_POST['product_id']  = $product->get_id();
+			$_POST['qty']         = 1;
+			$_POST['attributes']  = [
+				'attribute_pa_shade' => '%e7%b6%a0',
+				'attribute_label'    => '大',
+			];
+
+			WC()->session->init();
+			WC()->cart->empty_cart();
+
+			ob_start();
+			$this->ajax_handler->ajax_add_to_cart();
+			ob_get_clean();
+
+			$cart_item = current( WC()->cart->get_cart() );
+		} finally {
+			Ajax_Test_Helper::remove_hooks();
+			unset( $_POST['product_id'], $_POST['qty'], $_POST['attributes'], $_POST['security'], $_REQUEST['security'] );
+		}
+
+		$this->assertIsArray( $cart_item );
+		$this->assertSame( '20', $cart_item['data']->get_price() );
 	}
 
 	/**
@@ -949,6 +1082,453 @@ class WC_Stripe_Express_Checkout_Ajax_Handler_Test extends WP_UnitTestCase {
 		$this->assertFalse(
 			has_filter( 'woocommerce_validate_postcode', [ $ajax_handler, 'maybe_skip_postcode_validation' ] )
 		);
+	}
+
+	/**
+	 * The shipping rate lookup runs the address filter, so a store can supply a
+	 * region the wallet does not send and get that region's shipping zone.
+	 */
+	public function test_tokenized_cart_runs_address_filter_on_update_customer() {
+		$ajax_handler = $this->get_ajax_handler_with_real_normalization( true );
+
+		$sent_address = [
+			'country'  => 'GR',
+			'state'    => '',
+			'postcode' => '19009',
+			'city'     => 'Rafina',
+		];
+		$request      = new WP_REST_Request( 'POST', '/wc/store/v1/cart/update-customer' );
+		$request->set_param( 'shipping_address', $sent_address );
+
+		$filter_arguments = [];
+		add_filter(
+			'wc_stripe_express_checkout_normalize_address',
+			function ( $normalized_data, $data ) use ( &$filter_arguments ) {
+				$filter_arguments[]                           = [ $normalized_data, $data ];
+				$normalized_data['shipping_address']['state'] = 'I';
+				return $normalized_data;
+			},
+			10,
+			2
+		);
+
+		$ajax_handler->tokenized_cart_store_api_address_normalization( null, null, $request );
+
+		$this->assertSame(
+			[ [ [ 'shipping_address' => $sent_address ], [ 'shipping_address' => $sent_address ] ] ],
+			$filter_arguments
+		);
+		$this->assertSame(
+			array_merge( $sent_address, [ 'state' => 'I' ] ),
+			$request->get_param( 'shipping_address' )
+		);
+	}
+
+	/**
+	 * The filter sees the redacted postcode the wallet sent, and the padding
+	 * that lets a redacted postcode through validation applies to its result.
+	 */
+	public function test_tokenized_cart_pads_postcode_after_address_filter() {
+		$ajax_handler = $this->get_ajax_handler_with_real_normalization( true );
+
+		$request = new WP_REST_Request( 'POST', '/wc/store/v1/cart/update-customer' );
+		$request->set_param(
+			'shipping_address',
+			[
+				'country'  => 'CA',
+				'state'    => 'Ontario',
+				'postcode' => 'E2L',
+			]
+		);
+
+		$filtered_postcode = null;
+		add_filter(
+			'wc_stripe_express_checkout_normalize_address',
+			function ( $normalized_data ) use ( &$filtered_postcode ) {
+				$filtered_postcode                               = $normalized_data['shipping_address']['postcode'];
+				$normalized_data['shipping_address']['postcode'] = 'K1A';
+				return $normalized_data;
+			}
+		);
+
+		$ajax_handler->tokenized_cart_store_api_address_normalization( null, null, $request );
+
+		$this->assertSame( 'E2L', $filtered_postcode );
+		$this->assertSame( 'K1A000', $request->get_param( 'shipping_address' )['postcode'] );
+	}
+
+	/**
+	 * Before payment the wallet sends every address field, with the street and
+	 * name fields empty. Those empty fields must reach the Store API unchanged,
+	 * and a callback must still be able to clear a field with an empty string.
+	 *
+	 * @param array $sent_address     Shipping address as the client sends it.
+	 * @param array $filtered_fields  Fields the filter callback changes.
+	 * @param array $expected_address Shipping address expected on the request.
+	 *
+	 * @dataProvider provide_redacted_shipping_addresses
+	 */
+	public function test_tokenized_cart_filters_redacted_shipping_address( $sent_address, $filtered_fields, $expected_address ) {
+		$ajax_handler = $this->get_ajax_handler_with_real_normalization( true );
+
+		$request = new WP_REST_Request( 'POST', '/wc/store/v1/cart/update-customer' );
+		$request->set_param( 'shipping_address', $sent_address );
+
+		add_filter(
+			'wc_stripe_express_checkout_normalize_address',
+			function ( $normalized_data ) use ( $filtered_fields ) {
+				$normalized_data['shipping_address'] = array_merge( $normalized_data['shipping_address'], $filtered_fields );
+				return $normalized_data;
+			}
+		);
+
+		$ajax_handler->tokenized_cart_store_api_address_normalization( null, null, $request );
+
+		$this->assertSame( $expected_address, $request->get_param( 'shipping_address' ) );
+	}
+
+	/**
+	 * Data provider for test_tokenized_cart_filters_redacted_shipping_address.
+	 *
+	 * @return array
+	 */
+	public function provide_redacted_shipping_addresses() {
+		$redacted_address = [
+			'first_name' => '',
+			'last_name'  => '',
+			'company'    => '',
+			'address_1'  => '',
+			'address_2'  => '',
+			'city'       => 'Rafina',
+			'state'      => '',
+			'postcode'   => '19009',
+			'country'    => 'GR',
+		];
+
+		return [
+			'callback changes nothing'                     => [
+				'sent_address'     => $redacted_address,
+				'filtered_fields'  => [],
+				'expected_address' => $redacted_address,
+			],
+			'callback adds the region'                     => [
+				'sent_address'     => $redacted_address,
+				'filtered_fields'  => [ 'state' => 'I' ],
+				'expected_address' => array_merge( $redacted_address, [ 'state' => 'I' ] ),
+			],
+			'callback clears a field with an empty string' => [
+				'sent_address'     => $redacted_address,
+				'filtered_fields'  => [ 'city' => '' ],
+				'expected_address' => array_merge( $redacted_address, [ 'city' => '' ] ),
+			],
+			'truncated UK postcode is still padded'        => [
+				'sent_address'     => array_merge(
+					$redacted_address,
+					[
+						'city'     => 'London',
+						'postcode' => 'N1',
+						'country'  => 'GB',
+					]
+				),
+				'filtered_fields'  => [],
+				'expected_address' => array_merge(
+					$redacted_address,
+					[
+						'city'     => 'London',
+						'postcode' => 'N1 000',
+						'country'  => 'GB',
+					]
+				),
+			],
+		];
+	}
+
+	/**
+	 * Sends the wallet's redacted shipping address through the real Store API
+	 * update-customer route, so the filtered address is the one WooCommerce
+	 * validates and prices shipping for.
+	 *
+	 * @param array       $sent_fields      Fields that differ from the redacted Greek address.
+	 * @param array       $filtered_fields  Fields the filter callback changes.
+	 * @param int         $expected_status  Expected response status.
+	 * @param array       $expected_fields  Shipping address fields expected in the response.
+	 * @param string|null $expected_rate    Name of the shipping rate expected in the response.
+	 *
+	 * @dataProvider provide_update_customer_requests
+	 */
+	public function test_update_customer_request_prices_shipping_for_filtered_address( $sent_fields, $filtered_fields, $expected_status, $expected_fields, $expected_rate ) {
+		$attica_zone = new WC_Shipping_Zone();
+		$attica_zone->set_zone_name( 'Attica' );
+		$attica_zone->add_location( 'GR:I', 'state' );
+		$attica_zone->save();
+		$this->add_flat_rate( $attica_zone, 'Attica rate' );
+		$this->add_flat_rate( new WC_Shipping_Zone( 0 ), 'Fallback rate' );
+
+		$this->get_ajax_handler_with_real_normalization( true )->init();
+		add_filter(
+			'wc_stripe_express_checkout_normalize_address',
+			function ( $normalized_data ) use ( $filtered_fields ) {
+				$normalized_data['shipping_address'] = array_merge( $normalized_data['shipping_address'], $filtered_fields );
+				return $normalized_data;
+			}
+		);
+
+		$request = new WP_REST_Request( 'POST', '/wc/store/v1/cart/update-customer' );
+		$request->set_header( 'Nonce', wp_create_nonce( 'wc_store_api' ) );
+		$request->set_param(
+			'shipping_address',
+			array_merge(
+				[
+					'first_name' => '',
+					'last_name'  => '',
+					'company'    => '',
+					'address_1'  => '',
+					'address_2'  => '',
+					'city'       => 'Rafina',
+					'state'      => '',
+					'postcode'   => '19009',
+					'country'    => 'GR',
+				],
+				$sent_fields
+			)
+		);
+
+		WC()->cart->empty_cart();
+		WC()->cart->add_to_cart( WC_Helper_Product::create_simple_product()->get_id() );
+
+		try {
+			$response = rest_do_request( $request );
+			$cart     = json_decode( wp_json_encode( $response->get_data() ), true );
+		} finally {
+			WC()->cart->empty_cart();
+		}
+
+		$this->assertSame( $expected_status, $response->get_status() );
+
+		if ( 200 !== $expected_status ) {
+			return;
+		}
+
+		$this->assertSame( $expected_fields, array_intersect_key( $cart['shipping_address'], $expected_fields ) );
+		$this->assertSame( [ $expected_rate ], array_column( $cart['shipping_rates'][0]['shipping_rates'], 'name' ) );
+	}
+
+	/**
+	 * Data provider for test_update_customer_request_prices_shipping_for_filtered_address.
+	 *
+	 * @return array
+	 */
+	public function provide_update_customer_requests() {
+		return [
+			'no region gets the fallback zone'        => [
+				'sent_fields'     => [],
+				'filtered_fields' => [],
+				'expected_status' => 200,
+				'expected_fields' => [ 'state' => '' ],
+				'expected_rate'   => 'Fallback rate',
+			],
+			'callback region code gets its zone'      => [
+				'sent_fields'     => [],
+				'filtered_fields' => [ 'state' => 'I' ],
+				'expected_status' => 200,
+				'expected_fields' => [
+					'city'     => 'Rafina',
+					'state'    => 'I',
+					'postcode' => '19009',
+				],
+				'expected_rate'   => 'Attica rate',
+			],
+			'callback region name gets its zone'      => [
+				'sent_fields'     => [],
+				'filtered_fields' => [ 'state' => 'Attica' ],
+				'expected_status' => 200,
+				'expected_fields' => [ 'state' => 'I' ],
+				'expected_rate'   => 'Attica rate',
+			],
+			'callback clears the city'                => [
+				'sent_fields'     => [],
+				'filtered_fields' => [ 'city' => '' ],
+				'expected_status' => 200,
+				'expected_fields' => [
+					'city'  => '',
+					'state' => '',
+				],
+				'expected_rate'   => 'Fallback rate',
+			],
+			'callback region that does not exist'     => [
+				'sent_fields'     => [],
+				'filtered_fields' => [ 'state' => 'ZZ' ],
+				'expected_status' => 400,
+				'expected_fields' => [],
+				'expected_rate'   => null,
+			],
+			'truncated UK postcode passes validation' => [
+				'sent_fields'     => [
+					'city'     => 'London',
+					'postcode' => 'N1',
+					'country'  => 'GB',
+				],
+				'filtered_fields' => [],
+				'expected_status' => 200,
+				'expected_fields' => [
+					'postcode' => 'N1 000',
+					'country'  => 'GB',
+				],
+				'expected_rate'   => 'Fallback rate',
+			],
+		];
+	}
+
+	/**
+	 * Adds a flat rate shipping method to a zone.
+	 *
+	 * @param WC_Shipping_Zone $zone  Shipping zone.
+	 * @param string           $title Rate name.
+	 *
+	 * @return void
+	 */
+	private function add_flat_rate( WC_Shipping_Zone $zone, $title ) {
+		$instance_id = $zone->add_shipping_method( 'flat_rate' );
+		update_option(
+			"woocommerce_flat_rate_{$instance_id}_settings",
+			[
+				'title'      => $title,
+				'tax_status' => 'none',
+				'cost'       => '5',
+			]
+		);
+	}
+
+	/**
+	 * Routes other than update-customer receive an address the client already
+	 * passed through the filter, so running it again would apply it twice.
+	 *
+	 * @param string $route Store API route.
+	 *
+	 * @dataProvider provide_routes_that_skip_the_address_filter
+	 */
+	public function test_tokenized_cart_skips_address_filter_on_other_routes( $route ) {
+		$ajax_handler = $this->get_ajax_handler_with_real_normalization( true );
+
+		$address = [
+			'country' => 'GR',
+			'state'   => '',
+		];
+		$request = new WP_REST_Request( 'POST', $route );
+		$request->set_param( 'shipping_address', $address );
+
+		$filter = new MockAction();
+		add_filter( 'wc_stripe_express_checkout_normalize_address', [ $filter, 'filter' ] );
+
+		$ajax_handler->tokenized_cart_store_api_address_normalization( null, null, $request );
+
+		$this->assertSame( 0, $filter->get_call_count() );
+		$this->assertSame( $address, $request->get_param( 'shipping_address' ) );
+	}
+
+	/**
+	 * Data provider for test_tokenized_cart_skips_address_filter_on_other_routes.
+	 *
+	 * @return array
+	 */
+	public function provide_routes_that_skip_the_address_filter() {
+		return [
+			'checkout'             => [ '/wc/store/v1/checkout' ],
+			'pay for order'        => [ '/wc/store/v1/checkout/123' ],
+			'select shipping rate' => [ '/wc/store/v1/cart/select-shipping-rate' ],
+		];
+	}
+
+	/**
+	 * A callback can return anything. The malformed parts of its result are
+	 * dropped and the sent values kept, so the rate lookup still works.
+	 *
+	 * @param mixed $filter_result    Value the filter callback returns.
+	 * @param array $expected_address Shipping address expected on the request.
+	 *
+	 * @dataProvider provide_malformed_address_filter_results
+	 */
+	public function test_tokenized_cart_keeps_sent_address_when_filter_result_is_malformed( $filter_result, $expected_address ) {
+		$ajax_handler = $this->get_ajax_handler_with_real_normalization( true );
+
+		$request = new WP_REST_Request( 'POST', '/wc/store/v1/cart/update-customer' );
+		$request->set_param(
+			'shipping_address',
+			[
+				'country'  => 'GR',
+				'state'    => '',
+				'postcode' => '19009',
+			]
+		);
+
+		add_filter(
+			'wc_stripe_express_checkout_normalize_address',
+			function () use ( $filter_result ) {
+				return $filter_result;
+			}
+		);
+
+		$ajax_handler->tokenized_cart_store_api_address_normalization( null, null, $request );
+
+		$this->assertSame( $expected_address, $request->get_param( 'shipping_address' ) );
+		$this->assertNull( $request->get_param( 'billing_address' ) );
+	}
+
+	/**
+	 * Data provider for test_tokenized_cart_keeps_sent_address_when_filter_result_is_malformed.
+	 *
+	 * @return array
+	 */
+	public function provide_malformed_address_filter_results() {
+		$sent_address = [
+			'country'  => 'GR',
+			'state'    => '',
+			'postcode' => '19009',
+		];
+
+		return [
+			'not an array'                          => [
+				'filter_result'    => null,
+				'expected_address' => $sent_address,
+			],
+			'address is not an array'               => [
+				'filter_result'    => [ 'shipping_address' => 'I' ],
+				'expected_address' => $sent_address,
+			],
+			'address is missing'                    => [
+				'filter_result'    => [],
+				'expected_address' => $sent_address,
+			],
+			'non-string field keeps the sent value' => [
+				'filter_result'    => [
+					'shipping_address' => [
+						'country'  => 'GR',
+						'state'    => [ 'I' ],
+						'postcode' => 19009,
+					],
+				],
+				'expected_address' => $sent_address,
+			],
+			'removed field keeps the sent value'    => [
+				'filter_result'    => [
+					'shipping_address' => [
+						'country' => 'GR',
+						'state'   => 'I',
+					],
+				],
+				'expected_address' => array_merge( $sent_address, [ 'state' => 'I' ] ),
+			],
+			'address the request did not carry'     => [
+				'filter_result'    => [
+					'shipping_address' => $sent_address,
+					'billing_address'  => [
+						'country' => 'GR',
+						'state'   => 'I',
+					],
+				],
+				'expected_address' => $sent_address,
+			],
+		];
 	}
 
 	/**

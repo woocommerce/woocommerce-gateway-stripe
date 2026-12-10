@@ -90,6 +90,16 @@ class WC_Stripe_Helper {
 	}
 
 	/**
+	 * Keep shared checkout settings available without requiring a particular checkout UI bundle.
+	 *
+	 * @since 11.3.0
+	 * @return void
+	 */
+	public static function register_checkout_settings_script() {
+		wp_register_script( 'wc-stripe-checkout-settings', false, [], WC_STRIPE_VERSION, true );
+	}
+
+	/**
 	 * Validates a value against the expected Stripe object ID shape: `{prefix}_{token}`,
 	 * word characters only, at most 255 characters (Stripe's documented ceiling).
 	 *
@@ -181,7 +191,7 @@ class WC_Stripe_Helper {
 	 * Masks an API key or webhook secret so that it can be sent to the client.
 	 * Only the first ten and the last two characters stay visible.
 	 *
-	 * @since 11.2.0
+	 * @since 11.1.2
 	 *
 	 * @param string $value The key or secret.
 	 * @return string
@@ -230,7 +240,7 @@ class WC_Stripe_Helper {
 	/**
 	 * Reject unsupported amounts before integer conversion can wrap to a smaller payment.
 	 *
-	 * @since 11.2.0
+	 * @since 11.1.2
 	 * @param float|int|string $amount Amount in the currency's smallest unit.
 	 * @return int
 	 * @throws WC_Stripe_Exception If the amount exceeds Stripe's maximum or PHP's integer limit.
@@ -1357,6 +1367,20 @@ class WC_Stripe_Helper {
 	}
 
 	/**
+	 * Checkout forms can be rendered by templates independently of the current post's content.
+	 *
+	 * @since 11.3.0
+	 * @return bool
+	 */
+	public static function should_load_classic_checkout_scripts(): bool {
+		return did_action( 'woocommerce_before_checkout_form' ) > 0
+			|| ( function_exists( 'is_wcopc_checkout' ) && is_wcopc_checkout() )
+			|| is_add_payment_method_page()
+			|| is_wc_endpoint_url( 'order-pay' )
+			|| isset( $_GET['change_payment_method'] ); // phpcs:ignore WordPress.Security.NonceVerification
+	}
+
+	/**
 	 * Whether the express checkout button styles are overridden by the "Apply uniform style"
 	 * option of the Cart & Checkout blocks' Express Checkout section (`showButtonStyles`).
 	 *
@@ -1449,7 +1473,7 @@ class WC_Stripe_Helper {
 			return 'account-country';
 		}
 
-		if ( ! $stripe_account->is_webhook_enabled() ) {
+		if ( ! WC_Stripe::get_instance()->webhook_settings->is_webhook_enabled() ) {
 			return 'webhooks-disabled';
 		}
 
