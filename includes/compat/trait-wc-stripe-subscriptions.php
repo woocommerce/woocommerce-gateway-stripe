@@ -750,38 +750,16 @@ trait WC_Stripe_Subscriptions_Trait {
 			 */
 			do_action( 'wc_gateway_stripe_process_payment_error', $e, $renewal_order );
 
-			// Radar would block a retry too. Subscriptions schedules the retry, sends its
-			// emails and holds back the renewal invoice inside update_status(), so hide this
-			// order's retry rule until it returns. The customer then gets the invoice instead.
-			$retry_rule_skipped = false;
-			$skip_retry_rule    = null;
-			if ( false !== $radar_reason ) {
-				$blocked_order_id = $renewal_order->get_id();
-				$skip_retry_rule  = static function ( $rule, $retry_number = null, $order_id = null ) use ( $blocked_order_id, &$retry_rule_skipped ) {
-					if ( null !== $rule && (int) $order_id === $blocked_order_id ) {
-						$retry_rule_skipped = true;
-						return null;
-					}
-					return $rule;
-				};
-				// Run last so custom retry rules can't bring the retry back.
-				add_filter( 'wcs_get_retry_rule', $skip_retry_rule, PHP_INT_MAX, 3 );
-			}
-
-			try {
-				$renewal_order->update_status( OrderStatus::FAILED );
-			} finally {
-				if ( null !== $skip_retry_rule ) {
-					remove_filter( 'wcs_get_retry_rule', $skip_retry_rule, PHP_INT_MAX );
-				}
-			}
+			// Radar would block a retry too.
+			$is_blocked_by_radar = false !== $radar_reason;
+			$retry_rule_skipped  = $this->mark_renewal_order_failed( $renewal_order, $is_blocked_by_radar );
 
 			// Guard the Radar side effects, which include a hook that runs listener code.
 			try {
-				// The filter above can't stop a retry that is already pending, e.g. when the
-				// renewal is processed by hand while one is scheduled. Cancel it so Radar
+				// Skipping the retry rule can't stop a retry that is already pending, e.g. when
+				// the renewal is processed by hand while one is scheduled. Cancel it so Radar
 				// doesn't block another charge.
-				if ( false !== $radar_reason ) {
+				if ( $is_blocked_by_radar ) {
 					$radar_cause = '';
 					switch ( $radar_reason ) {
 						case 'rule':
@@ -1016,6 +994,40 @@ trait WC_Stripe_Subscriptions_Trait {
 		if ( $add_order_note ) {
 			$renewal_order->add_order_note( __( 'Stripe: abandoned renewal payment retries because the payment lock has expired.', 'woocommerce-gateway-stripe' ) );
 		}
+	}
+
+	/**
+	 * Marks a renewal order as failed, optionally without scheduling an automatic retry.
+	 *
+	 * @param WC_Order $renewal_order   The renewal order.
+	 * @param bool     $skip_retry_rule Whether to stop Subscriptions from scheduling a retry.
+	 * @return bool Whether a retry rule was skipped.
+	 */
+	private function mark_renewal_order_failed( WC_Order $renewal_order, bool $skip_retry_rule ): bool {
+		if ( ! $skip_retry_rule ) {
+			$renewal_order->update_status( OrderStatus::FAILED );
+			return false;
+		}
+
+		$retry_rule_skipped = false;
+		$blocked_order_id   = $renewal_order->get_id();
+		$hide_retry_rule    = static function ( $rule, $retry_number = null, $order_id = null ) use ( $blocked_order_id, &$retry_rule_skipped ) {
+			if ( null !== $rule && (int) $order_id === $blocked_order_id ) {
+				$retry_rule_skipped = true;
+				return null;
+			}
+			return $rule;
+		};
+
+		// Run last so custom retry rules can't bring the retry back.
+		add_filter( 'wcs_get_retry_rule', $hide_retry_rule, PHP_INT_MAX, 3 );
+		try {
+			$renewal_order->update_status( OrderStatus::FAILED );
+		} finally {
+			remove_filter( 'wcs_get_retry_rule', $hide_retry_rule, PHP_INT_MAX );
+		}
+
+		return $retry_rule_skipped;
 	}
 
 	/**
