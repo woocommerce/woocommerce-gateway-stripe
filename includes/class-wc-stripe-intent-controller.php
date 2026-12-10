@@ -786,8 +786,8 @@ class WC_Stripe_Intent_Controller {
 	}
 
 	/**
-	 * Remembers a payment intent created for this shopper's checkout, so a later update can trust its amount to be stale
-	 * rather than foreign.
+	 * Remembers a payment intent created for this shopper's checkout, so a later update can trust it belongs to the
+	 * shopper.
 	 *
 	 * @param mixed $intent_id The created payment intent's ID.
 	 * @return void
@@ -797,10 +797,11 @@ class WC_Stripe_Intent_Controller {
 			return;
 		}
 
-		$intent_ids   = $this->get_created_payment_intent_ids();
+		$intent_ids   = $this->get_session_payment_intent_ids();
 		$intent_ids[] = $intent_id;
 
-		WC()->session->set( self::CREATED_PAYMENT_INTENTS_SESSION_KEY, array_slice( array_unique( $intent_ids ), -self::MAX_REMEMBERED_PAYMENT_INTENTS ) );
+		$intent_ids = array_slice( array_unique( $intent_ids ), -self::MAX_REMEMBERED_PAYMENT_INTENTS );
+		WC()->session->set( self::CREATED_PAYMENT_INTENTS_SESSION_KEY, $intent_ids );
 	}
 
 	/**
@@ -808,14 +809,18 @@ class WC_Stripe_Intent_Controller {
 	 *
 	 * @return string[]
 	 */
-	private function get_created_payment_intent_ids(): array {
+	private function get_session_payment_intent_ids(): array {
 		if ( ! WC()->session instanceof WC_Session ) {
 			return [];
 		}
 
 		$intent_ids = WC()->session->get( self::CREATED_PAYMENT_INTENTS_SESSION_KEY, [] );
 
-		return is_array( $intent_ids ) ? array_values( array_filter( $intent_ids, 'is_string' ) ) : [];
+		if ( ! is_array( $intent_ids ) ) {
+			return [];
+		}
+
+		return array_values( array_filter( $intent_ids, 'is_string' ) );
 	}
 
 	/**
@@ -834,7 +839,7 @@ class WC_Stripe_Intent_Controller {
 			|| ! empty( $intent->error )
 			|| 'payment_intent' !== ( $intent->object ?? '' )
 			|| WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD !== ( $intent->status ?? '' )
-			|| ! in_array( $intent->id ?? '', $this->get_created_payment_intent_ids(), true )
+			|| ! in_array( $intent->id ?? '', $this->get_session_payment_intent_ids(), true )
 		) {
 			return $intent;
 		}
