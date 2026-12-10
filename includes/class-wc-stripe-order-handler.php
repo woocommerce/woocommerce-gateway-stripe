@@ -22,7 +22,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Stripe error types that clear up on their own, so a later check can still get an answer.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @var string[]
 	 */
@@ -32,7 +32,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	 * Stripe error codes that clear up on their own. Stripe sends rate limits and lock timeouts as a 429
 	 * with type invalid_request_error, the same type as permanent errors, so only the code tells them apart.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @var string[]
 	 */
@@ -41,7 +41,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Open Checkout Sessions of orders the hold-stock cron is about to cancel, keyed by order ID.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @var array<int, string>
 	 */
@@ -710,7 +710,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	 *
 	 * Orders without a Checkout Session keep the previous behavior and stay cancellable.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order $order The pending order about to be cancelled as unpaid.
 	 * @return bool
@@ -817,7 +817,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	 * callback has run: expiring earlier would leave a dead session on an order another callback kept,
 	 * and expiring after the cancellation would let the customer pay a cancelled order in between.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param bool     $cancel_order Whether to cancel the order.
 	 * @param WC_Order $order        The order object.
@@ -850,7 +850,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	 * Stripe refuses to expire a session the customer completed in the meantime, so only a confirmed
 	 * expiry lets the order go; anything else keeps it for the next hold-stock run to look at again.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order $order       The pending order about to be cancelled as unpaid.
 	 * @param string   $session_id  The order's open Checkout Session.

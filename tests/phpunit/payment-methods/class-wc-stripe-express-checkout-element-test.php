@@ -1,5 +1,7 @@
 <?php
 
+use Automattic\WooCommerce\Blocks\Utils\CartCheckoutUtils;
+
 /**
  * These tests make assertions against class WC_Stripe_Express_Checkout_Element.
  *
@@ -31,7 +33,7 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 
 		$helper = $this->getMockBuilder( WC_Stripe_Express_Checkout_Helper::class )
 			->setConstructorArgs( [ $gateway ] )
-			->setMethods( [ 'is_page_supported', 'should_show_express_checkout_button' ] )
+			->onlyMethods( [ 'is_page_supported', 'should_show_express_checkout_button' ] )
 			->getMock();
 
 		$this->element = new WC_Stripe_Express_Checkout_Element( $ajax_handler, $helper );
@@ -83,10 +85,11 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 	 * not the any-method aggregate: when only another wallet's locations cover the page, the
 	 * aggregate is true but Apple/Google Pay must still be reported as disabled.
 	 *
-	 * @param bool $apple_google_enabled What the helper reports for Apple/Google Pay in this context.
+	 * @param bool $apple_enabled What the helper reports for Apple Pay in this context.
+	 * @param bool $google_enabled What the helper reports for Google Pay in this context.
 	 * @dataProvider provide_apple_google_pay_enabled
 	 */
-	public function test_javascript_params_exposes_method_specific_apple_google_pay_flags( $apple_google_enabled ) {
+	public function test_javascript_params_exposes_method_specific_apple_google_pay_flags( $apple_enabled, $google_enabled ) {
 		$ajax_handler = $this->getMockBuilder( WC_Stripe_Express_Checkout_Ajax_Handler::class )
 			->disableOriginalConstructor()
 			->getMock();
@@ -97,9 +100,10 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 
 		$helper = $this->getMockBuilder( WC_Stripe_Express_Checkout_Helper::class )
 			->setConstructorArgs( [ $gateway ] )
-			->setMethods( [ 'is_apple_google_pay_enabled', 'is_amazon_pay_enabled', 'is_link_enabled', 'is_express_checkout_enabled' ] )
+			->onlyMethods( [ 'is_apple_pay_enabled', 'is_google_pay_enabled', 'is_amazon_pay_enabled', 'is_link_enabled', 'is_express_checkout_enabled' ] )
 			->getMock();
-		$helper->method( 'is_apple_google_pay_enabled' )->willReturn( $apple_google_enabled );
+		$helper->method( 'is_apple_pay_enabled' )->willReturn( $apple_enabled );
+		$helper->method( 'is_google_pay_enabled' )->willReturn( $google_enabled );
 		// Amazon Pay alone keeps the aggregate true regardless of Apple/Google Pay.
 		$helper->method( 'is_amazon_pay_enabled' )->willReturn( true );
 		$helper->method( 'is_link_enabled' )->willReturn( false );
@@ -109,21 +113,22 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 
 		$actual = $element->javascript_params();
 
-		// Both wallets are backed by the shared setting today, so the flags move together.
-		$this->assertSame( $apple_google_enabled, $actual['stripe']['is_apple_pay_enabled'] );
-		$this->assertSame( $apple_google_enabled, $actual['stripe']['is_google_pay_enabled'] );
+		$this->assertSame( $apple_enabled, $actual['stripe']['is_apple_pay_enabled'] );
+		$this->assertSame( $google_enabled, $actual['stripe']['is_google_pay_enabled'] );
 		$this->assertTrue( $actual['stripe']['is_express_checkout_enabled'] );
 	}
 
 	/**
 	 * Data provider for {@see test_javascript_params_exposes_method_specific_apple_google_pay_flags()}.
 	 *
-	 * @return array<string, array{0: bool}>
+	 * @return array<string, array{0: bool, 1: bool}>
 	 */
 	public function provide_apple_google_pay_enabled() {
 		return [
-			'disabled for this location' => [ false ],
-			'enabled for this location'  => [ true ],
+			'neither'     => [ false, false ],
+			'both'        => [ true, true ],
+			'Apple only'  => [ true, false ],
+			'Google only' => [ false, true ],
 		];
 	}
 
@@ -161,9 +166,8 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * The notice is injected without a sanitizer, so a translation must not be able to
-	 * introduce anything but the checkout link, and a store with no resolvable checkout
-	 * URL must not get a self-linking empty anchor.
+	 * The notice is injected without a sanitizer, so it must link to the filtered checkout
+	 * URL, and a store with no resolvable checkout URL must not get a self-linking empty anchor.
 	 *
 	 * @dataProvider provide_go_to_checkout_hardening
 	 * @param string $checkout_url What the checkout URL filter returns.
@@ -172,6 +176,37 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 	 * @return void
 	 */
 	public function test_javascript_params_hardens_the_go_to_checkout_notice( $checkout_url, $translation, $expected ) {
+		$this->assertEqualHTML( $expected, $this->get_go_to_checkout_notice( $checkout_url, $translation ) );
+	}
+
+	/**
+	 * A hostile translation must not get any markup through besides the checkout link.
+	 *
+	 * @return void
+	 */
+	public function test_javascript_params_strips_markup_from_a_hostile_go_to_checkout_translation() {
+		$notice = $this->get_go_to_checkout_notice(
+			'https://example.com/checkout/',
+			'Go %1$shere%2$s <img src=x onerror="alert(1)"><script>alert(1)</script>'
+		);
+
+		$this->assertContains(
+			$notice,
+			[
+				'Go <a href="https://example.com/checkout/">here</a> alert(1)', // WP < 7.2 keeps the script's text.
+				'Go <a href="https://example.com/checkout/">here</a> ',         // WP 7.2+ drops it.
+			]
+		);
+	}
+
+	/**
+	 * Builds the go-to-checkout notice with the checkout URL and the notice's translation filtered.
+	 *
+	 * @param string $checkout_url What the checkout URL filter returns.
+	 * @param string $translation  What the translation filter returns for the sentence.
+	 * @return string
+	 */
+	private function get_go_to_checkout_notice( $checkout_url, $translation ) {
 		$ajax_handler = $this->getMockBuilder( WC_Stripe_Express_Checkout_Ajax_Handler::class )
 			->disableOriginalConstructor()
 			->getMock();
@@ -198,7 +233,7 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 
 		try {
 			$element = new WC_Stripe_Express_Checkout_Element( $ajax_handler, $helper );
-			$this->assertSame( $expected, $element->javascript_params()['i18n']['go_to_checkout'] );
+			return $element->javascript_params()['i18n']['go_to_checkout'];
 		} finally {
 			remove_filter( 'gettext', $translation_filter, 10 );
 			remove_filter( 'woocommerce_get_checkout_url', $checkout_url_filter );
@@ -214,7 +249,6 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 		$sentence = 'Please go to the %1$scheckout page%2$s, fill in the required fields, and complete your order from there.';
 
 		return [
-			// kses re-encodes esc_url's &#038; as &amp;; both decode to a literal &.
 			'links to the filtered checkout URL' => [
 				'https://example.com/store/custom-checkout/?one=1&two=2',
 				$sentence,
@@ -224,11 +258,6 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 				'',
 				$sentence,
 				'Please go to the checkout page, fill in the required fields, and complete your order from there.',
-			],
-			'hostile translation is stripped'    => [
-				'https://example.com/checkout/',
-				'Go %1$shere%2$s <img src=x onerror="alert(1)"><script>alert(1)</script>',
-				'Go <a href="https://example.com/checkout/">here</a> alert(1)',
 			],
 		];
 	}
@@ -255,7 +284,7 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 
 		$helper = $this->getMockBuilder( WC_Stripe_Express_Checkout_Helper::class )
 			->setConstructorArgs( [ $gateway ] )
-			->setMethods( [ 'is_page_supported', 'should_show_express_checkout_button' ] )
+			->onlyMethods( [ 'is_page_supported', 'should_show_express_checkout_button' ] )
 			->getMock();
 
 		$helper->method( 'is_page_supported' )
@@ -269,6 +298,36 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 		$element->scripts();
 		$actual = wp_script_is( 'wc_stripe_express_checkout', 'enqueued' );
 		$this->assertSame( $expected, $actual );
+		if ( $expected ) {
+			$this->assertContains( 'wc-stripe-checkout-settings', wp_scripts()->registered['wc_stripe_express_checkout']->deps );
+			$this->assertContains( 'jquery-blockui', wp_scripts()->registered['wc_stripe_express_checkout']->deps );
+			$this->assertStringContainsString( 'var wc_stripe_express_checkout_params = ', wp_scripts()->get_data( 'wc-stripe-checkout-settings', 'data' ) );
+		}
+	}
+
+	/**
+	 * Extensions can register the public ECE handle before Stripe registers its shared settings.
+	 *
+	 * @since x.x.x
+	 */
+	public function test_scripts_localizes_settings_with_preregistered_express_handle(): void {
+		$original_scripts = clone wp_scripts();
+		$custom_src       = 'https://example.com/custom-express-checkout.js';
+
+		try {
+			wp_deregister_script( 'wc-stripe-checkout-settings' );
+			wp_deregister_script( 'wc_stripe_express_checkout' );
+			wp_register_script( 'wc_stripe_express_checkout', $custom_src, [], '1.0', true );
+
+			$this->build_element_with_guards( true, true )->scripts();
+
+			$this->assertSame( $custom_src, wp_scripts()->registered['wc_stripe_express_checkout']->src );
+			$this->assertTrue( wp_script_is( 'wc-stripe-checkout-settings', 'registered' ) );
+			$this->assertTrue( wp_script_is( 'wc-stripe-checkout-settings', 'enqueued' ) );
+			$this->assertStringContainsString( 'var wc_stripe_express_checkout_params = ', wp_scripts()->get_data( 'wc-stripe-checkout-settings', 'data' ) );
+		} finally {
+			$GLOBALS['wp_scripts'] = $original_scripts;
+		}
 	}
 
 	/**
@@ -297,6 +356,146 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Blocks need the filtered express settings, but must not download the classic bundle via a preload.
+	 *
+	 * @since x.x.x
+	 * @dataProvider provide_express_script_layouts
+	 * @param string $content Page content.
+	 * @param string $endpoint Special endpoint, if any.
+	 * @param bool   $expected_classic Whether classic express checkout is needed.
+	 * @param bool   $is_cart Whether this is the configured cart page.
+	 * @return void
+	 */
+	public function test_express_scripts_and_preload_follow_layout( $content, $endpoint, $expected_classic, $is_cart = false ): void {
+		$original_cart_page = get_option( 'woocommerce_cart_page_id' );
+		$page               = self::factory()->post->create(
+			[
+				'post_type'    => 'page',
+				'post_content' => $content,
+			]
+		);
+		if ( $is_cart ) {
+			update_option( 'woocommerce_cart_page_id', $page );
+		}
+		$this->go_to( get_permalink( $page ) );
+		if ( $endpoint ) {
+			$GLOBALS['wp']->query_vars[ $endpoint ] = 123;
+		}
+		$filter = static function ( $params ) {
+			$params['button']['theme'] = 'white';
+			return $params;
+		};
+		add_filter( 'wc_stripe_express_checkout_params', $filter );
+		$cart_page_cache = null;
+		if ( $is_cart && property_exists( CartCheckoutUtils::class, 'is_cart_page' ) ) {
+			// WooCommerce's request cache survives navigation between fixtures in the same PHP process.
+			$cart_page_cache = new ReflectionProperty( CartCheckoutUtils::class, 'is_cart_page' );
+			$cart_page_cache->setAccessible( true );
+			$original_cart_page_cache = $cart_page_cache->getValue();
+			$cart_page_cache->setValue( null, null );
+		}
+		foreach ( [ 'wc_stripe_express_checkout', 'wc-stripe-checkout-settings' ] as $handle ) {
+			wp_dequeue_script( $handle );
+			wp_deregister_script( $handle );
+		}
+
+		try {
+			if ( $is_cart ) {
+				$this->assertTrue( is_cart() );
+			}
+			$element = $this->build_element_with_guards( true, true );
+			$element->scripts();
+			$this->assertSame( $expected_classic, wp_script_is( 'wc_stripe_express_checkout', 'enqueued' ) );
+			$this->assertTrue( wp_script_is( 'wc-stripe-checkout-settings', 'enqueued' ) );
+			$this->assertStringContainsString( '"theme":"white"', wp_scripts()->get_data( 'wc-stripe-checkout-settings', 'data' ) );
+			$this->assertStringEndsWith( '/build/express-checkout.js', wp_scripts()->registered['wc_stripe_express_checkout']->src );
+
+			$hints = $element->add_preload_resources( [] );
+			$this->assertCount( $expected_classic ? 1 : 0, $hints );
+			if ( $expected_classic ) {
+				$asset_path = WC_STRIPE_PLUGIN_PATH . '/build/express-checkout.asset.php';
+				$asset      = file_exists( $asset_path ) ? require $asset_path : [ 'version' => WC_STRIPE_VERSION ];
+				$this->assertSame( WC_STRIPE_PLUGIN_URL . '/build/express-checkout.js?ver=' . $asset['version'], $hints[0]['href'] );
+			}
+		} finally {
+			if ( $is_cart ) {
+				update_option( 'woocommerce_cart_page_id', $original_cart_page );
+			}
+			if ( $cart_page_cache ) {
+				$cart_page_cache->setValue( null, $original_cart_page_cache );
+			}
+			remove_filter( 'wc_stripe_express_checkout_params', $filter );
+			if ( $endpoint ) {
+				unset( $GLOBALS['wp']->query_vars[ $endpoint ] );
+			}
+			foreach ( [ 'wc_stripe_express_checkout', 'wc-stripe-checkout-settings' ] as $handle ) {
+				wp_dequeue_script( $handle );
+				wp_deregister_script( $handle );
+			}
+		}
+	}
+
+	/**
+	 * @since x.x.x
+	 * @return array
+	 */
+	public function provide_express_script_layouts(): array {
+		return [
+			'Blocks cart'                   => [ '<!-- wp:woocommerce/cart /-->', '', false ],
+			'Blocks checkout'               => [ '<!-- wp:woocommerce/checkout /-->', '', false ],
+			'classic cart'                  => [ '[woocommerce_cart]', '', true, true ],
+			'classic cart block'            => [ '<!-- wp:woocommerce/classic-shortcode {"shortcode":"cart"} /-->', '', true, true ],
+			'nested classic cart'           => [ '<!-- wp:group --><!-- wp:woocommerce/classic-shortcode {"shortcode":"cart"} /--><!-- /wp:group -->', '', true, true ],
+			'classic checkout'              => [ '[woocommerce_checkout]', '', true ],
+			'pay for order'                 => [ '<!-- wp:woocommerce/checkout /-->', 'order-pay', true ],
+			'mixed page before form render' => [ '<!-- wp:woocommerce/cart /-->[woocommerce_checkout]', '', false ],
+		];
+	}
+
+	/**
+	 * A classic express container can render after the early Blocks-only enqueue decision.
+	 *
+	 * @since x.x.x
+	 * @return void
+	 */
+	public function test_rendered_express_container_enqueues_script_after_early_layout_check(): void {
+		$page = self::factory()->post->create(
+			[
+				'post_type'    => 'page',
+				'post_content' => '<!-- wp:woocommerce/checkout /-->',
+			]
+		);
+		$this->go_to( get_permalink( $page ) );
+		$original_scripts = clone wp_scripts();
+		$gateway_filter   = function () {
+			return [ 'stripe' => $this->createMock( WC_Stripe_UPE_Payment_Gateway::class ) ];
+		};
+		add_filter( 'woocommerce_available_payment_gateways', $gateway_filter );
+		foreach ( [ 'wc_stripe_express_checkout', 'wc-stripe-checkout-settings' ] as $handle ) {
+			wp_dequeue_script( $handle );
+			wp_deregister_script( $handle );
+		}
+
+		try {
+			$element = $this->build_element_with_guards( true, true );
+			$element->scripts();
+			$this->assertFalse( wp_script_is( 'wc_stripe_express_checkout', 'enqueued' ) );
+			$this->assertSame( [], $element->add_preload_resources( [] ) );
+
+			ob_start();
+			$element->display_express_checkout_button_html();
+			$output = ob_get_clean();
+			$this->assertStringContainsString( 'id="wc-stripe-express-checkout-element"', $output );
+			$this->assertTrue( wp_script_is( 'wc_stripe_express_checkout', 'enqueued' ) );
+		} finally {
+			$GLOBALS['wp_scripts'] = $original_scripts;
+			remove_filter( 'woocommerce_available_payment_gateways', $gateway_filter );
+			wp_dequeue_style( 'wc_stripe_express_checkout_style' );
+			wp_deregister_style( 'wc_stripe_express_checkout_style' );
+		}
+	}
+
+	/**
 	 * Build an element with helper mocks for both guards.
 	 *
 	 * @param bool $page_supported Return value for is_page_supported().
@@ -315,7 +514,7 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 
 		$helper = $this->getMockBuilder( WC_Stripe_Express_Checkout_Helper::class )
 			->setConstructorArgs( [ $gateway ] )
-			->setMethods( [ 'is_page_supported', 'should_show_express_checkout_button' ] )
+			->onlyMethods( [ 'is_page_supported', 'should_show_express_checkout_button' ] )
 			->getMock();
 
 		$helper->method( 'is_page_supported' )
@@ -836,7 +1035,7 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 
 		$helper = $this->getMockBuilder( WC_Stripe_Express_Checkout_Helper::class )
 			->disableOriginalConstructor()
-			->setMethods( [ 'is_page_supported', 'should_show_express_checkout_button' ] )
+			->onlyMethods( [ 'is_page_supported', 'should_show_express_checkout_button' ] )
 			->getMock();
 
 		$helper->method( 'is_page_supported' )
@@ -847,11 +1046,19 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 
 		$element = new WC_Stripe_Express_Checkout_Element( $ajax_handler, $helper );
 
-		ob_start();
+		$original_scripts = clone wp_scripts();
+		wp_register_script( 'wc_stripe_express_checkout', '/express-checkout.js', [], '1.0', true );
+		wp_dequeue_script( 'wc_stripe_express_checkout' );
 
-		$element->display_express_checkout_button_html();
-		$output = ob_get_clean();
-		$this->assertStringMatchesFormat( $expected, $output );
+		try {
+			ob_start();
+			$element->display_express_checkout_button_html();
+			$output = ob_get_clean();
+			$this->assertStringMatchesFormat( $expected, $output );
+			$this->assertSame( '' !== $expected, wp_script_is( 'wc_stripe_express_checkout', 'enqueued' ) );
+		} finally {
+			$GLOBALS['wp_scripts'] = $original_scripts;
+		}
 	}
 
 	/**
@@ -930,7 +1137,7 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 
 		$helper = $this->getMockBuilder( WC_Stripe_Express_Checkout_Helper::class )
 			->disableOriginalConstructor()
-			->setMethods( [ 'get_button_locations' ] )
+			->onlyMethods( [ 'get_button_locations' ] )
 			->getMock();
 
 		$helper->method( 'get_button_locations' )
