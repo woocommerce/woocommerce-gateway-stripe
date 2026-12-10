@@ -210,10 +210,88 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 
 		$this->assertSame( [ $this->get_block_script_handle() ], $handles );
 		$this->assertContains( 'wc-stripe-checkout-settings', wp_scripts()->registered[ $this->get_block_script_handle() ]->deps );
-		$this->assertContains( 'jquery-blockui', wp_scripts()->registered[ $this->get_block_script_handle() ]->deps );
+		$this->assertContains( 'wc-jquery-blockui', wp_scripts()->registered[ $this->get_block_script_handle() ]->deps );
 		$this->assertNotContains( 'wc-stripe-upe-classic', wp_scripts()->registered[ $this->get_block_script_handle() ]->deps );
 		$this->assertTrue( wp_style_is( $this->get_block_style_handle(), 'registered' ) );
 		$this->assertFalse( wp_style_is( $this->get_block_style_handle(), 'enqueued' ) );
+	}
+
+	/**
+	 * @dataProvider provider_blockui_registration
+	 */
+	public function test_blocks_dependency_check_without_legacy_blockui( bool $already_registered ): void {
+		$original_scripts = clone wp_scripts();
+		$blocks_handle    = $this->get_block_script_handle();
+		$checkout_handle  = 'wc-checkout-block-frontend';
+
+		$gateway = $this->createMock( WC_Stripe_UPE_Payment_Gateway::class );
+		$gateway->method( 'should_render_optimized_checkout' )->willReturn( true );
+		$this->set_main_stripe_gateway( $gateway );
+
+		$blocks_support = new WC_Stripe_Blocks_Support();
+		$settings       = new ReflectionProperty( WC_Stripe_Blocks_Support::class, 'settings' );
+		$settings->setAccessible( true );
+		$settings->setValue( $blocks_support, [ 'enabled' => 'yes' ] );
+
+		$asset = new ReflectionProperty( WC_Stripe_Blocks_Support::class, 'blocks_asset' );
+		$asset->setAccessible( true );
+		$asset->setValue(
+			$blocks_support,
+			[
+				'version'      => WC_STRIPE_VERSION,
+				'dependencies' => [],
+			]
+		);
+
+		$registry = new \Automattic\WooCommerce\Blocks\Payments\PaymentMethodRegistry();
+		$registry->register( $blocks_support );
+		$api = new \Automattic\WooCommerce\Blocks\Payments\Api(
+			$registry,
+			$this->createMock( \Automattic\WooCommerce\Blocks\Assets\AssetDataRegistry::class )
+		);
+
+		try {
+			wp_deregister_script( 'jquery-blockui' );
+			wp_deregister_script( 'wc-jquery-blockui' );
+			wp_deregister_script( $blocks_handle );
+			wp_deregister_script( $checkout_handle );
+			wp_dequeue_script( 'wc-jquery-blockui' );
+			wp_register_script( 'wc-blocks', false, [], WC_VERSION, true );
+			wp_register_script( $checkout_handle, false, [ $blocks_handle ], WC_VERSION, true );
+
+			if ( $already_registered ) {
+				wp_register_script( 'wc-jquery-blockui', '/custom-blockui.js', [ 'jquery' ], '1.0', true );
+			}
+
+			$api->verify_payment_methods_dependencies();
+
+			$this->assertContains( $blocks_handle, wp_scripts()->registered[ $checkout_handle ]->deps );
+			$this->assertFalse( wp_script_is( 'jquery-blockui-dependency-error', 'enqueued' ) );
+			$this->assertFalse( wp_script_is( 'wc-jquery-blockui-dependency-error', 'enqueued' ) );
+			$this->assertTrue( wp_script_is( 'wc-jquery-blockui', 'registered' ) );
+			$this->assertFalse( wp_script_is( 'wc-jquery-blockui', 'enqueued' ) );
+
+			if ( $already_registered ) {
+				$this->assertSame( '/custom-blockui.js', wp_scripts()->registered['wc-jquery-blockui']->src );
+			}
+
+			wp_deregister_script( 'wc-jquery-blockui' );
+			$api->verify_payment_methods_dependencies();
+
+			$this->assertContains( $blocks_handle, wp_scripts()->registered[ $checkout_handle ]->deps );
+			$this->assertTrue( wp_script_is( 'wc-jquery-blockui', 'registered' ) );
+			$this->assertSame( [ 'jquery' ], wp_scripts()->registered['wc-jquery-blockui']->deps );
+			$this->assertStringContainsString( '/assets/js/jquery-blockui/jquery.blockUI', wp_scripts()->registered['wc-jquery-blockui']->src );
+		} finally {
+			$GLOBALS['wp_scripts'] = $original_scripts;
+		}
+	}
+
+	public function provider_blockui_registration(): array {
+		return [
+			'neither handle is registered'     => [ false ],
+			'WooCommerce handle is registered' => [ true ],
+		];
 	}
 
 	/**
