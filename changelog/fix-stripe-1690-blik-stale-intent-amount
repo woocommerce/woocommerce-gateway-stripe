@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Fix BLIK and Pre-Authorized Debit payments failing in block checkout when the order total changes after the payment method is selected

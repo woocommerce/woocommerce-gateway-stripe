@@ -1429,42 +1429,6 @@ parameters:
 			path: includes/class-wc-stripe-blocks-support.php
 
 		-
-			message: '#^Access to protected property Automattic\\WooCommerce\\StoreApi\\Payments\\PaymentContext\:\:\$order\.$#'
-			identifier: property.protected
-			count: 4
-			path: includes/class-wc-stripe-blocks-support.php
-
-		-
-			message: '#^Access to protected property Automattic\\WooCommerce\\StoreApi\\Payments\\PaymentContext\:\:\$payment_data\.$#'
-			identifier: property.protected
-			count: 1
-			path: includes/class-wc-stripe-blocks-support.php
-
-		-
-			message: '#^Access to protected property Automattic\\WooCommerce\\StoreApi\\Payments\\PaymentContext\:\:\$payment_method\.$#'
-			identifier: property.protected
-			count: 5
-			path: includes/class-wc-stripe-blocks-support.php
-
-		-
-			message: '#^Access to protected property Automattic\\WooCommerce\\StoreApi\\Payments\\PaymentResult\:\:\$payment_details\.$#'
-			identifier: property.protected
-			count: 2
-			path: includes/class-wc-stripe-blocks-support.php
-
-		-
-			message: '#^Access to protected property Automattic\\WooCommerce\\StoreApi\\Payments\\PaymentResult\:\:\$redirect_url\.$#'
-			identifier: property.protected
-			count: 1
-			path: includes/class-wc-stripe-blocks-support.php
-
-		-
-			message: '#^Access to protected property Automattic\\WooCommerce\\StoreApi\\Payments\\PaymentResult\:\:\$status\.$#'
-			identifier: property.protected
-			count: 1
-			path: includes/class-wc-stripe-blocks-support.php
-
-		-
 			message: '#^Cannot assign offset ''errorMessage'' to string\.$#'
 			identifier: offsetAssign.dimType
 			count: 1
@@ -2257,12 +2221,6 @@ parameters:
 			path: includes/class-wc-stripe-payment-method-configurations.php
 
 		-
-			message: '#^Cannot access property \$data on array\.$#'
-			identifier: property.nonObject
-			count: 1
-			path: includes/class-wc-stripe-payment-method-configurations.php
-
-		-
 			message: '#^Method WC_Stripe_Payment_Method_Configurations\:\:disable_payment_method_configuration_sync\(\) has no return type specified\.$#'
 			identifier: missingType.return
 			count: 1
@@ -2391,7 +2349,7 @@ parameters:
 		-
 			message: '#^Cannot access property \$is_webhook_response on object\|string\.$#'
 			identifier: property.nonObject
-			count: 3
+			count: 2
 			path: includes/class-wc-stripe-webhook-handler.php
 
 		-
@@ -2571,7 +2529,7 @@ parameters:
 		-
 			message: '#^Parameter \#1 \$response of method WC_Stripe_Payment_Gateway\:\:process_response\(\) expects object, object\|string given\.$#'
 			identifier: argument.type
-			count: 3
+			count: 2
 			path: includes/class-wc-stripe-webhook-handler.php
 
 		-
@@ -2582,12 +2540,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#2 \$str of function explode expects string, array\|string given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/class-wc-stripe-webhook-handler.php
-
-		-
-			message: '#^Parameter \#3 \$stripe_payment_method of method WC_Stripe_UPE_Payment_Gateway\:\:set_payment_method_title_for_order\(\) expects bool\|stdClass, object\|false given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/class-wc-stripe-webhook-handler.php
@@ -3067,12 +3019,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-express-checkout-ajax-handler.php
 
 		-
-			message: '#^Parameter \#4 \$variation of method WC_Cart\:\:add_to_cart\(\) expects array, array\|string given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-express-checkout-ajax-handler.php
-
-		-
 			message: '#^Parameter \#2 \$pieces of function implode expects array, array\|string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -3256,12 +3202,6 @@ parameters:
 			message: '#^Method WC_Stripe_Express_Checkout_Helper\:\:get_pre_order_product_from_order\(\) should return object\|null but returns false\.$#'
 			identifier: return.type
 			count: 1
-			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
-
-		-
-			message: '#^Method WC_Stripe_Express_Checkout_Helper\:\:get_product\(\) should return WC_Product\|false but returns WC_Product\|false\|null\.$#'
-			identifier: return.type
-			count: 2
 			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
 
 		-

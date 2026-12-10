@@ -13,7 +13,7 @@ class WC_Stripe_BNPL_Promotion_Note_Test extends WP_UnitTestCase {
 		$note = WC_Stripe_BNPL_Promotion_Note::get_note();
 
 		$this->assertSame( 'Offer more ways to pay with Buy Now, Pay Later', $note->get_title() );
-		$this->assertSame( 'Flexible pay-over-time options can boost revenue by up to 14%.* Affirm and Klarna payments are auto-enabled with Stripe for eligible merchants.<br /><br />*Source: Stripe 2024', $note->get_content() );
+		$this->assertEqualHTML( 'Flexible pay-over-time options can boost revenue by up to 14%.* Affirm and Klarna payments are auto-enabled with Stripe for eligible merchants.<br /><br />*Source: Stripe 2024', $note->get_content() );
 		$this->assertSame( 'marketing', $note->get_type() );
 		$this->assertSame( 'wc-stripe-bnpl-promotion-note', $note->get_name() );
 		$this->assertSame( 'woocommerce-gateway-stripe', $note->get_source() );
