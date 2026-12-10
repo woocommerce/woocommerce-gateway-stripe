@@ -257,6 +257,83 @@ describe( 'Express checkout utils', () => {
 			delete window.wc_stripe_express_checkout_params;
 		} );
 
+		test.each( [
+			[
+				{ type: 'default', theme: 'light-outline' },
+				{ applePay: 'plain', googlePay: 'plain' },
+				{ applePay: 'white-outline', googlePay: 'white' },
+			],
+			[
+				{
+					type: 'buy',
+					theme: 'dark',
+					apple_pay: { type: 'donate', theme: 'light-outline' },
+					google_pay: { type: 'book', theme: 'light' },
+				},
+				{ applePay: 'donate', googlePay: 'book' },
+				{ applePay: 'white-outline', googlePay: 'white' },
+			],
+			[
+				{
+					type: 'buy',
+					theme: 'dark',
+					apple_pay: { type: 'default' },
+					google_pay: { theme: 'light-outline' },
+				},
+				{ applePay: 'plain', googlePay: 'buy' },
+				{ applePay: 'black', googlePay: 'white' },
+			],
+			[
+				{
+					type: 'book',
+					theme: 'light',
+					apple_pay: { type: '', theme: '' },
+				},
+				{ applePay: 'book', googlePay: 'book' },
+				{ applePay: 'white', googlePay: 'white' },
+			],
+			[
+				undefined,
+				{ applePay: 'buy', googlePay: 'buy' },
+				{ applePay: 'black', googlePay: 'black' },
+			],
+		] )(
+			'maps wallet appearance with shared fallbacks: %j',
+			( button, buttonType, buttonTheme ) => {
+				window.wc_stripe_express_checkout_params = { button };
+				expect( getExpressCheckoutButtonStyleSettings() ).toEqual(
+					expect.objectContaining( { buttonType, buttonTheme } )
+				);
+			}
+		);
+
+		test( 'shared field customizations still affect inherited attributes', () => {
+			const button = {
+				type: 'buy',
+				theme: 'dark',
+				apple_pay: { type: 'donate' },
+			};
+			window.wc_stripe_express_checkout_params = { button };
+			button.type = 'book';
+			button.theme = 'light';
+			expect( getExpressCheckoutButtonStyleSettings() ).toEqual(
+				expect.objectContaining( {
+					buttonType: { applePay: 'donate', googlePay: 'book' },
+					buttonTheme: { applePay: 'white', googlePay: 'white' },
+				} )
+			);
+			window.wc_stripe_express_checkout_params.button = {
+				type: 'default',
+				theme: 'dark',
+			};
+			expect( getExpressCheckoutButtonStyleSettings() ).toEqual(
+				expect.objectContaining( {
+					buttonType: { applePay: 'plain', googlePay: 'plain' },
+					buttonTheme: { applePay: 'black', googlePay: 'black' },
+				} )
+			);
+		} );
+
 		test( 'uses the shared button height for Apple/Google Pay', () => {
 			window.wc_stripe_express_checkout_params = {
 				button: { height: '40' },

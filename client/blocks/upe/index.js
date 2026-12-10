@@ -2,6 +2,8 @@ import {
 	registerPaymentMethod,
 	registerExpressPaymentMethod,
 } from '@woocommerce/blocks-registry';
+import jQuery from 'jquery';
+import { initializeVoucherAndWalletConfirmation } from '../../stripe-utils/voucher-wallet-confirmation';
 import {
 	PAYMENT_METHOD_AFFIRM,
 	PAYMENT_METHOD_AMAZON_PAY,
@@ -16,6 +18,7 @@ import {
 	expressCheckoutElementStripeLink,
 } from 'wcstripe/blocks/express-checkout';
 import WCStripeAPI from 'wcstripe/api';
+import { setStoreApiNonceRefresher } from 'wcstripe/express-checkout/store-api';
 import {
 	addOrderAttributionInputsIfNotExists,
 	getBlocksConfiguration,
@@ -34,6 +37,11 @@ const api = new WCStripeAPI(
 		} );
 	}
 );
+setStoreApiNonceRefresher( () => api.expressCheckoutRefreshNonces() );
+
+jQuery( () => {
+	initializeVoucherAndWalletConfirmation( api );
+} );
 
 const paymentMethodsConfig =
 	getBlocksConfiguration()?.paymentMethodsConfig ?? {};

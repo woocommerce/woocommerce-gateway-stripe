@@ -348,6 +348,7 @@ trait WC_Stripe_Subscriptions_Trait {
 
 			// Create a setup intent, or update an existing one associated with the order.
 			$payment_intent = $this->process_setup_intent_for_order( $subscription, $payment_information );
+			$update_billing = ! $is_express_checkout_submission && empty( $payment_information['is_using_saved_payment_method'] );
 
 			// Handle saving the payment method in the store.
 			$saved_payment_method_to_store = $payment_information['save_payment_method_to_store'] && $upe_payment_method && $upe_payment_method->get_id() === $upe_payment_method->get_retrievable_type();
@@ -359,11 +360,22 @@ trait WC_Stripe_Subscriptions_Trait {
 				);
 			}
 
+			// A later accepted attempt must invalidate any earlier request still awaiting authentication.
+			$subscription->delete_meta_data( '_wc_stripe_billing_update_intent' );
+			$subscription->save_meta_data();
+
 			$redirect           = $this->get_return_url( $subscription );
 			$new_payment_method = $this->get_upe_gateway_id_for_order( $upe_payment_method );
 
 			// If the payment intent requires confirmation or action, redirect the customer to confirm the intent.
 			if ( in_array( $payment_intent->status, WC_Stripe_Intent_Status::REQUIRES_CONFIRMATION_OR_ACTION_STATUSES, true ) ) {
+				// save_intent_to_order() skips subscriptions, but the redirect check needs this ID.
+				WC_Stripe_Order_Helper::get_instance()->update_stripe_setup_intent_id( $subscription, $payment_intent->id );
+				if ( $update_billing ) {
+					// The confirmation request no longer has the form's new/saved-method selection.
+					$subscription->update_meta_data( '_wc_stripe_billing_update_intent', $payment_intent->id );
+				}
+
 				// Because we're filtering woocommerce_subscriptions_update_payment_via_pay_shortcode, we need to manually set this delayed update all flag here.
 				if ( isset( $_POST['update_all_subscriptions_payment_method'] ) && wc_clean( wp_unslash( $_POST['update_all_subscriptions_payment_method'] ) ) ) {
 					$subscription->update_meta_data( '_delayed_update_payment_method_all', $new_payment_method );
@@ -391,6 +403,9 @@ trait WC_Stripe_Subscriptions_Trait {
 				// Attach the new payment method ID and the customer ID to the subscription on success.
 				$this->set_payment_method_id_for_subscription( $subscription, $payment_method_id );
 				$this->set_customer_id_for_subscription( $subscription, $payment_information['customer'] );
+				if ( $update_billing && WC_Stripe_Intent_Status::SUCCEEDED === $payment_intent->status ) {
+					$this->update_subscription_billing_details( $subscription, $payment_method );
+				}
 
 				// If we saved a new token, link the saved token to the subscription for display purposes.
 				// Intentionally ignore any failures, as the display update doesn't affect renewals.
@@ -429,6 +444,61 @@ trait WC_Stripe_Subscriptions_Trait {
 				'result'   => 'failure',
 				'redirect' => '',
 			];
+		}
+	}
+
+	/**
+	 * Save billing details supplied with a new subscription payment method.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order $subscription   Subscription whose payment method was changed.
+	 * @param object   $payment_method Confirmed Stripe PaymentMethod.
+	 */
+	public function update_subscription_billing_details( WC_Order $subscription, object $payment_method ): void {
+		$details = $payment_method->billing_details ?? null;
+		if ( ! is_object( $details ) ) {
+			return;
+		}
+
+		$billing = [];
+		foreach ( [
+			'line1'       => 'address_1',
+			'line2'       => 'address_2',
+			'city'        => 'city',
+			'state'       => 'state',
+			'postal_code' => 'postcode',
+			'country'     => 'country',
+		] as $stripe_field => $wc_field ) {
+			$value = $details->address->$stripe_field ?? null;
+			// Elements may collect only a postcode; omitted fields must not erase an invoice address.
+			if ( is_string( $value ) && '' !== trim( $value ) ) {
+				$billing[ 'billing_' . $wc_field ] = sanitize_text_field( $value );
+			}
+		}
+		if ( is_string( $details->email ?? null ) && is_email( $details->email ) ) {
+			$billing['billing_email'] = sanitize_email( $details->email );
+		}
+		if ( is_string( $details->phone ?? null ) && '' !== trim( $details->phone ) ) {
+			$billing['billing_phone'] = sanitize_text_field( $details->phone );
+		}
+		$name = is_string( $details->name ?? null ) ? sanitize_text_field( $details->name ) : '';
+
+		try {
+			// Preserve compound first/last names when Stripe returns the same full name.
+			if ( '' !== $name && trim( $subscription->get_billing_first_name() . ' ' . $subscription->get_billing_last_name() ) !== $name ) {
+				[ $billing['billing_first_name'], $billing['billing_last_name'] ] = array_pad( explode( ' ', $name, 2 ), 2, '' );
+			}
+			$result = $subscription->set_props( $billing );
+			if ( is_wp_error( $result ) ) {
+				throw new Exception( 'Invalid billing details: ' . implode( ', ', $result->get_error_codes() ) );
+			}
+			if ( $subscription->get_changes() ) {
+				$subscription->save();
+			}
+		} catch ( Exception $e ) {
+			// Payment setup has already succeeded; a billing save failure must not report a payment failure.
+			WC_Stripe_Logger::error( 'Could not update billing details for subscription: ' . $subscription->get_id(), [ 'error_message' => $e->getMessage() ] );
+			wc_add_notice( __( 'Your payment method was updated, but the billing details could not be saved.', 'woocommerce-gateway-stripe' ), 'notice' );
 		}
 	}
 
@@ -679,15 +749,16 @@ trait WC_Stripe_Subscriptions_Trait {
 			 */
 			do_action( 'wc_gateway_stripe_process_payment_error', $e, $renewal_order );
 
-			$renewal_order->update_status( OrderStatus::FAILED );
+			// Radar would block a retry too.
+			$is_blocked_by_radar = false !== $radar_reason;
+			$retry_rule_skipped  = $this->mark_renewal_order_failed( $renewal_order, $is_blocked_by_radar );
 
 			// Guard the Radar side effects, which include a hook that runs listener code.
 			try {
-				// If the payment was blocked by Stripe Radar, cancel any scheduled
-				// retry attempt. Without this, WC Subscriptions schedules a retry
-				// that would create another charge for Radar to block, inflating
-				// the block rate.
-				if ( false !== $radar_reason ) {
+				// Skipping the retry rule can't stop a retry that is already pending, e.g. when
+				// the renewal is processed by hand while one is scheduled. Cancel it so Radar
+				// doesn't block another charge.
+				if ( $is_blocked_by_radar ) {
 					$radar_cause = '';
 					switch ( $radar_reason ) {
 						case 'rule':
@@ -708,31 +779,36 @@ trait WC_Stripe_Subscriptions_Trait {
 							break;
 					}
 					$retry_cancelled_suffix = __( 'The automatic retry has been cancelled to prevent further blocked payment attempts.', 'woocommerce-gateway-stripe' );
+					$retry_skipped_suffix   = __( 'No automatic retry was scheduled, to prevent further blocked payment attempts.', 'woocommerce-gateway-stripe' );
 
 					try {
 						$subscriptions = function_exists( 'wcs_get_subscriptions_for_renewal_order' )
 							? wcs_get_subscriptions_for_renewal_order( $renewal_order )
 							: [];
 
-						$retry_cancelled = false;
+						$pending_retry_cancelled = false;
 						if ( class_exists( 'WCS_Retry_Manager' ) && method_exists( 'WCS_Retry_Manager', 'is_retry_enabled' ) && WCS_Retry_Manager::is_retry_enabled() && method_exists( 'WCS_Retry_Manager', 'store' ) ) {
 							$retry_store = WCS_Retry_Manager::store();
 							$last_retry  = method_exists( $retry_store, 'get_last_retry_for_order' ) ? $retry_store->get_last_retry_for_order( $renewal_order->get_id() ) : null;
 							if ( $last_retry && 'pending' === $last_retry->get_status() ) {
 								$last_retry->update_status( 'cancelled' );
-								$retry_cancelled = true;
+								$pending_retry_cancelled = true;
 							}
 							foreach ( $subscriptions as $subscription ) {
 								if ( $subscription->get_date( 'payment_retry' ) > 0 ) {
 									$subscription->delete_date( 'payment_retry' );
-									$retry_cancelled = true;
 								}
 							}
 						}
 
-						$radar_note = $retry_cancelled
-							? $radar_cause . ' ' . $retry_cancelled_suffix
-							: $radar_cause;
+						// Only a pending retry counts as cancelled. A retry that is running keeps its
+						// payment_retry date until it finishes, so clearing that date cancels nothing.
+						$radar_note = $radar_cause;
+						if ( $pending_retry_cancelled ) {
+							$radar_note .= ' ' . $retry_cancelled_suffix;
+						} elseif ( $retry_rule_skipped ) {
+							$radar_note .= ' ' . $retry_skipped_suffix;
+						}
 
 						foreach ( $subscriptions as $subscription ) {
 							$subscription->add_order_note( $radar_note );
@@ -836,6 +912,17 @@ trait WC_Stripe_Subscriptions_Trait {
 
 				// Use the last charge within the intent or the full response body in case of SEPA.
 				$latest_charge = $this->get_latest_charge_from_intent( $response );
+
+				if (
+					'payment_intent' === ( $response->object ?? '' )
+					&& WC_Stripe_Intent_Status::PROCESSING === ( $response->status ?? '' )
+					&& null === $latest_charge
+				) {
+					// The saved intent lets a later webhook complete the renewal.
+					// Reporting failure now could prompt a retry while payment is still processing.
+					return;
+				}
+
 				$this->process_response( ( ! empty( $latest_charge ) && is_object( $latest_charge ) ) ? $latest_charge : $response, $renewal_order );
 			}
 		} catch ( WC_Stripe_Exception $e ) {
@@ -907,6 +994,40 @@ trait WC_Stripe_Subscriptions_Trait {
 		if ( $add_order_note ) {
 			$renewal_order->add_order_note( __( 'Stripe: abandoned renewal payment retries because the payment lock has expired.', 'woocommerce-gateway-stripe' ) );
 		}
+	}
+
+	/**
+	 * Marks a renewal order as failed, optionally without scheduling an automatic retry.
+	 *
+	 * @param WC_Order $renewal_order   The renewal order.
+	 * @param bool     $skip_retry_rule Whether to stop Subscriptions from scheduling a retry.
+	 * @return bool Whether a retry rule was skipped.
+	 */
+	private function mark_renewal_order_failed( WC_Order $renewal_order, bool $skip_retry_rule ): bool {
+		if ( ! $skip_retry_rule ) {
+			$renewal_order->update_status( OrderStatus::FAILED );
+			return false;
+		}
+
+		$retry_rule_skipped = false;
+		$blocked_order_id   = $renewal_order->get_id();
+		$hide_retry_rule    = static function ( $rule, $retry_number = null, $order_id = null ) use ( $blocked_order_id, &$retry_rule_skipped ) {
+			if ( null !== $rule && (int) $order_id === $blocked_order_id ) {
+				$retry_rule_skipped = true;
+				return null;
+			}
+			return $rule;
+		};
+
+		// Run last so custom retry rules can't bring the retry back.
+		add_filter( 'wcs_get_retry_rule', $hide_retry_rule, PHP_INT_MAX, 3 );
+		try {
+			$renewal_order->update_status( OrderStatus::FAILED );
+		} finally {
+			remove_filter( 'wcs_get_retry_rule', $hide_retry_rule, PHP_INT_MAX );
+		}
+
+		return $retry_rule_skipped;
 	}
 
 	/**
@@ -1016,8 +1137,9 @@ trait WC_Stripe_Subscriptions_Trait {
 		$order_helper->delete_stripe_customer_id( $resubscribe_order );
 		// For BW compat will remove in future.
 		$order_helper->delete_stripe_card_id( $resubscribe_order );
-		// Delete payment intent ID.
+		// Delete payment and setup intent IDs.
 		$order_helper->delete_stripe_intent_id( $resubscribe_order );
+		$order_helper->delete_stripe_setup_intent_id( $resubscribe_order );
 		$this->delete_renewal_meta( $resubscribe_order );
 		$resubscribe_order->save();
 	}
@@ -1037,10 +1159,34 @@ trait WC_Stripe_Subscriptions_Trait {
 		$order_helper->delete_stripe_fee( $renewal_order );
 		$order_helper->delete_stripe_net( $renewal_order );
 
-		// Delete payment intent ID.
+		// Drop IDs copied from the subscription, so a webhook cannot match this renewal.
 		$order_helper->delete_stripe_intent_id( $renewal_order );
+		$order_helper->delete_stripe_setup_intent_id( $renewal_order );
+
+		// WooCommerce Subscriptions does not save the renewal after this filter.
+		$renewal_order->save();
 
 		return $renewal_order;
+	}
+
+	/**
+	 * Keeps the Stripe setup intent ID out of data WooCommerce Subscriptions copies between a
+	 * subscription and its orders.
+	 *
+	 * The ID belongs to the object it was saved on. Early renewals from checkout and the admin
+	 * "Create pending parent order" action copy subscription data without firing
+	 * wcs_renewal_order_created, so a copy there would let a setup intent webhook match, and
+	 * complete, the new order.
+	 *
+	 * @param array|mixed $data The data to copy, keyed by meta key.
+	 * @return array|mixed The data without the setup intent ID.
+	 */
+	public function exclude_setup_intent_from_copied_data( $data ) {
+		if ( is_array( $data ) ) {
+			unset( $data['_stripe_setup_intent'] );
+		}
+
+		return $data;
 	}
 
 	/**

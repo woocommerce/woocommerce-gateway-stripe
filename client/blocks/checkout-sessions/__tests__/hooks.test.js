@@ -9,6 +9,7 @@ import {
 import { useEffect } from '@wordpress/element';
 import { dispatch, select } from '@wordpress/data';
 import { waitForPaymentElementCompletion } from 'wcstripe/blocks/wait-for-payment-element-completion';
+import { setWindowLocation } from 'wcstripe/test-utils/window-location';
 
 jest.mock( '@wordpress/element', () => ( {
 	...jest.requireActual( '@wordpress/element' ),
@@ -26,6 +27,10 @@ jest.mock( '@wordpress/data', () => {
 
 const STALE_TOTAL_MESSAGE =
 	"We couldn't update your order total. Please refresh the page and try again.";
+
+jest.mock( 'wcstripe/stripe-utils/get-already-paid-order-url', () => ( {
+	getAlreadyPaidOrderUrl: jest.fn().mockResolvedValue( null ),
+} ) );
 
 jest.mock( 'wcstripe/blocks/wait-for-payment-element-completion', () => ( {
 	waitForPaymentElementCompletion: jest.fn(),
@@ -317,13 +322,9 @@ describe( 'CheckoutSessions hook tests', () => {
 			},
 		};
 
-		let originalLocation;
-
 		beforeEach( () => {
 			document.body.innerHTML = '';
-			originalLocation = window.location;
-			delete window.location;
-			window.location = { origin: 'https://example.com' };
+			setWindowLocation( 'https://example.com' );
 			onCheckoutSuccess.mockImplementation( ( fn ) => {
 				const onCheckoutProcessingData = {
 					processingResponse: {
@@ -334,10 +335,6 @@ describe( 'CheckoutSessions hook tests', () => {
 				};
 				onCheckoutSuccessResultPromise = fn( onCheckoutProcessingData );
 			} );
-		} );
-
-		afterEach( () => {
-			window.location = originalLocation;
 		} );
 
 		it( 'checkoutState.type is not success', async () => {
@@ -354,6 +351,39 @@ describe( 'CheckoutSessions hook tests', () => {
 				type: 'error',
 				message: 'Checkout is not ready for confirmation.',
 			} );
+		} );
+
+		it( 'does not confirm the session when the order was already paid', async () => {
+			onCheckoutSuccess.mockImplementation( ( fn ) => {
+				onCheckoutSuccessResultPromise = fn( {
+					processingResponse: {
+						paymentDetails: {
+							redirect: 'https://example.com/return-here',
+							wc_stripe_checkout_session_already_paid: 'yes',
+						},
+					},
+				} );
+			} );
+			const mockConfirm = jest.fn();
+			const checkoutState = {
+				type: 'success',
+				checkout: {
+					email: 'test@example.com',
+					confirm: mockConfirm,
+				},
+			};
+			useCheckoutSuccessHandler(
+				checkoutState,
+				onCheckoutSuccess,
+				billing,
+				true,
+				false,
+				shippingData
+			);
+			expect( await onCheckoutSuccessResultPromise ).toEqual( {
+				type: 'success',
+			} );
+			expect( mockConfirm ).not.toHaveBeenCalled();
 		} );
 
 		it( 'error confirming the session', async () => {
@@ -406,6 +436,55 @@ describe( 'CheckoutSessions hook tests', () => {
 				redirect: 'if_required',
 				savePaymentMethod: false,
 			} );
+		} );
+
+		it( 'redirects to the order instead of failing when another tab already paid it', async () => {
+			const { getAlreadyPaidOrderUrl } = jest.requireMock(
+				'wcstripe/stripe-utils/get-already-paid-order-url'
+			);
+			const alreadyPaidUrl =
+				'https://example.com/return-here?wc_stripe_duplicate_prevented=1';
+			getAlreadyPaidOrderUrl.mockResolvedValueOnce( alreadyPaidUrl );
+			onCheckoutSuccess.mockImplementation( ( fn ) => {
+				onCheckoutSuccessResultPromise = fn( {
+					processingResponse: {
+						paymentDetails: {
+							redirect: 'https://example.com/return-here',
+						},
+					},
+				} );
+			} );
+			const checkoutState = {
+				type: 'success',
+				checkout: {
+					email: 'test@example.com',
+					confirm: jest.fn().mockResolvedValue( {
+						type: 'error',
+						error: { message: 'A processing error occurred.' },
+					} ),
+				},
+			};
+			useCheckoutSuccessHandler(
+				checkoutState,
+				onCheckoutSuccess,
+				{
+					billingAddress: {
+						...billing.billingAddress,
+						email: 'john@example.com',
+					},
+				},
+				true,
+				false,
+				shippingData
+			);
+			expect( await onCheckoutSuccessResultPromise ).toEqual( {
+				type: 'success',
+				redirectUrl: alreadyPaidUrl,
+			} );
+			expect( getAlreadyPaidOrderUrl ).toHaveBeenCalledWith(
+				'https://example.com/return-here',
+				'john@example.com'
+			);
 		} );
 
 		it( 'confirms with an absolute returnUrl when the server returns a relative redirect', async () => {

@@ -6,7 +6,10 @@ import PaymentGatewaysConfirmation from '../payment-gateways-confirmation';
 jest.mock( 'data', () => ( {
 	useSettings: jest.fn(),
 	useEnabledPaymentMethodIds: jest.fn().mockReturnValue( [ [] ] ),
-	useExpressCheckoutEnabledSettings: jest.fn().mockReturnValue( '' ),
+	useGooglePayEnabledSettings: jest
+		.fn()
+		.mockReturnValue( [ false, jest.fn() ] ),
+	useApplePayEnabledSettings: jest.fn().mockReturnValue( '' ),
 } ) );
 
 jest.mock( '@wordpress/api-fetch', () => jest.fn( () => Promise.resolve() ) );

@@ -1,5 +1,6 @@
 <?php
 
+use Automattic\WooCommerce\Blocks\Utils\CartCheckoutUtils;
 use Automattic\WooCommerce\Enums\OrderStatus;
 
 /**
@@ -173,7 +174,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 					'has_pre_order_charged_upon_release',
 					'has_pre_order',
 					'is_pre_order_completed',
-					'update_saved_payment_method',
+					'update_saved_payment_method_address',
 				]
 			)
 			->getMock();
@@ -235,6 +236,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		WC_Stripe_Test_Helper::forget_database_cache_entries( 'paid_cart_' );
 		delete_option( WC_Stripe_Feature_Flags::AMAZON_PAY_FEATURE_FLAG_NAME );
 		delete_option( self::ADAPTIVE_PRICING_AMOUNT_MISMATCH_OPTION );
+		delete_option( $this->get_payment_method_lock_option_name( 'pm_mock' ) );
 
 		if ( WC()->session ) {
 			$amount_mismatch_session_key = WC_Stripe_Test_Helper::get_class_const_value( WC_Stripe_Checkout_Session_Context::class, 'AMOUNT_MISMATCH_SESSION_KEY', 'string' );
@@ -288,6 +290,59 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 */
 	private function array_to_object( $array ) {
 		return json_decode( wp_json_encode( $array ) );
+	}
+
+	/**
+	 * Returns the database option name used to lock a PaymentMethod.
+	 *
+	 * @param string $payment_method_id Stripe PaymentMethod identifier.
+	 * @return string
+	 */
+	private function get_payment_method_lock_option_name( string $payment_method_id ): string {
+		$prefix = WC_Stripe_Test_Helper::get_class_const_value( WC_Stripe_UPE_Payment_Gateway::class, 'PAYMENT_METHOD_LOCK_OPTION_PREFIX', 'string' );
+		return $prefix . md5( $payment_method_id );
+	}
+
+	/**
+	 * @dataProvider provide_setup_intent_order_associations
+	 *
+	 * @param bool        $order_exists     Whether the order should exist.
+	 * @param string|null $stored_intent_id SetupIntent ID stored on the order.
+	 * @param string      $returned_intent_id SetupIntent ID supplied on redirect.
+	 * @param bool        $expected         Whether the redirect belongs to the order.
+	 */
+	public function test_is_order_associated_to_setup_intent( bool $order_exists, ?string $stored_intent_id, string $returned_intent_id, bool $expected ) {
+		$order_id = 999999999;
+		if ( $order_exists ) {
+			$order = WC_Helper_Order::create_order();
+			$order->set_billing_email( 'new-checkout-address@example.com' );
+			$order->save();
+			$order_id = $order->get_id();
+
+			if ( null !== $stored_intent_id ) {
+				WC_Stripe_Order_Helper::get_instance()->update_stripe_setup_intent_id( $order, $stored_intent_id );
+				$order->save();
+			}
+		}
+
+		$this->mock_gateway->expects( $this->never() )->method( 'stripe_request' );
+
+		$method = new ReflectionMethod( WC_Stripe_UPE_Payment_Gateway::class, 'is_order_associated_to_setup_intent' );
+		$method->setAccessible( true );
+
+		$this->assertSame( $expected, $method->invoke( $this->mock_gateway, $order_id, $returned_intent_id ) );
+	}
+
+	/**
+	 * @return array[]
+	 */
+	public function provide_setup_intent_order_associations(): array {
+		return [
+			'matching stored intent with changed order email' => [ true, 'seti_matching', 'seti_matching', true ],
+			'different stored intent'                         => [ true, 'seti_stored', 'seti_returned', false ],
+			'missing stored intent'                           => [ true, null, 'seti_returned', false ],
+			'missing order'                                   => [ false, null, 'seti_returned', false ],
+		];
 	}
 
 	/**
@@ -517,7 +572,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		// Determine the expected version without modifying any files: if the compiled asset file
 		// is present (i.e. a build has been run), mirror the same logic used in payment_scripts().
 		$expected_version      = WC_STRIPE_VERSION;
-		$expected_dependencies = [ 'stripe', 'wc-checkout' ];
+		$expected_dependencies = [ 'stripe', 'wc-checkout', 'jquery-blockui', 'wc-stripe-checkout-settings' ];
 		if ( file_exists( $asset_path ) ) {
 			$asset = require $asset_path;
 			if ( is_array( $asset ) ) {
@@ -546,7 +601,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		add_filter( 'woocommerce_is_checkout', '__return_true' );
 
 		$this->clean_up_scripts(
-			[ 'stripe', 'wc-stripe-upe-classic' ],
+			[ 'stripe', 'wc-stripe-upe-classic', 'wc-stripe-checkout-settings' ],
 			[ 'stripelink_styles', 'wc-stripe-upe-classic' ]
 		);
 
@@ -560,7 +615,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		remove_filter( 'woocommerce_is_checkout', '__return_true' );
 
 		$this->clean_up_scripts(
-			[ 'stripe', 'wc-stripe-upe-classic' ],
+			[ 'stripe', 'wc-stripe-upe-classic', 'wc-stripe-checkout-settings' ],
 			[ 'stripelink_styles', 'wc-stripe-upe-classic' ]
 		);
 
@@ -572,7 +627,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 	/**
 	 * The bootstrap derives its readiness gate from `scriptDependencies`, so the
-	 * localized list must match the script's registered build dependencies.
+	 * localized list must match the build dependencies and precede early wallets.
 	 */
 	public function test_payment_scripts_localizes_script_dependencies(): void {
 		$asset_path            = WC_STRIPE_PLUGIN_PATH . '/build/upe-classic.asset.php';
@@ -588,26 +643,81 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			->setConstructorArgs( [] )
 			->onlyMethods( [ 'javascript_params', 'get_return_url' ] )
 			->getMock();
-		$gateway->method( 'javascript_params' )->willReturn( [] );
+		$gateway->method( 'javascript_params' )->willReturn(
+			[
+				'isOCEnabled'               => true,
+				'showStripeDeveloperWidget' => true,
+			]
+		);
 		$gateway->method( 'get_return_url' )->willReturn( self::MOCK_RETURN_URL );
 		$gateway->enabled = 'yes';
 
+		$express_helper = $this->createMock( WC_Stripe_Express_Checkout_Helper::class );
+		$express_helper->method( 'is_page_supported' )->willReturn( true );
+		$express_helper->method( 'should_show_express_checkout_button' )->willReturn( true );
+		$express                          = $this->getMockBuilder( WC_Stripe_Express_Checkout_Element::class )
+			->disableOriginalConstructor()
+			->onlyMethods( [ 'javascript_params' ] )
+			->getMock();
+		$express->express_checkout_helper = $express_helper;
+		$express->method( 'javascript_params' )->willReturn( [ 'button' => [ 'theme' => 'white' ] ] );
+
+		$original_scripts = wp_scripts();
+		// phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Isolate script registration and printing state from other tests.
+		$GLOBALS['wp_scripts'] = clone $original_scripts;
+		// Registered dependencies are objects, so cloning only the registry would share their mutable state.
+		foreach ( wp_scripts()->registered as $handle => $dependency ) {
+			wp_scripts()->registered[ $handle ] = clone $dependency;
+		}
+		wp_scripts()->done = [];
 		add_filter( 'woocommerce_is_checkout', '__return_true' );
-		$this->clean_up_scripts( [ 'stripe', 'wc-stripe-upe-classic' ], [ 'stripelink_styles', 'wc-stripe-upe-classic' ] );
+		$this->clean_up_scripts( [ 'stripe', 'wc-stripe-upe-classic', 'wc-stripe-checkout-settings' ], [ 'stripelink_styles', 'wc-stripe-upe-classic' ] );
+		$this->clean_up_scripts( [ 'wc_stripe_express_checkout' ] );
 
-		$gateway->payment_scripts();
-		$localized = wp_scripts()->get_data( 'wc-stripe-upe-classic', 'data' );
+		$add_marker = static function ( $params ) {
+			$params['extensionMarker'] = 'extension-value';
+			return $params;
+		};
+		add_filter( 'wc_stripe_upe_params', $add_marker );
 
-		remove_filter( 'woocommerce_is_checkout', '__return_true' );
-		$this->clean_up_scripts( [ 'stripe', 'wc-stripe-upe-classic' ], [ 'stripelink_styles', 'wc-stripe-upe-classic' ] );
+		try {
+			WC_Frontend_Scripts::load_scripts();
+			$express->scripts();
+			$gateway->payment_scripts();
+			$localized = wp_scripts()->get_data( 'wc-stripe-checkout-settings', 'data' );
+			$this->assertContains( 'wc-stripe-checkout-settings', wp_scripts()->registered['wc_stripe_express_checkout']->deps );
+			$this->assertIsString( $localized, 'wc_stripe_upe_params was not localized' );
+			$this->assertStringContainsString( 'extension-value', $localized );
+			$this->assertMatchesRegularExpression( '/var wc_stripe_upe_params = (\{.*\});/s', $localized );
+			preg_match( '/var wc_stripe_upe_params = (\{.*\});/s', $localized, $matches );
+			$params = json_decode( $matches[1], true );
 
-		$this->assertIsString( $localized, 'wc_stripe_upe_params was not localized' );
-		$this->assertMatchesRegularExpression( '/var wc_stripe_upe_params = (\{.*\});/s', $localized );
-		preg_match( '/var wc_stripe_upe_params = (\{.*\});/s', $localized, $matches );
-		$params = json_decode( $matches[1], true );
+			$this->assertArrayHasKey( 'scriptDependencies', $params );
+			$this->assertSame( $expected_dependencies, $params['scriptDependencies'] );
 
-		$this->assertArrayHasKey( 'scriptDependencies', $params );
-		$this->assertSame( $expected_dependencies, $params['scriptDependencies'] );
+			ob_start();
+			wp_scripts()->do_items( [ 'wc_stripe_express_checkout', 'wc-stripe-upe-classic' ], 1 );
+			$output = ob_get_clean();
+
+			$this->assertSame( 1, substr_count( $output, 'var wc_stripe_upe_params = ' ) );
+			$this->assertSame( 1, substr_count( $output, 'var wc_stripe_express_checkout_params = ' ) );
+			$this->assertStringContainsString( 'extension-value', $output );
+			$this->assertStringContainsString( 'var wc_stripe_express_checkout_params = {"button":{"theme":"white"}};', $output );
+			$settings_position         = strpos( $output, 'var wc_stripe_upe_params = ' );
+			$express_settings_position = strpos( $output, 'var wc_stripe_express_checkout_params = ' );
+			$express_position          = strpos( $output, 'id="wc_stripe_express_checkout-js"' );
+			$this->assertIsInt( $settings_position );
+			$this->assertIsInt( $express_settings_position );
+			$this->assertIsInt( $express_position );
+			$this->assertLessThan( $express_position, $settings_position, 'Early wallets must receive filtered settings before initialization.' );
+			$this->assertLessThan( $express_position, $express_settings_position, 'Express settings must be available before initialization.' );
+		} finally {
+			remove_filter( 'wc_stripe_upe_params', $add_marker );
+			remove_filter( 'woocommerce_is_checkout', '__return_true' );
+			// phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restore the script registry after printing the checkout bundles.
+			$GLOBALS['wp_scripts'] = $original_scripts;
+			$this->clean_up_scripts( [], [ 'stripelink_styles', 'wc-stripe-upe-classic', 'wc_stripe_express_checkout_style' ] );
+		}
 	}
 
 	/**
@@ -626,14 +736,14 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		add_filter( 'woocommerce_is_checkout', '__return_true' );
 		add_filter( 'wc_stripe_upe_params', '__return_null' );
-		$this->clean_up_scripts( [ 'stripe', 'wc-stripe-upe-classic' ], [ 'stripelink_styles', 'wc-stripe-upe-classic' ] );
+		$this->clean_up_scripts( [ 'stripe', 'wc-stripe-upe-classic', 'wc-stripe-checkout-settings' ], [ 'stripelink_styles', 'wc-stripe-upe-classic' ] );
 
 		$gateway->payment_scripts();
-		$localized = wp_scripts()->get_data( 'wc-stripe-upe-classic', 'data' );
+		$localized = wp_scripts()->get_data( 'wc-stripe-checkout-settings', 'data' );
 
 		remove_filter( 'wc_stripe_upe_params', '__return_null' );
 		remove_filter( 'woocommerce_is_checkout', '__return_true' );
-		$this->clean_up_scripts( [ 'stripe', 'wc-stripe-upe-classic' ], [ 'stripelink_styles', 'wc-stripe-upe-classic' ] );
+		$this->clean_up_scripts( [ 'stripe', 'wc-stripe-upe-classic', 'wc-stripe-checkout-settings' ], [ 'stripelink_styles', 'wc-stripe-upe-classic' ] );
 
 		$this->assertIsString( $localized, 'wc_stripe_upe_params was not localized' );
 		preg_match( '/var wc_stripe_upe_params = (\{.*\});/s', $localized, $matches );
@@ -645,19 +755,59 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
+	 * Express and Blocks checkout must receive filtered settings without printing the classic runtime.
+	 *
+	 * @since x.x.x
+	 * @return void
+	 */
+	public function test_shared_settings_can_print_without_classic_checkout(): void {
+		$gateway = $this->getMockBuilder( WC_Stripe_UPE_Payment_Gateway::class )
+			->onlyMethods( [ 'javascript_params' ] )
+			->getMock();
+		$gateway->method( 'javascript_params' )->willReturn( [ 'key' => 'pk_test_example' ] );
+		$gateway->enabled = 'yes';
+		$filter           = static function ( $params ) {
+			$params['locale'] = 'fr';
+			return $params;
+		};
+
+		add_filter( 'woocommerce_is_checkout', '__return_true' );
+		add_filter( 'wc_stripe_upe_params', $filter );
+		$this->clean_up_scripts( [ 'stripe', 'wc-stripe-upe-classic', 'wc-stripe-checkout-settings' ] );
+
+		try {
+			$gateway->payment_scripts();
+			ob_start();
+			wp_scripts()->do_items( [ 'wc-stripe-checkout-settings' ] );
+			$output = ob_get_clean();
+
+			$this->assertStringContainsString( 'var wc_stripe_upe_params = ', $output );
+			$this->assertStringContainsString( '"locale":"fr"', $output );
+			$this->assertStringNotContainsString( 'src=', $output );
+			$this->assertFalse( wp_script_is( 'wc-stripe-upe-classic', 'done' ) );
+		} finally {
+			remove_filter( 'woocommerce_is_checkout', '__return_true' );
+			remove_filter( 'wc_stripe_upe_params', $filter );
+			$this->clean_up_scripts( [ 'stripe', 'wc-stripe-upe-classic', 'wc-stripe-checkout-settings' ], [ 'stripelink_styles', 'wc-stripe-upe-classic' ] );
+		}
+	}
+
+	/**
 	 * The per-wallet Apple Pay and Google Pay flags must come from the method-specific check,
 	 * not the any-method aggregate: when only another wallet's locations cover the page, the
 	 * aggregate is true but Apple/Google Pay must still be reported as disabled.
 	 *
-	 * @param bool $apple_google_enabled What the helper reports for Apple/Google Pay in this context.
+	 * @param bool $apple_enabled What the helper reports for Apple Pay in this context.
+	 * @param bool $google_enabled What the helper reports for Google Pay in this context.
 	 *
 	 * @dataProvider provide_apple_google_pay_enabled
 	 */
-	public function test_javascript_params_exposes_method_specific_apple_google_pay_flags( $apple_google_enabled ) {
+	public function test_javascript_params_exposes_method_specific_apple_google_pay_flags( $apple_enabled, $google_enabled ) {
 		$helper = $this->getMockBuilder( WC_Stripe_Express_Checkout_Helper::class )
-			->onlyMethods( [ 'is_apple_google_pay_enabled', 'is_amazon_pay_enabled', 'is_link_enabled', 'is_express_checkout_enabled' ] )
+			->onlyMethods( [ 'is_apple_pay_enabled', 'is_google_pay_enabled', 'is_amazon_pay_enabled', 'is_link_enabled', 'is_express_checkout_enabled' ] )
 			->getMock();
-		$helper->method( 'is_apple_google_pay_enabled' )->willReturn( $apple_google_enabled );
+		$helper->method( 'is_apple_pay_enabled' )->willReturn( $apple_enabled );
+		$helper->method( 'is_google_pay_enabled' )->willReturn( $google_enabled );
 		// Amazon Pay alone keeps the aggregate true regardless of Apple/Google Pay.
 		$helper->method( 'is_amazon_pay_enabled' )->willReturn( true );
 		$helper->method( 'is_link_enabled' )->willReturn( false );
@@ -685,21 +835,22 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$params = $gateway->javascript_params();
 
-		// Both wallets are backed by the shared setting today, so the flags move together.
-		$this->assertSame( $apple_google_enabled, $params['isApplePayEnabled'] );
-		$this->assertSame( $apple_google_enabled, $params['isGooglePayEnabled'] );
+		$this->assertSame( $apple_enabled, $params['isApplePayEnabled'] );
+		$this->assertSame( $google_enabled, $params['isGooglePayEnabled'] );
 		$this->assertTrue( $params['isExpressCheckoutEnabled'] );
 	}
 
 	/**
 	 * Data provider for {@see test_javascript_params_exposes_method_specific_apple_google_pay_flags()}.
 	 *
-	 * @return array<string, array{0: bool}>
+	 * @return array<string, array{0: bool, 1: bool}>
 	 */
 	public function provide_apple_google_pay_enabled() {
 		return [
-			'disabled for this location' => [ false ],
-			'enabled for this location'  => [ true ],
+			'neither'     => [ false, false ],
+			'both'        => [ true, true ],
+			'Apple only'  => [ true, false ],
+			'Google only' => [ false, true ],
 		];
 	}
 
@@ -844,7 +995,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$this->mock_gateway
 			->expects( $this->never() )
-			->method( 'update_saved_payment_method' );
+			->method( 'update_saved_payment_method_address' );
 
 		$response = $this->mock_gateway->process_payment( $order_id );
 
@@ -1083,7 +1234,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$this->mock_gateway
 			->expects( $this->never() )
-			->method( 'update_saved_payment_method' );
+			->method( 'update_saved_payment_method_address' );
 
 		$response = $this->mock_gateway->process_payment( $order_id );
 
@@ -1279,7 +1430,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$this->mock_gateway
 			->expects( $saved_token ? $this->once() : $this->never() )
-			->method( 'update_saved_payment_method' );
+			->method( 'update_saved_payment_method_address' );
 
 		$response   = $this->mock_gateway->process_payment( $order_id );
 		$return_url = self::MOCK_RETURN_URL;
@@ -1357,7 +1508,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$this->mock_gateway
 			->expects( $this->never() )
-			->method( 'update_saved_payment_method' );
+			->method( 'update_saved_payment_method_address' );
 
 		$response = $this->mock_gateway->process_payment( $order_id );
 
@@ -1424,7 +1575,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$this->mock_gateway
 			->expects( $this->never() )
-			->method( 'update_saved_payment_method' );
+			->method( 'update_saved_payment_method_address' );
 
 		$response = $this->mock_gateway->process_payment( $order_id );
 
@@ -1491,7 +1642,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$this->mock_gateway
 			->expects( $this->never() )
-			->method( 'update_saved_payment_method' );
+			->method( 'update_saved_payment_method_address' );
 
 		$response = $this->mock_gateway->process_payment( $order_id );
 
@@ -1698,6 +1849,79 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			->with( "payment_intents/$payment_intent_id?expand[]=payment_method" );
 
 		$this->mock_gateway->process_upe_redirect_payment( $order_id, $payment_intent_id, false );
+	}
+
+	/**
+	 * verify_intent holds an order for review when its total rose above the authorized intent amount.
+	 */
+	public function test_verify_intent_after_checkout_rejects_intent_amount_below_order_total() {
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );
+		$order->set_status( OrderStatus::PENDING );
+		$order->save();
+		$order_id = $order->get_id();
+
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $order, 'pi_mock' );
+		$order->save();
+
+		$intent             = self::MOCK_CARD_PAYMENT_INTENT_TEMPLATE;
+		$intent['id']       = 'pi_mock';
+		$intent['currency'] = strtolower( $order->get_currency() );
+		// Intent authorized for less than the current order total, i.e. the drift.
+		$intent['amount'] = WC_Stripe_Helper::get_stripe_amount( $order->get_total(), $order->get_currency() ) - 500;
+
+		$gateway = $this->getMockBuilder( WC_Stripe_UPE_Payment_Gateway::class )
+			->setConstructorArgs( [] )
+			->onlyMethods( [ 'get_intent_from_order', 'handle_intent_verification_success', 'get_return_url' ] )
+			->getMock();
+		$gateway->method( 'get_intent_from_order' )->willReturn( $this->array_to_object( $intent ) );
+		$gateway->method( 'get_return_url' )->willReturn( self::MOCK_RETURN_URL );
+		// The order must never reach settlement.
+		$gateway->expects( $this->never() )->method( 'handle_intent_verification_success' );
+
+		$exception = null;
+		try {
+			$gateway->verify_intent_after_checkout( $order );
+		} catch ( WC_Stripe_Exception $e ) {
+			$exception = $e;
+		}
+
+		$this->assertInstanceOf( WC_Stripe_Exception::class, $exception );
+		$this->assertEquals( 'intent_order_mismatch', $exception->getMessage() );
+
+		// The order is held for review with an explaining note, not left pending or settled.
+		$held_order = wc_get_order( $order_id );
+		$this->assertEquals( OrderStatus::ON_HOLD, $held_order->get_status() );
+		$notes = wp_list_pluck( wc_get_order_notes( [ 'order_id' => $order_id ] ), 'content' );
+		$this->assertNotEmpty( preg_grep( '/placed on hold for manual review/i', $notes ) );
+	}
+
+	/**
+	 * A confirmation whose intent amount matches the order total still settles.
+	 */
+	public function test_verify_intent_after_checkout_settles_when_intent_amount_matches_order_total() {
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );
+		$order->set_status( OrderStatus::PENDING );
+		$order->save();
+
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $order, 'pi_mock' );
+		$order->save();
+
+		$intent             = self::MOCK_CARD_PAYMENT_INTENT_TEMPLATE;
+		$intent['id']       = 'pi_mock';
+		$intent['currency'] = strtolower( $order->get_currency() );
+		$intent['amount']   = WC_Stripe_Helper::get_stripe_amount( $order->get_total(), $order->get_currency() );
+
+		$gateway = $this->getMockBuilder( WC_Stripe_UPE_Payment_Gateway::class )
+			->setConstructorArgs( [] )
+			->onlyMethods( [ 'get_intent_from_order', 'handle_intent_verification_success', 'get_return_url' ] )
+			->getMock();
+		$gateway->method( 'get_intent_from_order' )->willReturn( $this->array_to_object( $intent ) );
+		$gateway->method( 'get_return_url' )->willReturn( self::MOCK_RETURN_URL );
+		$gateway->expects( $this->once() )->method( 'handle_intent_verification_success' );
+
+		$gateway->verify_intent_after_checkout( $order );
 	}
 
 	/**
@@ -2142,6 +2366,178 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
+	 * Setup intent customers, and whether a user linked to `cus_mock` may save the intent's payment method.
+	 *
+	 * @return array
+	 */
+	public function provide_setup_intent_customers(): array {
+		return [
+			'own customer'     => [ 'cus_mock', 'cus_mock', true ],
+			'another customer' => [ 'cus_mock', 'cus_other', false ],
+			'no customer'      => [ 'cus_mock', null, false ],
+			'user not linked'  => [ '', 'cus_other', false ],
+		];
+	}
+
+	/**
+	 * Builds the Stripe responses for saving a card from a setup intent.
+	 *
+	 * @param string|null $intent_customer_id Customer the setup intent was created for.
+	 * @param bool        $should_save        Whether the card is expected to be saved.
+	 */
+	private function mock_setup_intent_requests( $intent_customer_id, bool $should_save ) {
+		$payment_method_mock                     = self::MOCK_CARD_PAYMENT_METHOD_TEMPLATE;
+		$payment_method_mock['id']               = 'pm_mock';
+		$payment_method_mock['card']['exp_year'] = '2099';
+		$payment_method_mock['billing_details']  = [ 'email' => 'new@example.com' ];
+
+		$setup_intent_mock                   = self::MOCK_CARD_SETUP_INTENT_TEMPLATE;
+		$setup_intent_mock['id']             = 'seti_mock';
+		$setup_intent_mock['customer']       = $intent_customer_id;
+		$setup_intent_mock['payment_method'] = 'pm_mock';
+		$setup_intent_mock['latest_attempt'] = [
+			'payment_method_details' => [ 'type' => WC_Stripe_Payment_Methods::CARD ],
+		];
+
+		$this->mock_gateway->expects( $this->exactly( $should_save ? 2 : 1 ) )
+			->method( 'stripe_request' )
+			->willReturnOnConsecutiveCalls(
+				$this->array_to_object( $setup_intent_mock ),
+				$this->array_to_object( $payment_method_mock )
+			);
+	}
+
+	/**
+	 * A token is only created from a setup intent that belongs to the user's Stripe customer.
+	 *
+	 * @dataProvider provide_setup_intent_customers
+	 * @param string      $user_customer_id   Customer linked to the user.
+	 * @param string|null $intent_customer_id Customer the setup intent was created for.
+	 * @param bool        $should_save        Whether the token is expected to be created.
+	 */
+	public function test_create_token_from_setup_intent_requires_users_customer( $user_customer_id, $intent_customer_id, $should_save ) {
+		$user = self::factory()->user->create_and_get();
+		update_user_option( $user->ID, '_stripe_customer_id', $user_customer_id );
+
+		$this->mock_setup_intent_requests( $intent_customer_id, $should_save );
+
+		$token = $this->mock_gateway->create_token_from_setup_intent( 'seti_mock', $user );
+
+		if ( $should_save ) {
+			$this->assertInstanceOf( WC_Payment_Token::class, $token );
+			$this->assertSame( 'pm_mock', $token->get_token() );
+			$this->assertSame( $user->ID, $token->get_user_id() );
+		} else {
+			$this->assertNull( $token );
+			$this->assertEmpty( WC_Payment_Tokens::get_customer_tokens( $user->ID ) );
+		}
+	}
+
+	/** @dataProvider provide_setup_intent_customers */
+	public function test_create_token_from_setup_intent_exposes_responses_only_after_success( $user_customer_id, $intent_customer_id, $should_save ): void {
+		$user = self::factory()->user->create_and_get();
+		update_user_option( $user->ID, '_stripe_customer_id', $user_customer_id );
+		$this->mock_setup_intent_requests( $intent_customer_id, $should_save );
+
+		$result = new stdClass();
+		$token  = $this->mock_gateway->create_token_from_setup_intent( 'seti_mock', $user, null, $result );
+
+		if ( $should_save ) {
+			$this->assertInstanceOf( WC_Payment_Token::class, $token );
+			$this->assertSame( 'seti_mock', $result->setup_intent->id );
+			$this->assertSame( $token->get_token(), $result->setup_intent->payment_method );
+			$this->assertSame( $token->get_token(), $result->payment_method->id );
+			$this->assertSame( 'new@example.com', $result->payment_method->billing_details->email );
+		} else {
+			$this->assertNull( $token );
+			$this->assertEquals( new stdClass(), $result );
+		}
+	}
+
+	public function test_create_token_from_setup_intent_api_failure_leaves_result_empty(): void {
+		$user = self::factory()->user->create_and_get();
+		$this->mock_gateway->expects( $this->once() )->method( 'stripe_request' )
+			->willReturn( new WP_Error( 'http_request_failed', 'Request timed out' ) );
+
+		$result = new stdClass();
+		$this->assertNull( $this->mock_gateway->create_token_from_setup_intent( 'seti_mock', $user, null, $result ) );
+		$this->assertEquals( new stdClass(), $result );
+	}
+
+	/**
+	 * Setup intent customers for a subscription payment method change, and whether the card may be saved.
+	 *
+	 * @return array
+	 */
+	public function provide_subscription_setup_intent_customers(): array {
+		return [
+			'user erased, intent for the subscription customer'             => [ '', 'cus_sub', true, 'cus_sub', true ],
+			'user customer recreated, intent for the subscription customer' => [ 'cus_new', 'cus_sub', true, 'cus_sub', true ],
+			'intent for the user customer'                                  => [ 'cus_new', 'cus_sub', true, 'cus_new', true ],
+			'intent for another customer'                                   => [ 'cus_new', 'cus_sub', true, 'cus_other', false ],
+			'subscription of another user'                                  => [ '', 'cus_sub', false, 'cus_sub', false ],
+			'subscription without a customer'                               => [ '', '', true, 'cus_sub', false ],
+		];
+	}
+
+	/**
+	 * When a subscription's payment method changes, the setup intent may use the subscription's
+	 * Stripe customer, but only for a subscription that belongs to the user.
+	 *
+	 * @dataProvider provide_subscription_setup_intent_customers
+	 * @param string $user_customer_id         Customer linked to the user.
+	 * @param string $subscription_customer_id Customer stored on the subscription.
+	 * @param bool   $is_users_subscription    Whether the subscription belongs to the user.
+	 * @param string $intent_customer_id       Customer the setup intent was created for.
+	 * @param bool   $should_save              Whether the token is expected to be created.
+	 */
+	public function test_create_token_from_setup_intent_accepts_own_subscription_customer( $user_customer_id, $subscription_customer_id, $is_users_subscription, $intent_customer_id, $should_save ) {
+		$user = self::factory()->user->create_and_get();
+		update_user_option( $user->ID, '_stripe_customer_id', $user_customer_id );
+
+		$subscription = new WC_Subscription();
+		$subscription->set_customer_id( $is_users_subscription ? $user->ID : self::factory()->user->create() );
+		$subscription->save();
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_customer_id( $subscription, $subscription_customer_id );
+		$subscription->save();
+
+		$this->mock_setup_intent_requests( $intent_customer_id, $should_save );
+
+		$token = $this->mock_gateway->create_token_from_setup_intent( 'seti_mock', $user, $subscription );
+
+		if ( $should_save ) {
+			$this->assertInstanceOf( WC_Payment_Token::class, $token );
+			$this->assertSame( $user->ID, $token->get_user_id() );
+		} else {
+			$this->assertNull( $token );
+			$this->assertEmpty( WC_Payment_Tokens::get_customer_tokens( $user->ID ) );
+		}
+	}
+
+	/**
+	 * A payment method is only added from a setup intent that belongs to the user's Stripe customer.
+	 *
+	 * @dataProvider provide_setup_intent_customers
+	 * @param string      $user_customer_id   Customer linked to the user.
+	 * @param string|null $intent_customer_id Customer the setup intent was created for.
+	 * @param bool        $should_save        Whether the payment method is expected to be added.
+	 */
+	public function test_add_payment_method_requires_users_customer( $user_customer_id, $intent_customer_id, $should_save ) {
+		$user_id = self::factory()->user->create();
+		update_user_option( $user_id, '_stripe_customer_id', $user_customer_id );
+		wp_set_current_user( $user_id );
+
+		$_POST['wc-stripe-setup-intent'] = 'seti_mock';
+
+		$this->mock_setup_intent_requests( $intent_customer_id, $should_save );
+
+		$result = $this->mock_gateway->add_payment_method();
+
+		$this->assertSame( $should_save ? 'success' : 'failure', $result['result'] );
+		$this->assertCount( $should_save ? 1 : 0, WC_Payment_Tokens::get_customer_tokens( $user_id ) );
+	}
+
+	/**
 	 * A callback that throws after a 3DS or redirect charge must not stop the paid cart from
 	 * being recorded, or the shopper's resubmit would charge the card again.
 	 *
@@ -2199,6 +2595,95 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		} finally {
 			WC_Stripe_Database_Cache::delete( 'paid_cart_' . WC_Stripe_Duplicate_Payment_Prevention::get_cart_key( $order ) );
 		}
+	}
+
+	/**
+	 * The shopper's return still records the paid cart when a webhook settled the order first,
+	 * or a guest's resubmit of the same cart would not be sent to the paid order.
+	 *
+	 * @return void
+	 */
+	public function test_process_order_for_confirmed_intent_records_paid_cart_settled_by_another_request(): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_cart_hash( 'confirmed-intent-settled-elsewhere' );
+		$order->save();
+		$returning_order = wc_get_order( $order->get_id() );
+
+		list( $amount ) = $this->get_order_details( $order );
+
+		$payment_intent_mock             = self::MOCK_CARD_PAYMENT_INTENT_TEMPLATE;
+		$payment_intent_mock['amount']   = $amount;
+		$payment_intent_mock['currency'] = strtolower( $order->get_currency() );
+
+		$charge = $this->array_to_object(
+			[
+				'id'                     => 'ch_confirmed_intent_settled_elsewhere',
+				'captured'               => true,
+				'status'                 => 'succeeded',
+				'payment_method_details' => [ 'type' => WC_Stripe_Payment_Methods::CARD ],
+			]
+		);
+
+		$this->mock_gateway->method( 'stripe_request' )->willReturn( $this->array_to_object( $payment_intent_mock ) );
+		$this->mock_gateway->method( 'get_latest_charge_from_intent' )->willReturn( $charge );
+
+		try {
+			// Settles the order like a webhook would; that path records no paid cart.
+			$this->mock_gateway->process_response( $charge, wc_get_order( $order->get_id() ) );
+			$this->mock_gateway->process_order_for_confirmed_intent( $returning_order, 'pi_mock', false );
+
+			$resubmit = WC_Helper_Order::create_order( $order->get_customer_id() );
+			$resubmit->set_cart_hash( 'confirmed-intent-settled-elsewhere' );
+			$resubmit->set_billing_email( $order->get_billing_email() );
+			$resubmit->save();
+
+			$paid_order = WC_Stripe_Duplicate_Payment_Prevention::get_recent_paid_order( $resubmit );
+			$this->assertInstanceOf( WC_Order::class, $paid_order );
+			$this->assertSame( $order->get_id(), $paid_order->get_id() );
+		} finally {
+			WC_Stripe_Database_Cache::delete( 'paid_cart_' . WC_Stripe_Duplicate_Payment_Prevention::get_cart_key( $order ) );
+		}
+	}
+
+	/**
+	 * @since x.x.x
+	 * @dataProvider provide_unconfirmed_intent_statuses
+	 * @param string $status The intent state after a failed charge attempt.
+	 */
+	public function test_process_order_for_confirmed_intent_rejects_failed_charge( string $status ): void {
+		$order              = WC_Helper_Order::create_order( 0 );
+		list( $amount )     = $this->get_order_details( $order );
+		$intent             = self::MOCK_CARD_PAYMENT_INTENT_TEMPLATE;
+		$intent['amount']   = $amount;
+		$intent['currency'] = strtolower( $order->get_currency() );
+		$intent['status']   = $status;
+		$charge             = (object) [
+			'id'                     => 'ch_previous_decline',
+			'captured'               => false,
+			'status'                 => 'failed',
+			'payment_method_details' => (object) [ 'type' => WC_Stripe_Payment_Methods::CARD ],
+		];
+		$this->mock_gateway->method( 'stripe_request' )->willReturn( $this->array_to_object( $intent ) );
+		$this->mock_gateway->method( 'get_latest_charge_from_intent' )->willReturn( $charge );
+
+		try {
+			$this->mock_gateway->process_order_for_confirmed_intent( $order, 'pi_mock', false );
+			$this->fail( 'Expected the previous decline to be rejected.' );
+		} catch ( WC_Stripe_Exception $exception ) {
+			$this->assertSame( 'Payment processing failed. Please retry.', $exception->getLocalizedMessage() );
+		}
+
+		$this->assertSame( OrderStatus::PENDING, $order->get_status() );
+		$this->assertSame( '', $order->get_transaction_id() );
+		$this->assertNull( $order->get_date_paid() );
+		$this->assertFalse( $order->get_data_store()->get_stock_reduced( $order->get_id() ) );
+	}
+
+	public function provide_unconfirmed_intent_statuses(): array {
+		return [
+			'awaiting authentication' => [ WC_Stripe_Intent_Status::REQUIRES_ACTION ],
+			'awaiting payment method' => [ WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD ],
+		];
 	}
 
 	/**
@@ -2444,11 +2929,26 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
+	 * Enables the settings Checkout Sessions require (PMC, Optimized Checkout, automatic capture).
+	 *
+	 * @return void
+	 */
+	private function enable_checkout_sessions(): void {
+		$settings                               = WC_Stripe_Helper::get_stripe_settings();
+		$settings['pmc_enabled']                = 'yes';
+		$settings['optimized_checkout_element'] = 'yes';
+		$settings['capture']                    = 'yes';
+		WC_Stripe_Helper::update_main_stripe_settings( $settings );
+	}
+
+	/**
 	 * Test that the Checkout Sessions return URL carries the disambiguation params
 	 * + the `wc_stripe_process_checkout_session_redirect_nonce` so the handler can
 	 * recognise the customer return.
 	 */
 	public function test_process_payment_with_checkout_session_returns_disambiguation_url() {
+		$this->enable_checkout_sessions();
+
 		$_POST['wc_stripe_checkout_session_id'] = 'cs_test_disambig';
 		$_POST['payment_method']                = WC_Stripe_UPE_Payment_Gateway::ID;
 		$_POST['wc-stripe-payment-method']      = WC_Stripe_UPE_Payment_Gateway::ID;
@@ -2496,6 +2996,8 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 * Checkout Session payment processing requires context from the session creation request.
 	 */
 	public function test_process_payment_with_checkout_session_rejects_missing_context() {
+		$this->enable_checkout_sessions();
+
 		$session_id = 'cs_test_missing_context';
 		wc_clear_notices();
 
@@ -2537,9 +3039,68 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
+	 * A Checkout Session submitted on a store where Checkout Sessions are not available is refused before any processing.
+	 *
+	 * @dataProvider provide_checkout_sessions_unavailable_settings
+	 * @param string $disabled_setting Setting to leave off so the feature is unavailable.
+	 * @return void
+	 */
+	public function test_process_payment_with_checkout_session_refused_when_unavailable( string $disabled_setting ): void {
+		$this->enable_checkout_sessions();
+
+		$settings                      = WC_Stripe_Helper::get_stripe_settings();
+		$settings[ $disabled_setting ] = 'no';
+		WC_Stripe_Helper::update_main_stripe_settings( $settings );
+		wc_clear_notices();
+
+		$session_id                             = 'cs_test_unavailable';
+		$_POST['wc_stripe_checkout_session_id'] = $session_id;
+		$_POST['payment_method']                = WC_Stripe_UPE_Payment_Gateway::ID;
+		$_POST['wc-stripe-payment-method']      = WC_Stripe_UPE_Payment_Gateway::ID;
+
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );
+		$order->set_status( OrderStatus::PENDING );
+		$order->save();
+
+		// A fully valid context: the only reason this checkout fails is the gate.
+		$this->store_checkout_session_context_for_order( $session_id, $order );
+
+		try {
+			$result = $this->mock_gateway->process_payment( $order->get_id() );
+		} finally {
+			WC_Stripe_Checkout_Session_Context::delete_context( $session_id );
+			unset( $_POST['wc_stripe_checkout_session_id'], $_POST['payment_method'], $_POST['wc-stripe-payment-method'] );
+		}
+
+		$this->assertSame( 'failure', $result['result'] );
+		$this->assertSame( WC_Stripe_Checkout_Session_Context::get_unavailable_message(), $result['message'] );
+		$this->assertEmpty(
+			WC_Stripe_Order_Helper::get_instance()->get_stripe_checkout_session_id( wc_get_order( $order->get_id() ) )
+		);
+
+		wc_clear_notices();
+	}
+
+	/**
+	 * Settings that each, when off, make Checkout Sessions unavailable.
+	 *
+	 * @return array<string, array{0: string}>
+	 */
+	public function provide_checkout_sessions_unavailable_settings(): array {
+		return [
+			'PMC disabled'                => [ 'pmc_enabled' ],
+			'Optimized Checkout disabled' => [ 'optimized_checkout_element' ],
+			'manual capture'              => [ 'capture' ],
+		];
+	}
+
+	/**
 	 * A Checkout Session amount mismatch fails only that checkout: the Session is invalidated and the customer session is flagged.
 	 */
 	public function test_process_payment_with_checkout_session_rejects_amount_mismatch() {
+		$this->enable_checkout_sessions();
+
 		$session_id       = 'cs_test_amount_mismatch';
 		$expected_message = 'The payment amount no longer matches the order total. Please refresh the page and try again.';
 		wc_clear_notices();
@@ -2593,6 +3154,8 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 * Checkout Session payment processing rejects sessions created by a different browser session.
 	 */
 	public function test_process_payment_with_checkout_session_rejects_other_owner() {
+		$this->enable_checkout_sessions();
+
 		$session_id = 'cs_test_other_owner';
 		wc_clear_notices();
 
@@ -2628,6 +3191,8 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 * Checkout Session ownership stays valid when Woo logs a guest in while processing checkout.
 	 */
 	public function test_process_payment_with_checkout_session_allows_guest_session_after_checkout_login() {
+		$this->enable_checkout_sessions();
+
 		$session_id = 'cs_test_guest_to_login';
 
 		wc_clear_notices();
@@ -2677,6 +3242,8 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 * disambiguation URL so the handler can short-circuit cleanly on a refresh.
 	 */
 	public function test_process_payment_with_checkout_session_returns_disambiguation_url_for_already_paid_order() {
+		$this->enable_checkout_sessions();
+
 		$_POST['wc_stripe_checkout_session_id'] = 'cs_test_already_paid';
 		$_POST['payment_method']                = WC_Stripe_UPE_Payment_Gateway::ID;
 		$_POST['wc-stripe-payment-method']      = WC_Stripe_UPE_Payment_Gateway::ID;
@@ -2686,18 +3253,304 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$order->set_status( OrderStatus::PROCESSING );
 		$order->save();
 
+		// The order's own Session, already completed by the payment that settled it.
+		$this->store_checkout_session_context_for_order( 'cs_test_already_paid', $order, [ 'order_id' => $order->get_id() ] );
+		$this->mock_checkout_session_retrieval( 'cs_test_already_paid', 'complete' );
+
 		try {
 			$result = $this->mock_gateway->process_payment( $order->get_id() );
 		} finally {
+			WC_Stripe_Checkout_Session_Context::delete_context( 'cs_test_already_paid' );
 			unset( $_POST['wc_stripe_checkout_session_id'], $_POST['payment_method'], $_POST['wc-stripe-payment-method'] );
 		}
 
 		$this->assertSame( 'success', $result['result'] );
+		$this->assertSame( 'yes', $result['wc_stripe_checkout_session_already_paid'] ?? null );
 		$query        = [];
 		$query_string = wp_parse_url( $result['redirect'], PHP_URL_QUERY );
 		parse_str( is_string( $query_string ) ? $query_string : '', $query );
 		$this->assertSame( '1', $query['wc_stripe_cs'] ?? null );
 		$this->assertSame( 1, wp_verify_nonce( $query['_wpnonce'] ?? '', 'wc_stripe_process_checkout_session_redirect_nonce' ) );
+	}
+
+	/**
+	 * Helper: answer the Checkout Session retrieval with the given status.
+	 *
+	 * @param string $session_id     The Checkout Session id.
+	 * @param string $session_status The status Stripe reports for it.
+	 * @return void
+	 */
+	private function mock_checkout_session_retrieval( string $session_id, string $session_status ): void {
+		$this->mock_gateway->method( 'stripe_request' )->willReturnCallback(
+			function ( $path ) use ( $session_id, $session_status ) {
+				if ( 'checkout/sessions/' . $session_id !== $path ) {
+					return null;
+				}
+
+				return (object) [
+					'id'     => $session_id,
+					'status' => $session_status,
+				];
+			}
+		);
+	}
+
+	/**
+	 * A pending order that an earlier attempt already paid must not be paid again through the
+	 * page's Checkout Session. The browser confirms the Session after a success response unless
+	 * told not to, and a page on stale scripts ignores that flag, so the Session is expired too.
+	 * The order is settled only after that: when the Session cannot be expired the request fails
+	 * with the order still pending and the cart intact, so the retry resumes the same order.
+	 *
+	 * @dataProvider provide_checkout_session_retries_for_order_with_earlier_intent
+	 *
+	 * @param string|null $intent_status       Status of the earlier PaymentIntent, or null when it cannot be retrieved.
+	 * @param bool        $owns_session        Whether the current shopper owns a stored context for the Session.
+	 * @param bool        $expire_succeeds     Whether Stripe confirms the Session as expired.
+	 * @param string      $expected_result     Expected `result` of the checkout response.
+	 * @param bool        $expect_already_paid Whether the response tells the browser not to confirm the Session.
+	 * @param bool        $expect_linked       Whether the Session ends up linked to the order.
+	 * @param string      $expected_status     Order status afterwards.
+	 * @param array       $charge_flags        Extra fields on the earlier intent's charge, e.g. `refunded`.
+	 * @param bool        $title_lookup_fails  Whether reading the charge for the payment method title throws.
+	 * @param bool        $expect_settle_failure_note Whether the merchant is told the paid order could not be settled.
+	 */
+	public function test_process_payment_with_checkout_session_for_order_with_earlier_intent( ?string $intent_status, bool $owns_session, bool $expire_succeeds, string $expected_result, bool $expect_already_paid, bool $expect_linked, string $expected_status, array $charge_flags = [], bool $title_lookup_fails = false, bool $expect_settle_failure_note = false ) {
+		$this->enable_checkout_sessions();
+		wc_clear_notices();
+
+		$session_id = 'cs_test_earlier_intent';
+
+		$_POST['wc_stripe_checkout_session_id'] = $session_id;
+		$_POST['payment_method']                = WC_Stripe_UPE_Payment_Gateway::ID;
+		$_POST['wc-stripe-payment-method']      = WC_Stripe_UPE_Payment_Gateway::ID;
+
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );
+		$order->set_status( OrderStatus::PENDING );
+		$order->save();
+
+		WC_Stripe_Order_Helper::get_instance()->add_payment_intent_to_order( 'pi_earlier_attempt', $order );
+
+		// Core resets the title to the gateway's own each time it resumes a pending order.
+		$order->set_payment_method_title( 'Stripe' );
+		$order->save();
+
+		if ( $owns_session ) {
+			$this->store_checkout_session_context_for_order( $session_id, $order );
+		}
+
+		list( $amount, , , $currency ) = $this->get_order_details( $order );
+
+		$this->mock_gateway
+			->method( 'get_intent_from_order' )
+			->willReturn(
+				null === $intent_status
+					? false
+					: $this->array_to_object(
+						array_merge(
+							self::MOCK_CARD_PAYMENT_INTENT_TEMPLATE,
+							[
+								'id'       => 'pi_earlier_attempt',
+								'status'   => $intent_status,
+								'amount'   => $amount,
+								'currency' => $currency,
+							]
+						)
+					)
+			);
+
+		$charge = $this->array_to_object(
+			array_merge(
+				[
+					'id'                     => 'ch_earlier_attempt',
+					'captured'               => true,
+					'status'                 => 'succeeded',
+					'payment_method_details' => [ 'type' => WC_Stripe_Payment_Methods::CARD ],
+				],
+				$charge_flags
+			)
+		);
+
+		$charge_lookups = 0;
+		$this->mock_gateway
+			->method( 'get_latest_charge_from_intent' )
+			->willReturnCallback(
+				function () use ( $charge, $title_lookup_fails, &$charge_lookups ) {
+					++$charge_lookups;
+
+					// The charge is read to rule out a reversed payment, then for the payment method
+					// title, then to settle the order.
+					if ( $title_lookup_fails && 2 === $charge_lookups ) {
+						throw new WC_Stripe_Exception( 'charge lookup failed', 'Charge lookup failed.' );
+					}
+
+					return $charge;
+				}
+			);
+
+		$this->mock_checkout_session_retrieval( $session_id, 'open' );
+		WC()->cart->add_to_cart( WC_Helper_Product::create_simple_product()->get_id() );
+
+		$expire_requested = false;
+		$pre_http_filter  = function ( $return_value, $parsed_args, $url ) use ( $session_id, $expire_succeeds, &$expire_requested ) {
+			if ( WC_Stripe_API::ENDPOINT . 'checkout/sessions/' . $session_id . '/expire' !== $url ) {
+				return $return_value;
+			}
+
+			$expire_requested = true;
+
+			return [
+				'response' => [
+					'code'    => $expire_succeeds ? 200 : 400,
+					'message' => $expire_succeeds ? 'OK' : 'Bad Request',
+				],
+				'body'     => wp_json_encode(
+					$expire_succeeds
+						? [
+							'id'     => $session_id,
+							'status' => 'expired',
+						]
+						: [ 'error' => [ 'message' => 'expire failed' ] ]
+				),
+			];
+		};
+		add_filter( 'pre_http_request', $pre_http_filter, 10, 3 );
+
+		try {
+			$result        = $this->mock_gateway->process_payment( $order->get_id() );
+			$cart_is_empty = WC()->cart->is_empty();
+		} finally {
+			remove_filter( 'pre_http_request', $pre_http_filter );
+			WC_Stripe_Checkout_Session_Context::delete_context( $session_id );
+			WC()->cart->empty_cart();
+			$_POST = [];
+			wc_clear_notices();
+		}
+
+		$processed_order = wc_get_order( $order->get_id() );
+		$paid_method     = $this->mock_gateway->payment_methods[ $charge->payment_method_details->type ];
+
+		$this->assertSame( $expected_result, $result['result'] );
+		$this->assertSame( $expect_already_paid ? 'yes' : null, $result['wc_stripe_checkout_session_already_paid'] ?? null );
+		$this->assertSame( $expect_already_paid, $cart_is_empty );
+		if ( $expect_already_paid ) {
+			// No Session was used, so the shopper must not be sent through the Session return handler.
+			$this->assertSame( self::MOCK_RETURN_URL, $result['redirect'] );
+		}
+		if ( $expect_already_paid ) {
+			$this->assertTrue( $expire_requested );
+		}
+		$this->assertSame(
+			$expect_linked ? $session_id : '',
+			(string) WC_Stripe_Order_Helper::get_instance()->get_stripe_checkout_session_id( $processed_order )
+		);
+		$this->assertSame( $expected_status, $processed_order->get_status() );
+		if ( $expect_already_paid ) {
+			// The order must carry the title of the method that paid, as the normal return does,
+			// unless the title could not be read, which must not fail the paid checkout.
+			$this->assertSame(
+				$title_lookup_fails ? 'Stripe' : $paid_method->get_title(),
+				$processed_order->get_payment_method_title()
+			);
+		}
+
+		$notes = wp_list_pluck( wc_get_order_notes( [ 'order_id' => $order->get_id() ] ), 'content' );
+
+		if ( OrderStatus::PROCESSING === $expected_status && ! $title_lookup_fails ) {
+			// Core writes this note, and sends the order emails, while the order is being settled,
+			// so the title has to be in place by then.
+			$this->assertContains( sprintf( 'Payment via %s (ch_earlier_attempt).', $paid_method->get_title() ), $notes );
+
+			// A method other than cards is recorded under its own gateway ID, as the normal return does.
+			$this->assertSame(
+				$paid_method instanceof WC_Stripe_UPE_Payment_Method_CC ? WC_Stripe_UPE_Payment_Gateway::ID : $paid_method->id,
+				$processed_order->get_payment_method()
+			);
+		}
+
+		$settle_failure_notes = array_filter(
+			$notes,
+			function ( $note ) {
+				return false !== strpos( $note, 'Stripe took the payment, but a step after the charge failed.' );
+			}
+		);
+		$this->assertCount( $expect_settle_failure_note ? 1 : 0, $settle_failure_notes );
+	}
+
+	/**
+	 * @return array<string,array{0:string|null,1:bool,2:bool,3:string,4:bool,5:bool,6:string,7?:array,8?:bool,9?:bool}>
+	 */
+	public function provide_checkout_session_retries_for_order_with_earlier_intent(): array {
+		return [
+			'succeeded intent settles the order'       => [ WC_Stripe_Intent_Status::SUCCEEDED, true, true, 'success', true, false, OrderStatus::PROCESSING ],
+			'processing intent is left to its webhook' => [ WC_Stripe_Intent_Status::PROCESSING, true, true, 'success', true, false, OrderStatus::PENDING ],
+			'declined intent does not block the retry' => [ WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD, true, true, 'success', false, true, OrderStatus::PENDING ],
+			'intent cannot be retrieved'               => [ null, true, true, 'failure', false, false, OrderStatus::PENDING ],
+			'paid, but Session is not the shopper\'s'  => [ WC_Stripe_Intent_Status::SUCCEEDED, false, true, 'failure', false, false, OrderStatus::PENDING ],
+			'paid, but Session cannot be expired'      => [ WC_Stripe_Intent_Status::SUCCEEDED, true, false, 'failure', false, false, OrderStatus::PENDING ],
+			'refunded charge does not block the retry' => [ WC_Stripe_Intent_Status::SUCCEEDED, true, true, 'success', false, true, OrderStatus::PENDING, [ 'refunded' => true ] ],
+			'disputed charge does not block the retry' => [ WC_Stripe_Intent_Status::SUCCEEDED, true, true, 'success', false, true, OrderStatus::PENDING, [ 'disputed' => true ] ],
+			'settled, but the title cannot be read'    => [ WC_Stripe_Intent_Status::SUCCEEDED, true, true, 'success', true, false, OrderStatus::PROCESSING, [], true ],
+			// Settling only acts on an order whose payment method is the gateway's own, so the
+			// method's own ID must not be on the order before it is settled.
+			'non-card method also settles the order'   => [ WC_Stripe_Intent_Status::SUCCEEDED, true, true, 'success', true, false, OrderStatus::PROCESSING, [ 'payment_method_details' => [ 'type' => WC_Stripe_Payment_Methods::CASHAPP_PAY ] ] ],
+			// Stripe already took the payment, so an error here would invite the shopper to pay again.
+			'paid, but the order cannot be settled'    => [
+				WC_Stripe_Intent_Status::SUCCEEDED,
+				true,
+				true,
+				'success',
+				true,
+				false,
+				OrderStatus::PENDING,
+				[
+					'captured' => false,
+					'status'   => 'failed',
+				],
+				false,
+				true,
+			],
+		];
+	}
+
+	/**
+	 * An order that is already settled is not resumed by the next submission, so when its submitted
+	 * Checkout Session cannot be expired the cart must go: left in place, it would create a new
+	 * order and pay through the Session that is still open.
+	 */
+	public function test_process_payment_with_checkout_session_empties_cart_when_settled_order_session_stays_open() {
+		$this->enable_checkout_sessions();
+		wc_clear_notices();
+
+		$session_id = 'cs_test_settled_order_open_session';
+
+		$_POST['wc_stripe_checkout_session_id'] = $session_id;
+		$_POST['payment_method']                = WC_Stripe_UPE_Payment_Gateway::ID;
+		$_POST['wc-stripe-payment-method']      = WC_Stripe_UPE_Payment_Gateway::ID;
+
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );
+		$order->set_status( OrderStatus::PROCESSING );
+		$order->save();
+
+		$this->store_checkout_session_context_for_order( $session_id, $order );
+		// An open Session with no expire response mocked: the expire request fails.
+		$this->mock_checkout_session_retrieval( $session_id, 'open' );
+		WC()->cart->add_to_cart( WC_Helper_Product::create_simple_product()->get_id() );
+
+		try {
+			$result        = $this->mock_gateway->process_payment( $order->get_id() );
+			$cart_is_empty = WC()->cart->is_empty();
+		} finally {
+			WC_Stripe_Checkout_Session_Context::delete_context( $session_id );
+			WC()->cart->empty_cart();
+			$_POST = [];
+			wc_clear_notices();
+		}
+
+		$this->assertSame( 'failure', $result['result'] );
+		$this->assertTrue( $cart_is_empty );
 	}
 
 	/**
@@ -2938,11 +3791,536 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 */
 	public function provide_unretireable_checkout_session_states(): array {
 		return [
-			'complete Session'        => [ 'complete', null, false ],
 			'malformed Session'       => [ null, null, false ],
 			'retrieval failure'       => [ null, null, true ],
 			'expiration failure'      => [ 'open', null, false ],
 			'expiration wrong status' => [ 'open', 'complete', false ],
+		];
+	}
+
+	/**
+	 * Sets up an order whose earlier Checkout Session is stored on it, and the $_POST vars for the next attempt.
+	 *
+	 * @param string $attempt        One of 'new_card', 'saved_card' or 'checkout_session'.
+	 * @param string $old_session_id The Checkout Session stored on the order.
+	 * @param string $new_session_id The Checkout Session submitted by a 'checkout_session' attempt.
+	 * @return WC_Order
+	 */
+	private function create_order_with_earlier_checkout_session( string $attempt, string $old_session_id, string $new_session_id ): WC_Order {
+		$this->enable_checkout_sessions();
+
+		if ( 'saved_card' === $attempt ) {
+			$this->set_postvars_for_saved_payment_method();
+		} else {
+			$_POST = [
+				'payment_method'           => WC_Stripe_UPE_Payment_Gateway::ID,
+				'wc-stripe-payment-method' => 'new_card' === $attempt ? 'pm_mock' : WC_Stripe_UPE_Payment_Gateway::ID,
+			];
+		}
+
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );
+		$order->set_status( OrderStatus::PENDING );
+		$order->save();
+
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_checkout_session_id( $order, $old_session_id );
+		$order->save();
+		$this->store_checkout_session_context_for_order( $old_session_id, $order, [ 'order_id' => $order->get_id() ] );
+
+		if ( 'checkout_session' === $attempt ) {
+			$_POST['wc_stripe_checkout_session_id'] = $new_session_id;
+			$this->store_checkout_session_context_for_order( $new_session_id, $order );
+		}
+
+		return $order;
+	}
+
+	/**
+	 * Mocks Stripe's answers for the earlier Checkout Session and its PaymentIntent.
+	 *
+	 * @param string      $session_id     The earlier Checkout Session ID.
+	 * @param string      $session_status The session status, or 'missing' when Stripe doesn't know the session.
+	 * @param string      $payment_status The session payment status.
+	 * @param string|null $intent_status  The PaymentIntent status, or null when retrieving it fails.
+	 * @return ArrayObject One entry per request for the earlier session.
+	 */
+	private function mock_earlier_checkout_session( string $session_id, string $session_status, string $payment_status, ?string $intent_status ): ArrayObject {
+		$session_requests = new ArrayObject();
+		$this->mock_gateway->method( 'stripe_request' )->willReturnCallback(
+			function ( $path ) use ( $session_id, $session_status, $payment_status, $intent_status, $session_requests ) {
+				if ( 'checkout/sessions/' . $session_id === $path ) {
+					$session_requests[] = $path;
+				}
+
+				if ( 'checkout/sessions/' . $session_id === $path && 'missing' === $session_status ) {
+					return (object) [ 'error' => (object) [ 'code' => 'resource_missing' ] ];
+				}
+
+				if ( 'checkout/sessions/' . $session_id === $path ) {
+					return (object) [
+						'id'             => $session_id,
+						'status'         => $session_status,
+						'payment_status' => $payment_status,
+						'payment_intent' => 'pi_earlier',
+					];
+				}
+
+				if ( 'payment_intents/pi_earlier' === $path ) {
+					if ( null === $intent_status ) {
+						throw new WC_Stripe_Exception( 'retrieve failed' );
+					}
+
+					return (object) [
+						'id'     => 'pi_earlier',
+						'status' => $intent_status,
+					];
+				}
+
+				return null;
+			}
+		);
+
+		return $session_requests;
+	}
+
+	/**
+	 * A completed Checkout Session whose payment may still succeed must block any new payment for the order.
+	 * Otherwise the new attempt replaces the stored session ID, the earlier payment can no longer be
+	 * matched to the order, and the customer is charged twice.
+	 *
+	 * @dataProvider provide_blocked_retries_after_completed_checkout_session
+	 *
+	 * @param string      $attempt        The kind of new payment attempt.
+	 * @param string      $payment_status The earlier session's payment status.
+	 * @param string|null $intent_status  The earlier PaymentIntent status, or null when retrieving it fails.
+	 */
+	public function test_new_payment_is_blocked_while_earlier_checkout_session_may_be_paid( string $attempt, string $payment_status, ?string $intent_status ) {
+		$old_session_id   = 'cs_test_earlier';
+		$new_session_id   = 'cs_test_retry';
+		$order            = $this->create_order_with_earlier_checkout_session( $attempt, $old_session_id, $new_session_id );
+		$session_requests = $this->mock_earlier_checkout_session( $old_session_id, 'complete', $payment_status, $intent_status );
+
+		$this->mock_gateway->intent_controller
+			->expects( $this->never() )
+			->method( 'create_and_confirm_payment_intent' );
+
+		try {
+			$result = $this->mock_gateway->process_payment( $order->get_id() );
+		} finally {
+			WC_Stripe_Checkout_Session_Context::delete_context( $old_session_id );
+			WC_Stripe_Checkout_Session_Context::delete_context( $new_session_id );
+			$_POST = [];
+		}
+
+		$notices = wc_get_notices( 'notice' );
+		$errors  = wc_get_notices( 'error' );
+		wc_clear_notices();
+
+		$this->assertSame( 'failure', $result['result'] );
+		$this->assertEmpty( $errors );
+		$this->assertCount( 1, $notices );
+		$this->assertStringStartsWith( 'A payment for this order is already being processed', $notices[0]['notice'] );
+
+		$processed_order = wc_get_order( $order->get_id() );
+		$this->assertSame( OrderStatus::PENDING, $processed_order->get_status() );
+		$this->assertSame( $old_session_id, WC_Stripe_Order_Helper::get_instance()->get_stripe_checkout_session_id( $processed_order ) );
+
+		// Debug logs are often off, so the order note is how the merchant learns why the attempt didn't charge.
+		$notes = wc_get_order_notes( [ 'order_id' => $order->get_id() ] );
+		$this->assertSame(
+			'Stripe: a new payment attempt was blocked because the payment for Checkout Session cs_test_earlier is still processing or already paid. The customer was not charged again.',
+			$notes[0]->content
+		);
+		$this->assertCount( 1, $session_requests, 'The earlier session must be retrieved from Stripe only once.' );
+	}
+
+	/**
+	 * @return array<string,array{string,string,string|null}>
+	 */
+	public function provide_blocked_retries_after_completed_checkout_session(): array {
+		return [
+			'new card, earlier payment processing'    => [ 'new_card', 'unpaid', 'processing' ],
+			'saved card, earlier payment processing'  => [ 'saved_card', 'unpaid', 'processing' ],
+			'new session, earlier payment processing' => [ 'checkout_session', 'unpaid', 'processing' ],
+			'new session, earlier session paid'       => [ 'checkout_session', 'paid', 'succeeded' ],
+			'new card, earlier payment needs action'  => [ 'new_card', 'unpaid', 'requires_action' ],
+			'saved card, earlier payment uncaptured'  => [ 'saved_card', 'unpaid', 'requires_capture' ],
+		];
+	}
+
+	/**
+	 * When Stripe can't tell whether the earlier payment failed, the new attempt is blocked with an error
+	 * rather than the "already being processed" notice, which could mislead the shopper.
+	 *
+	 * @dataProvider provide_unknown_earlier_checkout_session_payments
+	 *
+	 * @param string $attempt        The kind of new payment attempt.
+	 * @param mixed  $intent_response What Stripe returns for the earlier PaymentIntent, or 'throw'.
+	 * @param string $intent_id      The PaymentIntent ID on the earlier session.
+	 */
+	public function test_new_payment_fails_closed_when_earlier_checkout_session_payment_is_unknown( string $attempt, $intent_response, string $intent_id ) {
+		$old_session_id = 'cs_test_earlier';
+		$new_session_id = 'cs_test_retry';
+		$order          = $this->create_order_with_earlier_checkout_session( $attempt, $old_session_id, $new_session_id );
+
+		$this->mock_gateway->method( 'stripe_request' )->willReturnCallback(
+			function ( $path ) use ( $old_session_id, $intent_response, $intent_id ) {
+				if ( 'checkout/sessions/' . $old_session_id === $path ) {
+					return (object) [
+						'id'             => $old_session_id,
+						'status'         => 'complete',
+						'payment_status' => 'unpaid',
+						'payment_intent' => $intent_id,
+					];
+				}
+
+				if ( 'payment_intents/pi_earlier' === $path && 'throw' === $intent_response ) {
+					throw new WC_Stripe_Exception( 'retrieve failed' );
+				}
+
+				return 'payment_intents/pi_earlier' === $path ? $intent_response : null;
+			}
+		);
+
+		$this->mock_gateway->intent_controller
+			->expects( $this->never() )
+			->method( 'create_and_confirm_payment_intent' );
+
+		try {
+			$result = $this->mock_gateway->process_payment( $order->get_id() );
+		} finally {
+			WC_Stripe_Checkout_Session_Context::delete_context( $old_session_id );
+			WC_Stripe_Checkout_Session_Context::delete_context( $new_session_id );
+			$_POST = [];
+		}
+
+		$notices = wc_get_notices( 'notice' );
+		$errors  = wc_get_notices( 'error' );
+		wc_clear_notices();
+
+		$this->assertSame( 'failure', $result['result'] );
+		$this->assertEmpty( $notices );
+		$this->assertCount( 1, $errors );
+		$this->assertStringContainsString( WC_Stripe_Checkout_Session_Context::get_unavailable_message(), $errors[0]['notice'] );
+
+		$processed_order = wc_get_order( $order->get_id() );
+		$this->assertSame( OrderStatus::PENDING, $processed_order->get_status() );
+		$this->assertSame( $old_session_id, WC_Stripe_Order_Helper::get_instance()->get_stripe_checkout_session_id( $processed_order ) );
+	}
+
+	/**
+	 * @return array<string,array{string,mixed,string}>
+	 */
+	public function provide_unknown_earlier_checkout_session_payments(): array {
+		$stripe_error = (object) [ 'error' => (object) [ 'message' => 'No such payment_intent' ] ];
+
+		return [
+			'new card, intent request throws'      => [ 'new_card', 'throw', 'pi_earlier' ],
+			'new card, intent request fails'       => [ 'new_card', new WP_Error( 'http_request_failed', 'timeout' ), 'pi_earlier' ],
+			'saved card, Stripe returns an error'  => [ 'saved_card', $stripe_error, 'pi_earlier' ],
+			'new session, Stripe returns an error' => [ 'checkout_session', $stripe_error, 'pi_earlier' ],
+			'new session, session has no intent'   => [ 'checkout_session', null, '' ],
+		];
+	}
+
+	/**
+	 * A card retry may go ahead once the earlier session can no longer be paid, and it unlinks that session first.
+	 * An open session is expired, a completed one counts only when its payment failed, and one that Stripe no
+	 * longer knows (after switching modes or accounts) must not block the order for good.
+	 *
+	 * @dataProvider provide_card_retries_after_unpayable_checkout_session
+	 *
+	 * @param string $attempt        The kind of card retry.
+	 * @param string $session_state  One of 'open', 'failed' or 'missing'.
+	 */
+	public function test_card_retry_replaces_earlier_checkout_session_that_cannot_be_paid( string $attempt, string $session_state ) {
+		$old_session_id = 'cs_test_earlier';
+		$order          = $this->create_order_with_earlier_checkout_session( $attempt, $old_session_id, '' );
+
+		if ( 'failed' !== $session_state ) {
+			$session_requests = $this->mock_earlier_checkout_session( $old_session_id, $session_state, 'unpaid', null );
+		} else {
+			$session_requests = $this->mock_earlier_checkout_session( $old_session_id, 'complete', 'unpaid', WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD );
+		}
+
+		$expire_requested = false;
+		$pre_http_filter  = function ( $return_value, $parsed_args, $url ) use ( $old_session_id, &$expire_requested ) {
+			if ( WC_Stripe_API::ENDPOINT . 'checkout/sessions/' . $old_session_id . '/expire' !== $url ) {
+				return $return_value;
+			}
+
+			$expire_requested = true;
+			return [
+				'response' => [
+					'code'    => 200,
+					'message' => 'OK',
+				],
+				'body'     => wp_json_encode(
+					[
+						'id'     => $old_session_id,
+						'status' => 'expired',
+					]
+				),
+			];
+		};
+		add_filter( 'pre_http_request', $pre_http_filter, 10, 3 );
+
+		try {
+			$this->mock_gateway->process_payment( $order->get_id() );
+		} catch ( Exception $e ) {
+			// The rest of the card flow is not mocked here; only the retirement decision matters.
+			unset( $e );
+		} finally {
+			remove_filter( 'pre_http_request', $pre_http_filter );
+			$_POST = [];
+		}
+
+		$notices = wc_get_notices( 'notice' );
+		$errors  = wc_get_notices( 'error' );
+		wc_clear_notices();
+
+		$this->assertEmpty( $notices, 'A retry after the earlier session can no longer be paid must not be turned away.' );
+		foreach ( $errors as $error ) {
+			$this->assertStringNotContainsString( WC_Stripe_Checkout_Session_Context::get_unavailable_message(), $error['notice'] );
+		}
+		$this->assertSame( 'open' === $session_state, $expire_requested );
+		$this->assertCount( 1, $session_requests, 'The earlier session must be retrieved from Stripe only once.' );
+		$this->assertSame( '', (string) WC_Stripe_Order_Helper::get_instance()->get_stripe_checkout_session_id( wc_get_order( $order->get_id() ) ) );
+		$this->assertNull( WC_Stripe_Checkout_Session_Context::get_context( $old_session_id ) );
+	}
+
+	/**
+	 * @return array<string,array{string,string}>
+	 */
+	public function provide_card_retries_after_unpayable_checkout_session(): array {
+		return [
+			'new card, earlier session open'      => [ 'new_card', 'open' ],
+			'saved card, earlier session open'    => [ 'saved_card', 'open' ],
+			'new card, earlier payment failed'    => [ 'new_card', 'failed' ],
+			'saved card, earlier payment failed'  => [ 'saved_card', 'failed' ],
+			'new card, earlier session missing'   => [ 'new_card', 'missing' ],
+			'saved card, earlier session missing' => [ 'saved_card', 'missing' ],
+		];
+	}
+
+	/**
+	 * Expiring the earlier session makes Stripe send `checkout.session.expired`, often before it answers the
+	 * expire request. That webhook must not cancel the order the new attempt is paying for: a payment through
+	 * the new session would then land on a cancelled order, which its own webhook refuses to settle.
+	 *
+	 * The webhook runs inside the faked expire request, which is the earliest point Stripe can deliver it.
+	 */
+	public function test_expired_webhook_during_retirement_does_not_cancel_the_order() {
+		// set_up() stubs the order payment lock for the whole class, but this race is decided by the real lock.
+		// The next set_up() puts the stub back.
+		WC_Stripe_Order_Helper::set_instance( null );
+
+		$old_session_id = 'cs_test_earlier';
+		$new_session_id = 'cs_test_retry';
+		$order          = $this->create_order_with_earlier_checkout_session( 'checkout_session', $old_session_id, $new_session_id );
+		$this->mock_earlier_checkout_session( $old_session_id, 'open', 'unpaid', null );
+
+		$expired_event   = (object) [
+			'type' => 'checkout.session.expired',
+			'data' => (object) [ 'object' => (object) [ 'id' => $old_session_id ] ],
+		];
+		$pre_http_filter = function ( $return_value, $parsed_args, $url ) use ( $old_session_id, $expired_event ) {
+			if ( WC_Stripe_API::ENDPOINT . 'checkout/sessions/' . $old_session_id . '/expire' !== $url ) {
+				return $return_value;
+			}
+
+			( new WC_Stripe_Webhook_Handler() )->process_checkout_session_failure( $expired_event );
+
+			return [
+				'response' => [
+					'code'    => 200,
+					'message' => 'OK',
+				],
+				'body'     => wp_json_encode(
+					[
+						'id'     => $old_session_id,
+						'status' => 'expired',
+					]
+				),
+			];
+		};
+		add_filter( 'pre_http_request', $pre_http_filter, 10, 3 );
+
+		try {
+			$result = $this->mock_gateway->process_payment( $order->get_id() );
+		} finally {
+			remove_filter( 'pre_http_request', $pre_http_filter );
+			WC_Stripe_Checkout_Session_Context::delete_context( $new_session_id );
+			wc_clear_notices();
+			$_POST = [];
+		}
+
+		$processed_order = wc_get_order( $order->get_id() );
+		$this->assertSame( 'success', $result['result'] );
+		$this->assertSame( OrderStatus::PENDING, $processed_order->get_status() );
+		$this->assertSame( $new_session_id, WC_Stripe_Order_Helper::get_instance()->get_stripe_checkout_session_id( $processed_order ) );
+	}
+
+	/**
+	 * Only proof that the stored session can't take a payment on this store unlinks it. Any other Stripe
+	 * error, or a live session Stripe can't find (test keys, or another live account), keeps it linked
+	 * and blocks the new attempt.
+	 *
+	 * @dataProvider provide_earlier_checkout_sessions_not_proven_missing
+	 *
+	 * @param string $attempt        The kind of new payment attempt.
+	 * @param string $old_session_id The Checkout Session stored on the order.
+	 * @param string $error_code     The error code Stripe returns for that session, or '' for no answer at all (null).
+	 * @param bool   $test_mode      Whether the store is in test mode.
+	 */
+	public function test_new_payment_keeps_earlier_checkout_session_not_proven_missing( string $attempt, string $old_session_id, string $error_code, bool $test_mode ) {
+		$new_session_id = 'cs_test_retry';
+		$order          = $this->create_order_with_earlier_checkout_session( $attempt, $old_session_id, $new_session_id );
+
+		$settings             = WC_Stripe_Helper::get_stripe_settings();
+		$settings['testmode'] = $test_mode ? 'yes' : 'no';
+		WC_Stripe_Helper::update_main_stripe_settings( $settings );
+
+		$session_requests = 0;
+		$this->mock_gateway->method( 'stripe_request' )->willReturnCallback(
+			function ( $path ) use ( $old_session_id, $error_code, &$session_requests ) {
+				if ( 'checkout/sessions/' . $old_session_id !== $path ) {
+					return null;
+				}
+
+				++$session_requests;
+				return '' === $error_code ? null : (object) [ 'error' => (object) [ 'code' => $error_code ] ];
+			}
+		);
+
+		$this->mock_gateway->intent_controller
+			->expects( $this->never() )
+			->method( 'create_and_confirm_payment_intent' );
+
+		try {
+			$result = $this->mock_gateway->process_payment( $order->get_id() );
+		} finally {
+			WC_Stripe_Checkout_Session_Context::delete_context( $old_session_id );
+			WC_Stripe_Checkout_Session_Context::delete_context( $new_session_id );
+			$_POST = [];
+		}
+
+		$errors = wc_get_notices( 'error' );
+		wc_clear_notices();
+
+		$this->assertSame( 'failure', $result['result'] );
+		$this->assertCount( 1, $errors );
+		$this->assertStringContainsString( WC_Stripe_Checkout_Session_Context::get_unavailable_message(), $errors[0]['notice'] );
+		$this->assertSame( $old_session_id, WC_Stripe_Order_Helper::get_instance()->get_stripe_checkout_session_id( wc_get_order( $order->get_id() ) ) );
+		// Each lookup can count against the invalid API key threshold, so an unclear answer must not trigger a second one.
+		$this->assertSame( 1, $session_requests );
+	}
+
+	/**
+	 * @return array<string,array{string,string,string,bool}>
+	 */
+	public function provide_earlier_checkout_sessions_not_proven_missing(): array {
+		return [
+			'new card, other Stripe error'           => [ 'new_card', 'cs_test_earlier', 'rate_limit', false ],
+			'new session, other Stripe error'        => [ 'checkout_session', 'cs_test_earlier', 'rate_limit', false ],
+			'saved card, live session in test mode'  => [ 'saved_card', 'cs_live_earlier', 'resource_missing', true ],
+			'new session, live session in test mode' => [ 'checkout_session', 'cs_live_earlier', 'resource_missing', true ],
+			'saved card, no answer from Stripe'      => [ 'saved_card', 'cs_test_earlier', '', false ],
+			'new card, other live account'           => [ 'new_card', 'cs_live_earlier', 'resource_missing', false ],
+		];
+	}
+
+	/**
+	 * Resubmitting the session that is already stored on the order must not look it up, expire or unlink it.
+	 */
+	public function test_resubmitting_the_stored_checkout_session_skips_retirement() {
+		$session_id = 'cs_test_same';
+		$order      = $this->create_order_with_earlier_checkout_session( 'checkout_session', $session_id, $session_id );
+
+		$requested_paths = [];
+		$this->mock_gateway->method( 'stripe_request' )->willReturnCallback(
+			function ( $path ) use ( &$requested_paths ) {
+				$requested_paths[] = $path;
+				return null;
+			}
+		);
+
+		try {
+			$result = $this->mock_gateway->process_payment( $order->get_id() );
+		} finally {
+			WC_Stripe_Checkout_Session_Context::delete_context( $session_id );
+			wc_clear_notices();
+			$_POST = [];
+		}
+
+		// Without a successful result, the assertions below would also pass for a submission rejected before retirement.
+		$this->assertSame( 'success', $result['result'] );
+		$this->assertNotContains( 'checkout/sessions/' . $session_id, $requested_paths );
+		$this->assertSame( $session_id, WC_Stripe_Order_Helper::get_instance()->get_stripe_checkout_session_id( wc_get_order( $order->get_id() ) ) );
+	}
+
+	/**
+	 * A new Checkout Session may replace the stored one once that one can no longer be paid: an open
+	 * session is expired first, and a completed one is replaced only when its payment failed.
+	 *
+	 * @dataProvider provide_replaceable_earlier_checkout_sessions
+	 *
+	 * @param string      $session_status The earlier session's status.
+	 * @param string|null $intent_status  The earlier PaymentIntent status.
+	 * @param bool        $should_expire  Whether the earlier session must be expired.
+	 */
+	public function test_new_checkout_session_replaces_earlier_session_that_cannot_be_paid( string $session_status, ?string $intent_status, bool $should_expire ) {
+		$old_session_id = 'cs_test_earlier';
+		$new_session_id = 'cs_test_retry';
+		$order          = $this->create_order_with_earlier_checkout_session( 'checkout_session', $old_session_id, $new_session_id );
+		$this->mock_earlier_checkout_session( $old_session_id, $session_status, 'unpaid', $intent_status );
+
+		$session_expired = false;
+		$pre_http_filter = function ( $return_value, $parsed_args, $url ) use ( $old_session_id, &$session_expired ) {
+			if ( WC_Stripe_API::ENDPOINT . 'checkout/sessions/' . $old_session_id . '/expire' !== $url ) {
+				return $return_value;
+			}
+
+			$session_expired = true;
+			return [
+				'response' => [
+					'code'    => 200,
+					'message' => 'OK',
+				],
+				'body'     => wp_json_encode(
+					[
+						'id'     => $old_session_id,
+						'status' => 'expired',
+					]
+				),
+			];
+		};
+		add_filter( 'pre_http_request', $pre_http_filter, 10, 3 );
+
+		try {
+			$result = $this->mock_gateway->process_payment( $order->get_id() );
+		} finally {
+			remove_filter( 'pre_http_request', $pre_http_filter );
+			WC_Stripe_Checkout_Session_Context::delete_context( $new_session_id );
+			$_POST = [];
+		}
+
+		$this->assertSame( 'success', $result['result'] );
+		$this->assertSame( $should_expire, $session_expired );
+		$this->assertSame( $new_session_id, WC_Stripe_Order_Helper::get_instance()->get_stripe_checkout_session_id( wc_get_order( $order->get_id() ) ) );
+		$this->assertNull( WC_Stripe_Checkout_Session_Context::get_context( $old_session_id ) );
+	}
+
+	/**
+	 * @return array<string,array{string,string|null,bool}>
+	 */
+	public function provide_replaceable_earlier_checkout_sessions(): array {
+		return [
+			'open session is expired'                => [ 'open', null, true ],
+			'completed session with failed payment'  => [ 'complete', WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD, false ],
+			'completed session with canceled intent' => [ 'complete', WC_Stripe_Intent_Status::CANCELED, false ],
+			'expired session'                        => [ 'expired', null, false ],
+			'session missing on the account'         => [ 'missing', null, false ],
 		];
 	}
 
@@ -2958,6 +4336,8 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 * @param string $payment_method_type The UPE payment method type selected at checkout.
 	 */
 	public function test_process_payment_with_checkout_session_persists_save_flag_without_session_update( string $payment_method_type ) {
+		$this->enable_checkout_sessions();
+
 		$session_id = 'cs_test_save_' . $payment_method_type;
 
 		$_POST['wc_stripe_checkout_session_id'] = $session_id;
@@ -3773,7 +5153,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$this->mock_gateway
 			->expects( $this->once() )
-			->method( 'update_saved_payment_method' )
+			->method( 'update_saved_payment_method_address' )
 			->with(
 				$this->equalTo( $payment_method_id ),
 				$this->callback(
@@ -3810,6 +5190,333 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$this->assertEquals( $customer_id, $order_helper->get_stripe_customer_id( $final_order ) );
 		$this->assertEquals( $payment_method_id, $order_helper->get_stripe_source_id( $final_order ) );
 		$this->assertMatchesRegularExpression( '/Charge ID: ch_mock/', $note->content );
+		$this->assertFalse( get_option( $this->get_payment_method_lock_option_name( $payment_method_id ), false ) );
+	}
+
+	/**
+	 * A different order using the same PaymentMethod must not update its address or create an intent
+	 * while the first order can still be confirmed with that address.
+	 */
+	public function test_process_payment_with_saved_method_rejects_concurrent_reuse() {
+		$token = $this->set_postvars_for_saved_payment_method();
+
+		$_POST['payment_method']           = 'stripe';
+		$_POST['wc-stripe-payment-method'] = 'pm_mock';
+
+		$order             = WC_Helper_Order::create_order();
+		$payment_method_id = $token->get_token();
+		$lock_option       = $this->get_payment_method_lock_option_name( $payment_method_id );
+		$existing_owner    = time() . ':other-order';
+
+		add_option( $lock_option, $existing_owner, '', false );
+
+		$this->mock_gateway->intent_controller
+			->expects( $this->never() )
+			->method( 'create_and_confirm_payment_intent' );
+
+		$this->mock_gateway
+			->expects( $this->once() )
+			->method( 'get_stripe_customer_id' )
+			->willReturn( 'cus_mock' );
+
+		$this->mock_gateway
+			->expects( $this->never() )
+			->method( 'update_saved_payment_method_address' );
+
+		$response     = $this->mock_gateway->process_payment( $order->get_id() );
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+
+		$this->assertSame( 'failure', $response['result'] );
+		// Classic checkout shows only notices, so the reason must be added as one.
+		$this->assertSame( 1, wc_notice_count( 'error' ) );
+		$this->assertSame( $existing_owner, get_option( $lock_option ) );
+		$this->assertEmpty( $order_helper->get_order_existing_payment_lock( $order ) );
+		$this->assertSame( OrderStatus::PENDING, wc_get_order( $order->get_id() )->get_status() );
+	}
+
+	/**
+	 * A subscription payment-method change that needs confirmation must persist the
+	 * SetupIntent ID before redirecting, so the return request can match it.
+	 */
+	public function test_change_subscription_payment_persists_setup_intent_id_before_redirect(): void {
+		$subscription = new WC_Subscription( WC_Helper_Order::create_order()->get_id() );
+		$subscription->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );
+		$subscription->save();
+
+		$previous_wcs_get_subscription          = WC_Subscriptions::$wcs_get_subscription;
+		WC_Subscriptions::$wcs_get_subscription = function () use ( $subscription ) {
+			return $subscription;
+		};
+
+		$gateway = $this->getMockBuilder( WC_Stripe_UPE_Payment_Gateway::class )
+			->onlyMethods( [ 'prepare_payment_information_from_request', 'validate_selected_payment_method_type', 'stripe_request', 'process_setup_intent_for_order', 'get_redirect_url', 'get_return_url' ] )
+			->getMock();
+		$gateway->method( 'prepare_payment_information_from_request' )->willReturn(
+			[
+				'payment_method'               => 'pm_mock',
+				'selected_payment_type'        => WC_Stripe_Payment_Methods::CARD,
+				'payment_method_details'       => (object) [
+					'id'   => 'pm_mock',
+					'type' => 'card',
+				],
+				'save_payment_method_to_store' => false,
+				'customer'                     => 'cus_mock',
+				'token'                        => false,
+			]
+		);
+		$gateway->method( 'stripe_request' )->willReturn(
+			(object) [
+				'id'   => 'pm_mock',
+				'type' => 'card',
+			]
+		);
+		$gateway->method( 'process_setup_intent_for_order' )->willReturn(
+			(object) [
+				'id'     => 'seti_mock',
+				'status' => WC_Stripe_Intent_Status::REQUIRES_ACTION,
+			]
+		);
+		$gateway->method( 'get_return_url' )->willReturn( 'https://example.org/return' );
+		$gateway->method( 'get_redirect_url' )->willReturn( 'https://example.org/confirm' );
+
+		// Intercept wp_safe_redirect so exit() is never reached and the assertions can run.
+		add_filter(
+			'wp_redirect',
+			function () {
+				throw new \RuntimeException( 'redirect_intercepted' );
+			}
+		);
+
+		try {
+			$gateway->process_change_subscription_payment_with_deferred_intent( $subscription->get_id() );
+			$this->fail( 'Expected the confirmation redirect' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertSame( 'redirect_intercepted', $e->getMessage() );
+		} finally {
+			remove_all_filters( 'wp_redirect' );
+			WC_Subscriptions::$wcs_get_subscription = $previous_wcs_get_subscription;
+		}
+
+		$this->assertSame( 'seti_mock', WC_Stripe_Order_Helper::get_instance()->get_stripe_setup_intent_id( $subscription ) );
+	}
+
+	/**
+	 * A stale PaymentMethod lock must be reclaimed so an abandoned request does not block checkout.
+	 */
+	public function test_process_payment_with_saved_method_reclaims_stale_lock() {
+		$token = $this->set_postvars_for_saved_payment_method();
+
+		$_POST['payment_method']           = 'stripe';
+		$_POST['wc-stripe-payment-method'] = 'pm_mock';
+
+		$order             = WC_Helper_Order::create_order();
+		$payment_method_id = $token->get_token();
+		$lock_option       = $this->get_payment_method_lock_option_name( $payment_method_id );
+		$lock_ttl          = WC_Stripe_Test_Helper::get_class_const_value( WC_Stripe_UPE_Payment_Gateway::class, 'PAYMENT_METHOD_LOCK_TTL', 'int' );
+		$stale_owner       = ( time() - $lock_ttl - 1 ) . ':abandoned-request';
+
+		add_option( $lock_option, $stale_owner, '', false );
+
+		list( $amount ) = $this->get_order_details( $order );
+
+		$payment_intent_mock = (object) array_merge(
+			self::MOCK_CARD_PAYMENT_INTENT_TEMPLATE,
+			[
+				'amount'         => $amount,
+				'payment_method' => $payment_method_id,
+				'charges'        => (object) [
+					'data' => [
+						(object) [
+							'id'       => 'ch_mock',
+							'captured' => true,
+							'status'   => 'succeeded',
+						],
+					],
+				],
+			]
+		);
+
+		$this->mock_gateway->intent_controller
+			->expects( $this->once() )
+			->method( 'create_and_confirm_payment_intent' )
+			->willReturn( $payment_intent_mock );
+
+		$this->mock_gateway
+			->method( 'get_stripe_customer_id' )
+			->willReturn( 'cus_mock' );
+
+		$this->mock_gateway
+			->expects( $this->once() )
+			->method( 'update_saved_payment_method_address' )
+			->with(
+				$this->equalTo( $payment_method_id ),
+				$this->callback(
+					function () use ( $lock_option, $stale_owner ) {
+						$this->assertNotSame( $stale_owner, get_option( $lock_option ) );
+						return true;
+					}
+				)
+			);
+
+		$this->mock_gateway
+			->method( 'get_latest_charge_from_intent' )
+			->willReturn(
+				(object) [
+					'id'       => 'ch_mock',
+					'captured' => true,
+					'status'   => 'succeeded',
+				]
+			);
+
+		$response = $this->mock_gateway->process_payment( $order->get_id() );
+
+		$this->assertSame( 'success', $response['result'] );
+		$this->assertFalse( get_option( $lock_option, false ) );
+	}
+
+	/**
+	 * When intent creation throws, the saved PaymentMethod lock must still be released.
+	 */
+	public function test_process_payment_with_saved_method_releases_lock_when_intent_creation_throws() {
+		$token = $this->set_postvars_for_saved_payment_method();
+
+		$_POST['payment_method']           = 'stripe';
+		$_POST['wc-stripe-payment-method'] = 'pm_mock';
+
+		$order             = WC_Helper_Order::create_order();
+		$payment_method_id = $token->get_token();
+		$lock_option       = $this->get_payment_method_lock_option_name( $payment_method_id );
+
+		$this->mock_gateway->method( 'get_stripe_customer_id' )->willReturn( 'cus_mock' );
+		$this->mock_gateway->method( 'update_saved_payment_method_address' );
+		$this->mock_gateway->intent_controller
+			->method( 'create_and_confirm_payment_intent' )
+			->willThrowException( new WC_Stripe_Exception( 'intent failed', 'intent failed' ) );
+
+		$response = $this->mock_gateway->process_payment( $order->get_id() );
+
+		$this->assertSame( 'failure', $response['result'] );
+		$this->assertFalse( get_option( $lock_option, false ) );
+	}
+
+	/**
+	 * The saved payment method address update must run before intent creation, so Stripe has the
+	 * address before the charge is confirmed.
+	 */
+	public function test_process_payment_with_saved_method_updates_address_before_intent_creation() {
+		$token = $this->set_postvars_for_saved_payment_method();
+
+		$_POST['payment_method']           = 'stripe';
+		$_POST['wc-stripe-payment-method'] = 'pm_mock';
+
+		$order             = WC_Helper_Order::create_order();
+		$payment_method_id = $token->get_token();
+		list( $amount )    = $this->get_order_details( $order );
+
+		$calls = [];
+
+		$this->mock_gateway->method( 'get_stripe_customer_id' )->willReturn( 'cus_mock' );
+		$this->mock_gateway
+			->method( 'update_saved_payment_method_address' )
+			->willReturnCallback(
+				function () use ( &$calls ) {
+					$calls[] = 'update_saved_payment_method_address';
+				}
+			);
+
+		$payment_intent_mock = (object) array_merge(
+			self::MOCK_CARD_PAYMENT_INTENT_TEMPLATE,
+			[
+				'amount'         => $amount,
+				'payment_method' => $payment_method_id,
+				'charges'        => (object) [
+					'data' => [
+						(object) [
+							'id'       => 'ch_mock',
+							'captured' => true,
+							'status'   => 'succeeded',
+						],
+					],
+				],
+			]
+		);
+
+		$this->mock_gateway->intent_controller
+			->method( 'create_and_confirm_payment_intent' )
+			->willReturnCallback(
+				function () use ( &$calls, $payment_intent_mock ) {
+					$calls[] = 'create_and_confirm_payment_intent';
+					return $payment_intent_mock;
+				}
+			);
+
+		$this->mock_gateway
+			->method( 'get_latest_charge_from_intent' )
+			->willReturn(
+				(object) [
+					'id'       => 'ch_mock',
+					'captured' => true,
+					'status'   => 'succeeded',
+				]
+			);
+
+		$response = $this->mock_gateway->process_payment( $order->get_id() );
+
+		$this->assertSame( 'success', $response['result'] );
+		$this->assertSame( [ 'update_saved_payment_method_address', 'create_and_confirm_payment_intent' ], $calls );
+	}
+
+	/**
+	 * Renewal cleanup must strip the Stripe setup intent, so it is not reused on renewal orders
+	 * where get_order_by_setup_intent_id() could otherwise match the renewal.
+	 */
+	public function test_delete_renewal_meta_removes_setup_intent_id() {
+		$order        = WC_Helper_Order::create_order();
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$order_helper->update_stripe_intent_id( $order, 'pi_mock' );
+		$order_helper->update_stripe_setup_intent_id( $order, 'seti_mock' );
+		$order->save();
+
+		$this->mock_gateway->delete_renewal_meta( $order );
+
+		// Reload from the database: WooCommerce Subscriptions does not save the renewal after this filter.
+		$stored_order = wc_get_order( $order->get_id() );
+		$this->assertEmpty( $order_helper->get_stripe_intent_id( $stored_order ) );
+		$this->assertEmpty( $order_helper->get_stripe_setup_intent_id( $stored_order ) );
+	}
+
+	/**
+	 * Data WooCommerce Subscriptions copies between a subscription and its orders must never carry
+	 * the setup intent ID, so a setup intent webhook cannot match and complete the new order.
+	 *
+	 * @param mixed $data     The data passed to the filter.
+	 * @param mixed $expected The data the filter should return.
+	 * @dataProvider provide_exclude_setup_intent_from_copied_data
+	 */
+	public function test_exclude_setup_intent_from_copied_data( $data, $expected ) {
+		$this->assertSame( $expected, $this->mock_gateway->exclude_setup_intent_from_copied_data( $data ) );
+	}
+
+	/**
+	 * Provides copied data with and without a setup intent ID.
+	 *
+	 * @return array
+	 */
+	public function provide_exclude_setup_intent_from_copied_data(): array {
+		return [
+			'setup intent removed, other meta kept' => [
+				[
+					'_stripe_setup_intent' => 'seti_mock',
+					'_stripe_customer_id'  => 'cus_mock',
+				],
+				[ '_stripe_customer_id' => 'cus_mock' ],
+			],
+			'no setup intent'                       => [
+				[ '_stripe_customer_id' => 'cus_mock' ],
+				[ '_stripe_customer_id' => 'cus_mock' ],
+			],
+			'not an array'                          => [ null, null ],
+		];
 	}
 
 	/**
@@ -3860,7 +5567,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$this->mock_gateway
 			->expects( $this->once() )
-			->method( 'update_saved_payment_method' )
+			->method( 'update_saved_payment_method_address' )
 			->with(
 				$this->equalTo( $payment_method_id ),
 				$this->callback(
@@ -3933,7 +5640,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$this->mock_gateway
 			->expects( $this->once() )
-			->method( 'update_saved_payment_method' )
+			->method( 'update_saved_payment_method_address' )
 			->with(
 				$this->equalTo( $payment_method_id ),
 				$this->callback(
@@ -4016,7 +5723,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$this->mock_gateway
 			->expects( $this->once() )
-			->method( 'update_saved_payment_method' )
+			->method( 'update_saved_payment_method_address' )
 			->with(
 				$this->equalTo( $payment_method_id ),
 				$this->callback(
@@ -4121,7 +5828,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$this->mock_gateway
 			->expects( $this->once() )
-			->method( 'update_saved_payment_method' )
+			->method( 'update_saved_payment_method_address' )
 			->with(
 				$this->equalTo( $payment_method_id ),
 				$this->callback(
@@ -4348,9 +6055,13 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 */
 
 	/**
-	 * Pre-order payment is successful.
+	 * Prepaid pre-orders require a usable charge before entering the pre-order lifecycle.
+	 *
+	 * @dataProvider provide_reused_intent_charge_states
+	 * @param array  $charge_properties Refund or dispute state of the charge.
+	 * @param string $expected_result Expected payment result.
 	 */
-	public function test_pre_order_payment_is_successful() {
+	public function test_pre_order_payment_charge_validation( array $charge_properties, string $expected_result ) {
 		$payment_intent_id = 'pi_mock';
 		$payment_method_id = 'pm_mock';
 		$customer_id       = 'cus_mock';
@@ -4408,19 +6119,28 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			->with( wc_get_order( $order_id ) )
 			->will( $this->returnValue( true ) );
 
-		$this->mock_gateway->expects( $this->once() )
+		$this->mock_gateway->expects( 'success' === $expected_result ? $this->once() : $this->never() )
 			->method( 'mark_order_as_pre_ordered' );
 
-		$charge = [
-			'id'                     => 'ch_mock',
-			'captured'               => true,
-			'status'                 => 'succeeded',
-			'payment_method_details' => $payment_method_mock,
-		];
+		$charge = array_merge(
+			[
+				'id'                     => 'ch_mock',
+				'captured'               => true,
+				'status'                 => 'succeeded',
+				'payment_method_details' => $payment_method_mock,
+			],
+			$charge_properties
+		);
 		$this->mock_gateway
-			->expects( $this->exactly( 2 ) )
+			->expects( $this->exactly( 'success' === $expected_result ? 3 : 2 ) )
 			->method( 'get_latest_charge_from_intent' )
 			->willReturn( $this->array_to_object( $charge ) );
+
+		if ( 'success' !== $expected_result ) {
+			$this->expectException( WC_Stripe_Exception::class );
+			$this->mock_gateway->process_order_for_confirmed_intent( $order, $payment_intent_id, false );
+			return;
+		}
 
 		$this->mock_gateway->process_upe_redirect_payment( $order_id, $payment_intent_id, false );
 
@@ -4653,6 +6373,91 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		do_action( 'woocommerce_admin_order_totals_after_total', $order->get_id() );
 	}
+
+	/**
+	 * Both deferred-intent paths must reject oversized totals without completing the order.
+	 *
+	 * @dataProvider provide_oversized_checkout_totals
+	 */
+	public function test_process_payment_rejects_oversized_total( string $total, bool $use_confirmation_token ): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_currency( 'USD' );
+		$order->set_total( $total );
+		$order->save();
+
+		$_POST                          = [
+			'payment_method'               => 'stripe',
+			'wc-stripe-payment-method'     => $use_confirmation_token ? '' : 'pm_mock',
+			'wc-stripe-confirmation-token' => $use_confirmation_token ? 'ctoken_mock' : '',
+		];
+		$this->mock_gateway->oc_enabled = $use_confirmation_token;
+		$this->mock_gateway->intent_controller->expects( $this->never() )->method( 'create_and_confirm_setup_intent' );
+		$this->mock_gateway->intent_controller
+			->expects( $this->never() )
+			->method( 'create_and_confirm_payment_intent' );
+
+		$response = $this->mock_gateway->process_payment( $order->get_id() );
+
+		$this->assertSame( 'failure', $response['result'] );
+		$this->assertSame( 1, wc_notice_count( 'error' ) );
+		$this->assertStringContainsString( 'The amount is too large to process with this payment method.', wc_get_notices( 'error' )[0]['notice'] );
+		$order = wc_get_order( $order->get_id() );
+		$this->assertFalse( $order->is_paid() );
+		$this->assertNull( $order->get_date_paid() );
+		$this->assertSame( '', $order->get_transaction_id() );
+		wc_clear_notices();
+	}
+
+	public function provide_oversized_checkout_totals(): array {
+		return [
+			'payment method, Stripe limit'     => [ '10000000000.00', false ],
+			'confirmation token, Stripe limit' => [ '10000000000.00', true ],
+			'payment method, zero wrap'        => [ '184467440737095520.00', false ],
+			'payment method, small wrap'       => [ '184467440737095600.00', false ],
+			'confirmation token, zero wrap'    => [ '184467440737095520.00', true ],
+			'confirmation token, small wrap'   => [ '184467440737095600.00', true ],
+		];
+	}
+
+	/**
+	 * The payment fragment refresh must remain usable before an oversized payment is rejected.
+	 *
+	 * @dataProvider provide_oversized_checkout_totals
+	 */
+	public function test_oversized_total_does_not_abort_payment_fragment( string $total, bool $oc_enabled ): void {
+		$this->set_stripe_account_data(
+			[
+				'country'          => 'US',
+				'default_currency' => 'usd',
+				'capabilities'     => [
+					'card_payments'   => 'active',
+					'klarna_payments' => 'active',
+				],
+			]
+		);
+		$this->mock_payment_method_configurations( [ 'card', 'klarna' ] );
+		WC()->cart->set_total( $total );
+		$gateway                   = WC_Stripe::get_instance()->get_main_stripe_gateway();
+		$original_oc_enabled       = $gateway->oc_enabled;
+		$gateway->oc_enabled       = $oc_enabled;
+		$gateways                  = WC()->payment_gateways()->payment_gateways();
+		$bacs_enabled              = $gateways['bacs']->enabled;
+		$gateways['bacs']->enabled = 'yes';
+
+		ob_start();
+		try {
+			woocommerce_checkout_payment();
+			$html = ob_get_contents();
+			$this->assertStringContainsString( 'payment_method_bacs', $html );
+			$this->assertStringContainsString( 'woocommerce-process-checkout-nonce', $html );
+		} finally {
+			ob_end_clean();
+			WC()->cart->empty_cart();
+			$gateway->oc_enabled       = $original_oc_enabled;
+			$gateways['bacs']->enabled = $bacs_enabled;
+		}
+	}
+
 	/**
 	 * Test for `process_payment` when the order has an existing payment intent attached.
 	 *
@@ -4687,6 +6492,24 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		);
 
 		$mock_payment_method = (object) self::MOCK_CARD_PAYMENT_METHOD_TEMPLATE;
+		$this->mock_gateway->method( 'get_latest_charge_from_intent' )->willReturnCallback(
+			static function ( $intent ) {
+				return $intent->charges->data[0];
+			}
+		);
+		$new_intent          = clone $mock_intent;
+		$new_intent->id      = 'pi_new';
+		$new_intent->charges = (object) [
+			'data' => [
+				(object) [
+					'id'       => 'ch_new',
+					'captured' => true,
+					'status'   => 'succeeded',
+					'refunded' => false,
+					'disputed' => false,
+				],
+			],
+		];
 
 		$_POST = [
 			'payment_method'           => 'stripe',
@@ -4900,30 +6723,44 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
-	 * Test that a successful payment intent is reused instead of creating a new one.
-	 * This prevents duplicate charges when the shopper retries a payment after
-	 * a successful charge but failed order completion.
+	 * A usable charge prevents double payment; a reversed charge must allow a new payment.
 	 *
+	 * @dataProvider provide_reused_intent_charge_states
+	 * @param array  $charge_properties Current refund or dispute state of the charge.
+	 * @param string $expected_result Whether the existing charge can settle the order.
 	 * @return void
 	 * @throws Exception If test fails.
 	 */
-	public function test_process_payment_reuses_successful_payment_intent() {
-		$customer_id = 'cus_mock';
-		$order       = WC_Helper_Order::create_order();
-		$order_id    = $order->get_id();
+	public function test_process_payment_reuses_successful_payment_intent( array $charge_properties, string $expected_result ) {
+		$customer_id  = 'cus_mock';
+		$order        = WC_Helper_Order::create_order();
+		$order_id     = $order->get_id();
+		$reuse_intent = 'success' === $expected_result;
+		$order->set_status( OrderStatus::FAILED );
+		$order->set_transaction_id( 'ch_reused' );
+		$order->update_meta_data( '_stripe_intent_id', 'pi_mock' );
+		if ( ! empty( $charge_properties['disputed'] ) ) {
+			WC_Stripe_Order_Helper::get_instance()->set_stripe_status_final( $order, true );
+		}
+		$order->save();
 
 		$mock_intent = (object) wp_parse_args(
 			[
 				'id'                   => 'pi_mock',
 				'payment_method'       => 'pm_mock',
 				'payment_method_types' => [ WC_Stripe_Payment_Methods::CARD ],
+				'amount'               => WC_Stripe_Helper::get_stripe_amount( $order->get_total(), $order->get_currency() ),
+				'currency'             => strtolower( $order->get_currency() ),
 				'charges'              => (object) [
 					'data' => [
-						(object) [
-							'id'       => $order_id,
-							'captured' => 'yes',
-							'status'   => 'succeeded',
-						],
+						(object) array_merge(
+							[
+								'id'       => 'ch_reused',
+								'captured' => true,
+								'status'   => 'succeeded',
+							],
+							$charge_properties
+						),
 					],
 				],
 				'status'               => WC_Stripe_Intent_Status::SUCCEEDED,
@@ -4932,6 +6769,24 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		);
 
 		$mock_payment_method = (object) self::MOCK_CARD_PAYMENT_METHOD_TEMPLATE;
+		$this->mock_gateway->method( 'get_latest_charge_from_intent' )->willReturnCallback(
+			static function ( $intent ) {
+				return $intent->charges->data[0];
+			}
+		);
+		$new_intent          = clone $mock_intent;
+		$new_intent->id      = 'pi_new';
+		$new_intent->charges = (object) [
+			'data' => [
+				(object) [
+					'id'       => 'ch_new',
+					'captured' => true,
+					'status'   => 'succeeded',
+					'refunded' => false,
+					'disputed' => false,
+				],
+			],
+		];
 
 		$_POST = [
 			'payment_method'           => 'stripe',
@@ -4940,7 +6795,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		// Mock that we find an existing successful intent on the order
 		$this->mock_gateway
-			->expects( $this->exactly( 1 ) )
+			->expects( $this->exactly( $reuse_intent ? 1 : 2 ) )
 			->method( 'get_intent_from_order' )
 			->willReturn( $mock_intent );
 
@@ -4957,10 +6812,17 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 				$mock_intent
 			);
 
-		// We should never try to create a new intent since we have a successful one
 		$this->mock_gateway->intent_controller
-			->expects( $this->never() )
-			->method( 'create_and_confirm_payment_intent' );
+			->expects( $reuse_intent ? $this->never() : $this->once() )
+			->method( 'create_and_confirm_payment_intent' )
+			->with(
+				$this->callback(
+					static function ( $information ) {
+						return 'pm_mock' === $information['payment_method'];
+					}
+				)
+			)
+			->willReturn( $new_intent );
 
 		$this->mock_gateway
 			->expects( $this->once() )
@@ -4969,8 +6831,45 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$response = $this->mock_gateway->process_payment( $order_id );
 
-		// Verify the response indicates success
-		$this->assertEquals( 'success', $response['result'] );
+		$this->assertSame( 'success', $response['result'] );
+		$final_order = wc_get_order( $order_id );
+		$this->assertTrue( $final_order->is_paid() );
+		$this->assertSame( $reuse_intent ? 'ch_reused' : 'ch_new', $final_order->get_transaction_id() );
+		$this->assertSame( $reuse_intent ? 'pi_mock' : 'pi_new', $final_order->get_meta( '_stripe_intent_id' ) );
+	}
+
+	/**
+	 * Provider for `test_process_payment_reuses_successful_payment_intent`.
+	 *
+	 * @since x.x.x
+	 * @return array
+	 */
+	public function provide_reused_intent_charge_states(): array {
+		return [
+			'valid charge'       => [
+				[
+					'refunded'        => false,
+					'amount_refunded' => 0,
+					'disputed'        => false,
+				],
+				'success',
+			],
+			'fully refunded'     => [
+				[
+					'refunded'        => true,
+					'amount_refunded' => 5000,
+				],
+				'failure',
+			],
+			'partially refunded' => [
+				[
+					'refunded'        => false,
+					'amount_refunded' => 100,
+				],
+				'success',
+			],
+			'disputed'           => [ [ 'disputed' => true ], 'failure' ],
+		];
 	}
 
 	/**
@@ -5075,10 +6974,6 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 * @throws Exception If test fails.
 	 */
 	public function test_process_payment_deferred_intent_with_co_branded_cc_and_preferred_brand() {
-		if ( ! WC_Stripe_Co_Branded_CC_Compatibility::is_wc_supported() ) {
-			$this->markTestSkipped( 'Test requires WooCommerce ' . WC_Stripe_Co_Branded_CC_Compatibility::MIN_WC_VERSION . ' or newer.' );
-		}
-
 		$token = $this->set_postvars_for_saved_payment_method();
 
 		$_POST['payment_method']           = 'stripe';
@@ -5132,7 +7027,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$this->mock_gateway
 			->expects( $this->once() )
-			->method( 'update_saved_payment_method' )
+			->method( 'update_saved_payment_method_address' )
 			->with(
 				$this->equalTo( $payment_method_id ),
 				$this->callback(
@@ -5330,6 +7225,118 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$this->assertIsArray( $response );
 		$this->assertEquals( 'success', $response['result'] );
+	}
+
+	/**
+	 * Manual capture must follow the confirmation token's real payment type, not the
+	 * posted payment method, across classic, express, and optimized checkout.
+	 *
+	 * @since x.x.x
+	 * @dataProvider provide_confirmation_token_capture_requests
+	 */
+	public function test_confirmation_token_capture_request( $optimized_checkout, $payment_method, $express_type, $token_type, $capture_setting ) {
+		PMC_Test_Helper::enable_pmc( true );
+		$this->mock_payment_method_configurations( [ 'card', 'link', 'amazon_pay' ] );
+
+		$gateway_class = $optimized_checkout ? WC_Stripe_OCS_Payment_Gateway::class : WC_Stripe_UPE_Payment_Gateway::class;
+		$gateway       = $this->getMockBuilder( $gateway_class )
+			->onlyMethods( [ 'get_stripe_customer_id', 'has_subscription' ] )
+			->getMock();
+		$gateway->method( 'get_stripe_customer_id' )->willReturn( 'cus_mock' );
+		$gateway->method( 'has_subscription' )->willReturn( false );
+		$gateway->oc_enabled          = $optimized_checkout;
+		$gateway->settings['capture'] = $capture_setting;
+		// Gateway construction can disable PMC while reconciling the mocked account.
+		PMC_Test_Helper::enable_pmc( true );
+
+		$order = WC_Helper_Order::create_order();
+		$_POST = [
+			'payment_method'               => $payment_method,
+			'wc-stripe-confirmation-token' => 'ctoken_mock',
+		];
+		if ( null !== $express_type ) {
+			$_POST['express_payment_type'] = $express_type;
+		}
+
+		$controller = $this->getMockBuilder( WC_Stripe_Intent_Controller::class )
+			->onlyMethods( [ 'get_gateway' ] )
+			->getMock();
+		$controller->method( 'get_gateway' )->willReturn( $gateway );
+
+		$requests = [];
+		$filter   = static function ( $preempt, $args, $url ) use ( &$requests ) {
+			if ( WC_Stripe_API::ENDPOINT . 'payment_intents' !== $url ) {
+				return $preempt;
+			}
+			$requests[] = $args['body'];
+			return [
+				'response' => [ 'code' => 200 ],
+				'body'     => wp_json_encode( [ 'id' => 'pi_mock' ] ),
+			];
+		};
+		add_filter( 'pre_http_request', $filter, 10, 3 );
+
+		try {
+			$prepare = new ReflectionMethod( WC_Stripe_UPE_Payment_Gateway::class, 'prepare_payment_information_from_request' );
+			$prepare->setAccessible( true );
+			$controller->create_and_confirm_payment_intent( $prepare->invoke( $gateway, $order ) );
+		} finally {
+			remove_filter( 'pre_http_request', $filter );
+			$_POST = [];
+		}
+
+		$this->assertCount( 1, $requests );
+		$request = $requests[0];
+		$this->assertSame( 'ctoken_mock', $request['confirmation_token'] );
+		$this->assertArrayNotHasKey( 'payment_method', $request );
+
+		$uses_automatic_methods = $optimized_checkout && null === $express_type;
+		$this->assertSame( $uses_automatic_methods, isset( $request['automatic_payment_methods'] ) );
+		if ( $uses_automatic_methods ) {
+			$this->assertArrayNotHasKey( 'payment_method_types', $request );
+		} else {
+			$this->assertContains( $token_type, $request['payment_method_types'] );
+		}
+
+		if ( 'no' === $capture_setting ) {
+			$effective_capture = $request['payment_method_options'][ $token_type ]['capture_method'] ?? $request['capture_method'] ?? null;
+			$this->assertSame( 'manual', $effective_capture, 'Capture must cover the token type even when it differs from the posted payment method.' );
+			if ( 'amazon_pay' === $express_type ) {
+				$this->assertArrayNotHasKey( 'capture_method', $request );
+				$this->assertSame( 'manual', $request['payment_method_options']['amazon_pay']['capture_method'] );
+			} else {
+				$this->assertSame( 'manual', $request['capture_method'] );
+			}
+		} else {
+			$this->assertArrayNotHasKey( 'capture_method', $request );
+			$this->assertArrayNotHasKey( 'capture_method', $request['payment_method_options'][ $token_type ] ?? [] );
+		}
+	}
+
+	/**
+	 * Confirmation token flows, matched and mismatched token types, each with capture
+	 * on and off.
+	 *
+	 * @since x.x.x
+	 */
+	public function provide_confirmation_token_capture_requests() {
+		$flows = [
+			'card checkout with Link token'    => [ false, 'stripe', null, 'link' ],
+			'Link express with Link token'     => [ false, 'stripe', 'link', 'link' ],
+			'Link express with card token'     => [ false, 'stripe_link', 'link', 'card' ],
+			'Google Pay with mismatched type'  => [ false, 'stripe_link', 'google_pay', 'card' ],
+			'optimized card with Link token'   => [ true, 'stripe', null, 'link' ],
+			'optimized Link with card token'   => [ true, 'stripe_link', null, 'card' ],
+			'optimized Amazon with card token' => [ true, 'stripe_amazon_pay', null, 'card' ],
+			'Amazon express'                   => [ false, 'stripe', 'amazon_pay', 'amazon_pay' ],
+			'optimized Amazon express'         => [ true, 'stripe', 'amazon_pay', 'amazon_pay' ],
+		];
+
+		foreach ( $flows as $name => $flow ) {
+			foreach ( [ 'yes', 'no' ] as $capture_setting ) {
+				yield $name . ' capture=' . $capture_setting => array_merge( $flow, [ $capture_setting ] );
+			}
+		}
 	}
 
 	/**
@@ -5575,6 +7582,53 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			'opening bracket'    => [ 'pm_1AbC[foo' ],
 			'closing bracket'    => [ 'pm_1AbC]foo' ],
 			'control byte'       => [ "pm_1AbC\nfoo" ],
+		];
+	}
+
+	/**
+	 * Malformed setup intent IDs must be rejected before any Stripe request is sent.
+	 *
+	 * @param string $setup_intent_id The malformed setup intent ID.
+	 * @dataProvider provide_malformed_setup_intent_ids
+	 */
+	public function test_malformed_setup_intent_id_is_rejected_before_api_request( string $setup_intent_id ) {
+		$order = WC_Helper_Order::create_order();
+		wp_set_current_user( self::factory()->user->create() );
+
+		$this->mock_gateway
+			->expects( $this->never() )
+			->method( 'stripe_request' );
+
+		$reflection = new \ReflectionClass( WC_Stripe_UPE_Payment_Gateway::class );
+		$method     = $reflection->getMethod( 'is_order_associated_to_setup_intent' );
+		$method->setAccessible( true );
+
+		$_POST = [ 'wc-stripe-setup-intent' => $setup_intent_id ];
+		try {
+			$add_payment_method_result = $this->mock_gateway->add_payment_method();
+		} finally {
+			$_POST = [];
+		}
+
+		$this->assertSame( [ 'result' => 'failure' ], $add_payment_method_result );
+		$this->assertNull( $this->mock_gateway->create_token_from_setup_intent( $setup_intent_id, wp_get_current_user() ) );
+		$this->assertFalse( $method->invoke( $this->mock_gateway, $order->get_id(), $setup_intent_id ) );
+	}
+
+	/**
+	 * Provides setup intent IDs containing URL structural characters, or of another object type.
+	 *
+	 * @return array<string, array{string}>
+	 */
+	public function provide_malformed_setup_intent_ids(): array {
+		return [
+			'path traversal and fragment' => [ '../coupons/STAFF-90-OFF#' ],
+			'traversal after a valid id'  => [ 'seti_1AbC/../../coupons/STAFF-90-OFF#' ],
+			'sub-resource'                => [ 'seti_1AbC/cancel' ],
+			'query delimiter'             => [ 'seti_1AbC?foo' ],
+			'fragment'                    => [ 'seti_1AbC#foo' ],
+			'another object type'         => [ 'pi_1AbC' ],
+			'empty'                       => [ '' ],
 		];
 	}
 
@@ -5979,6 +8033,115 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 				'has_checkout_session' => true,
 				'expected_action_keys' => [ 'view' ],
 			],
+		];
+	}
+
+	/**
+	 * Test that a successful payment intent is reused instead of creating a new one.
+	 * This prevents duplicate charges when the shopper retries a payment after
+	 * a successful charge but failed order completion.
+	 *
+	 * @dataProvider provide_successful_intent_retries
+	 * @param string $change Change to the order after payment.
+	 * @param bool $confirmation_token Whether to use the confirmation-token checkout path.
+	 * @return void
+	 * @throws Exception If test fails.
+	 */
+	public function test_process_payment_validates_successful_payment_intent_against_order( string $change, bool $confirmation_token ) {
+		$customer_id = 'cus_mock';
+		$order       = WC_Helper_Order::create_order();
+		$order_id    = $order->get_id();
+
+		$mock_intent = (object) wp_parse_args(
+			[
+				'amount'               => WC_Stripe_Helper::get_stripe_amount( $order->get_total(), $order->get_currency() ),
+				'currency'             => strtolower( $order->get_currency() ),
+				'id'                   => 'pi_mock',
+				'payment_method'       => 'pm_mock',
+				'payment_method_types' => [ WC_Stripe_Payment_Methods::CARD ],
+				'charges'              => (object) [
+					'data' => [
+						(object) [
+							'id'       => 'ch_reused_' . $order_id,
+							'captured' => 'yes',
+							'status'   => 'succeeded',
+						],
+					],
+				],
+				'status'               => WC_Stripe_Intent_Status::SUCCEEDED,
+			],
+			self::MOCK_CARD_PAYMENT_INTENT_TEMPLATE
+		);
+
+		if ( 'total' === $change ) {
+			$order->set_total( 60 );
+		} elseif ( 'currency' === $change ) {
+			$order->set_currency( 'EUR' );
+		}
+		$order->save();
+		$matches = 'unchanged' === $change;
+		$this->mock_gateway->method( 'get_latest_charge_from_intent' )->willReturn( $mock_intent->charges->data[0] );
+
+		$mock_payment_method = (object) self::MOCK_CARD_PAYMENT_METHOD_TEMPLATE;
+
+		$_POST = [
+			'payment_method'               => 'stripe',
+			'wc-stripe-payment-method'     => $confirmation_token ? '' : 'pm_mock',
+			'wc-stripe-confirmation-token' => $confirmation_token ? 'ctoken_mock' : '',
+		];
+
+		// Mock that we find an existing successful intent on the order
+		$this->mock_gateway
+			->expects( $this->exactly( 1 ) )
+			->method( 'get_intent_from_order' )
+			->willReturn( $mock_intent );
+
+		$this->mock_gateway
+			->expects( $this->exactly( $confirmation_token && ! $matches ? 1 : 2 ) )
+			->method( 'stripe_request' )
+			->willReturnCallback(
+				function ( $path ) use ( $mock_payment_method, $mock_intent ) {
+					$this->assertContains( $path, [ 'payment_methods/pm_mock', 'payment_intents/pi_mock' ] );
+					return 'payment_methods/pm_mock' === $path ? $mock_payment_method : $mock_intent;
+				}
+			);
+
+		// We should never try to create a new intent since we have a successful one
+		$this->mock_gateway->intent_controller
+			->expects( $this->never() )
+			->method( 'create_and_confirm_payment_intent' );
+
+		$this->mock_gateway
+			->expects( $this->once() )
+			->method( 'get_stripe_customer_id' )
+			->willReturn( $customer_id );
+
+		$this->mock_gateway->intent_controller->expects( $this->never() )->method( 'update_and_confirm_payment_intent' );
+
+		$response = $this->mock_gateway->process_payment( $order_id );
+
+		$this->assertEquals( $matches ? 'success' : 'failure', $response['result'] );
+		$order = wc_get_order( $order_id );
+		$this->assertSame( $matches, (bool) $order->get_date_paid() );
+		$this->assertSame( $matches ? 'processing' : 'failed', $order->get_status() );
+		$this->assertSame( $matches ? 'ch_reused_' . $order_id : '', $order->get_transaction_id() );
+	}
+
+	/**
+	 * Provides order changes for payment-method and confirmation-token retries.
+	 *
+	 * @since x.x.x
+	 *
+	 * @return array
+	 */
+	public function provide_successful_intent_retries(): array {
+		return [
+			'payment method, unchanged'            => [ 'unchanged', false ],
+			'payment method, changed total'        => [ 'total', false ],
+			'payment method, changed currency'     => [ 'currency', false ],
+			'confirmation token, unchanged'        => [ 'unchanged', true ],
+			'confirmation token, changed total'    => [ 'total', true ],
+			'confirmation token, changed currency' => [ 'currency', true ],
 		];
 	}
 
@@ -6667,7 +8830,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 				'upe_checkout_experience_accepted_payments' => [ WC_Stripe_Payment_Methods::CARD ],
 				'amazon_pay_button_locations'               => [],
 				'expected_stripe'                           => true,
-				'expected_upe_classic'                      => true,
+				'expected_upe_classic'                      => false,
 			],
 			'Cart page with ECE off, Amazon Pay on at cart'       => [
 				'page_type'                                 => 'cart',
@@ -6676,7 +8839,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 				'upe_checkout_experience_accepted_payments' => [ WC_Stripe_Payment_Methods::CARD, WC_Stripe_Payment_Methods::AMAZON_PAY ],
 				'amazon_pay_button_locations'               => [ 'cart' ],
 				'expected_stripe'                           => true,
-				'expected_upe_classic'                      => true,
+				'expected_upe_classic'                      => false,
 			],
 			'Product page with ECE on at product'                 => [
 				'page_type'                                 => 'product',
@@ -6685,7 +8848,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 				'upe_checkout_experience_accepted_payments' => [ WC_Stripe_Payment_Methods::CARD ],
 				'amazon_pay_button_locations'               => [],
 				'expected_stripe'                           => true,
-				'expected_upe_classic'                      => true,
+				'expected_upe_classic'                      => false,
 			],
 			'Product page with ECE off, Amazon Pay on at product' => [
 				'page_type'                                 => 'product',
@@ -6694,7 +8857,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 				'upe_checkout_experience_accepted_payments' => [ WC_Stripe_Payment_Methods::CARD, WC_Stripe_Payment_Methods::AMAZON_PAY ],
 				'amazon_pay_button_locations'               => [ 'product' ],
 				'expected_stripe'                           => true,
-				'expected_upe_classic'                      => true,
+				'expected_upe_classic'                      => false,
 			],
 			'Checkout page with ECE off and Amazon Pay off'       => [
 				'page_type'                                 => 'checkout',
@@ -6741,6 +8904,9 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			add_filter( 'woocommerce_is_checkout', $is_checkout_filter );
 		}
 
+		$original_render_count                                     = $GLOBALS['wp_actions']['woocommerce_before_checkout_form'] ?? 0;
+		$GLOBALS['wp_actions']['woocommerce_before_checkout_form'] = (int) ( 'checkout' === $page_type ); // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Isolate the render signal between page fixtures.
+
 		$original_settings = WC_Stripe_Helper::get_stripe_settings();
 
 		$stripe_settings                                      = $original_settings;
@@ -6756,7 +8922,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			$gateway->enabled = 'yes';
 
 			$this->clean_up_scripts(
-				[ 'stripe', 'wc-stripe-upe-classic' ],
+				[ 'stripe', 'wc-stripe-upe-classic', 'wc-stripe-checkout-settings' ],
 				[ 'stripelink_styles', 'wc-stripe-upe-classic' ]
 			);
 
@@ -6765,10 +8931,11 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			$this->assertSame( $expected_stripe, wp_script_is( 'stripe', 'enqueued' ), 'Unexpected enqueue state for stripe JS.' );
 			$this->assertSame( $expected_upe_classic, wp_script_is( 'wc-stripe-upe-classic', 'enqueued' ), 'Unexpected enqueue state for wc-stripe-upe-classic.' );
 		} finally {
+			$GLOBALS['wp_actions']['woocommerce_before_checkout_form'] = $original_render_count; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Isolate the render signal between page fixtures.
 			WC_Stripe_Helper::update_main_stripe_settings( $original_settings );
 
 			$this->clean_up_scripts(
-				[ 'stripe', 'wc-stripe-upe-classic' ],
+				[ 'stripe', 'wc-stripe-upe-classic', 'wc-stripe-checkout-settings' ],
 				[ 'stripelink_styles', 'wc-stripe-upe-classic' ]
 			);
 
@@ -6787,24 +8954,167 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
+	 * Settings must survive layout gating, including filters used by extensions on Blocks pages.
+	 *
+	 * @since x.x.x
+	 * @dataProvider provide_checkout_script_layouts
+	 * @param string $content Page content.
+	 * @param bool   $is_checkout Whether WooCommerce identifies the page as checkout.
+	 * @param string $endpoint Special checkout endpoint, if any.
+	 * @param bool   $expected_classic Whether the classic runtime is required.
+	 * @param bool   $is_cart Whether this is the configured cart page.
+	 * @param bool   $form_rendered Whether the classic form has been rendered.
+	 * @return void
+	 */
+	public function test_payment_scripts_for_checkout_layouts( $content, $is_checkout, $endpoint, $expected_classic, $is_cart = false, $form_rendered = false ): void {
+		$original_render_count                                     = $GLOBALS['wp_actions']['woocommerce_before_checkout_form'] ?? 0;
+		$GLOBALS['wp_actions']['woocommerce_before_checkout_form'] = (int) $form_rendered; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Isolate the render signal between page fixtures.
+		$original_account_page                                     = get_option( 'woocommerce_myaccount_page_id' );
+		$original_cart_page                                        = get_option( 'woocommerce_cart_page_id' );
+		$page = self::factory()->post->create(
+			[
+				'post_type'    => 'page',
+				'post_content' => $content,
+			]
+		);
+		if ( 'add-payment-method' === $endpoint ) {
+			update_option( 'woocommerce_myaccount_page_id', $page );
+		}
+		if ( $is_cart ) {
+			update_option( 'woocommerce_cart_page_id', $page );
+		}
+		$this->go_to( get_permalink( $page ) );
+		$checkout_filter = static function () use ( $is_checkout ) {
+			return $is_checkout;
+		};
+		$params_filter   = static function ( $params ) {
+			$params['locale'] = 'fr';
+			return $params;
+		};
+		add_filter( 'woocommerce_is_checkout', $checkout_filter );
+		add_filter( 'wc_stripe_upe_params', $params_filter );
+		if ( 'change_payment_method' === $endpoint ) {
+			$_GET[ $endpoint ] = 123;
+		} elseif ( $endpoint ) {
+			$GLOBALS['wp']->query_vars[ $endpoint ] = 123;
+		}
+
+		$gateway = $this->getMockBuilder( WC_Stripe_UPE_Payment_Gateway::class )
+			->onlyMethods( [ 'javascript_params', 'should_skip_full_payment_scripts' ] )
+			->getMock();
+		$gateway->expects( $this->once() )->method( 'javascript_params' )->willReturn( [ 'key' => 'pk_test_example' ] );
+		$gateway->expects( $this->once() )->method( 'should_skip_full_payment_scripts' )->willReturn( false );
+		$gateway->enabled = 'yes';
+		$this->clean_up_scripts( [ 'stripe', 'wc-stripe-upe-classic', 'wc-stripe-checkout-settings' ] );
+
+		$cart_page_cache = null;
+		if ( $is_cart && property_exists( CartCheckoutUtils::class, 'is_cart_page' ) ) {
+			// WooCommerce's request cache survives navigation between fixtures in the same PHP process.
+			$cart_page_cache = new ReflectionProperty( CartCheckoutUtils::class, 'is_cart_page' );
+			$cart_page_cache->setAccessible( true );
+			$original_cart_page_cache = $cart_page_cache->getValue();
+			$cart_page_cache->setValue( null, null );
+		}
+
+		try {
+			if ( $is_cart ) {
+				$this->assertTrue( is_cart() );
+			}
+			$gateway->payment_scripts();
+			$this->assertSame( $expected_classic, wp_script_is( 'wc-stripe-upe-classic', 'enqueued' ) );
+			foreach ( [ 'wc-stripe-upe-classic', 'stripelink_styles' ] as $handle ) {
+				$this->assertTrue( wp_style_is( $handle, 'registered' ) );
+				$this->assertSame( $expected_classic, wp_style_is( $handle, 'enqueued' ), $handle );
+			}
+			$this->assertTrue( wp_script_is( 'wc-stripe-checkout-settings', 'enqueued' ) );
+			$this->assertStringContainsString( '"locale":"fr"', wp_scripts()->get_data( 'wc-stripe-checkout-settings', 'data' ) );
+
+			// Extensions can still explicitly request the real classic runtime on a custom page.
+			wp_enqueue_script( 'wc-stripe-upe-classic' );
+			$this->assertStringEndsWith( '/build/upe-classic.js', wp_scripts()->registered['wc-stripe-upe-classic']->src );
+			$this->assertContains( 'wc-stripe-checkout-settings', wp_scripts()->registered['wc-stripe-upe-classic']->deps );
+		} finally {
+			$GLOBALS['wp_actions']['woocommerce_before_checkout_form'] = $original_render_count; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Isolate the render signal between page fixtures.
+			update_option( 'woocommerce_myaccount_page_id', $original_account_page );
+			if ( $is_cart ) {
+				update_option( 'woocommerce_cart_page_id', $original_cart_page );
+			}
+			if ( $cart_page_cache ) {
+				$cart_page_cache->setValue( null, $original_cart_page_cache );
+			}
+			remove_filter( 'woocommerce_is_checkout', $checkout_filter );
+			remove_filter( 'wc_stripe_upe_params', $params_filter );
+			if ( 'change_payment_method' === $endpoint ) {
+				unset( $_GET[ $endpoint ] );
+			} elseif ( $endpoint ) {
+				unset( $GLOBALS['wp']->query_vars[ $endpoint ] );
+			}
+			$this->clean_up_scripts( [ 'stripe', 'wc-stripe-upe-classic', 'wc-stripe-checkout-settings' ], [ 'stripelink_styles', 'wc-stripe-upe-classic' ] );
+		}
+	}
+
+	/**
+	 * @since x.x.x
+	 * @return array
+	 */
+	public function provide_checkout_script_layouts(): array {
+		return [
+			'Blocks cart on a custom page'      => [ '<!-- wp:woocommerce/cart /-->', false, '', false ],
+			'Blocks checkout'                   => [ '<!-- wp:woocommerce/checkout /-->', true, '', false ],
+			'Blocks checkout on custom page'    => [ '<!-- wp:woocommerce/checkout /-->', false, '', false ],
+			'classic checkout'                  => [ '[woocommerce_checkout]', true, '', true, false, true ],
+			'classic shortcode block'           => [ '<!-- wp:woocommerce/classic-shortcode {"shortcode":"checkout"} /-->', true, '', true, false, true ],
+			'classic cart'                      => [ '[woocommerce_cart]', false, '', false, true ],
+			'classic cart block'                => [ '<!-- wp:woocommerce/classic-shortcode {"shortcode":"cart"} /-->', false, '', false, true ],
+			'default classic cart block'        => [ '<!-- wp:woocommerce/classic-shortcode /-->', false, '', false, true ],
+			'nested classic cart block'         => [ '<!-- wp:group --><!-- wp:woocommerce/classic-shortcode {"shortcode":"cart"} /--><!-- /wp:group -->', false, '', false, true ],
+			'checkout block on cart page'       => [ '<!-- wp:woocommerce/classic-shortcode {"shortcode":"cart"} /--><!-- wp:woocommerce/classic-shortcode {"shortcode":"checkout"} /-->', false, '', true, true, true ],
+			'nested checkout with Blocks'       => [ '<!-- wp:woocommerce/cart /--><!-- wp:group --><!-- wp:woocommerce/classic-shortcode {"shortcode":"checkout"} /--><!-- /wp:group -->', false, '', true, false, true ],
+			'Blocks with classic cart block'    => [ '<!-- wp:woocommerce/checkout /--><!-- wp:woocommerce/classic-shortcode {"shortcode":"cart"} /-->', true, '', false ],
+			'mixed classic and Blocks'          => [ '<!-- wp:woocommerce/cart /-->[woocommerce_checkout]', true, '', true, false, true ],
+			'unrendered checkout shortcode'     => [ '[woocommerce_checkout]', true, '', false ],
+			'rendered checkout with stale post' => [ '<!-- wp:woocommerce/checkout /-->', true, '', true, false, true ],
+			'pay for order on Blocks page'      => [ '<!-- wp:woocommerce/checkout /-->', true, 'order-pay', true ],
+			'add payment method'                => [ '[woocommerce_my_account]', false, 'add-payment-method', true ],
+			'subscription payment change'       => [ '<!-- wp:woocommerce/checkout /-->', true, 'change_payment_method', true ],
+		];
+	}
+
+	/**
+	 * The checkout client only runs Checkout Sessions on the Stripe.js version the
+	 * plugin pins, so the params must carry that version name.
+	 */
+	public function test_javascript_params_exposes_the_pinned_stripe_js_version(): void {
+		$gateway = $this->create_gateway_mock_for_javascript_params();
+
+		$params = $gateway->javascript_params();
+
+		$this->assertSame( WC_Stripe_Helper::get_stripe_js_version(), $params['stripeJsVersion'] );
+	}
+
+	/**
 	 * Build a minimal gateway mock suitable for exercising `javascript_params()`.
 	 *
 	 * All instance methods that reach out to Stripe or WooCommerce infrastructure are
 	 * stubbed; everything else (including `apply_filters`) runs for real so that
 	 * filter-based behaviour can be asserted.
 	 *
+	 * @param string[] $additional_methods Further methods to stub, for the caller to configure.
 	 * @return WC_Stripe_UPE_Payment_Gateway
 	 */
-	private function create_gateway_mock_for_javascript_params(): WC_Stripe_UPE_Payment_Gateway {
+	private function create_gateway_mock_for_javascript_params( array $additional_methods = [] ): WC_Stripe_UPE_Payment_Gateway {
 		$gateway = $this->getMockBuilder( WC_Stripe_UPE_Payment_Gateway::class )
 			->setConstructorArgs( [] )
 			->onlyMethods(
-				[
-					'get_return_url',
-					'get_stripe_return_url',
-					'is_changing_payment_method_for_subscription',
-					'is_subscription_item_in_cart',
-				]
+				array_merge(
+					[
+						'get_return_url',
+						'get_stripe_return_url',
+						'is_changing_payment_method_for_subscription',
+						'is_subscription_item_in_cart',
+					],
+					$additional_methods
+				)
 			)
 			->getMock();
 
@@ -6816,6 +9126,164 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$this->set_stripe_account_data( [ 'country' => 'US' ] );
 
 		return $gateway;
+	}
+
+	/**
+	 * A card change must prefill the selected subscription's address without exposing another customer's details.
+	 *
+	 * @since x.x.x
+	 * @dataProvider provide_subscription_billing_prefill
+	 * @param string $scenario Subscription ownership or lookup result.
+	 */
+	public function test_javascript_params_prefills_subscription_billing( string $scenario ): void {
+		$original_get          = $_GET;
+		$original_user_id      = get_current_user_id();
+		$original_customer     = WC()->customer;
+		$original_subscription = WC_Subscriptions::$wcs_get_subscription;
+		$owner_id              = self::factory()->user->create( [ 'role' => 'customer' ] );
+		$current_user_id       = 'guest' === $scenario ? 0 : $owner_id;
+		if ( 'other' === $scenario ) {
+			$current_user_id = self::factory()->user->create( [ 'role' => 'customer' ] );
+		}
+		wp_set_current_user( $current_user_id );
+		WC()->customer = new WC_Customer( $current_user_id );
+		WC()->customer->set_billing_email( 'profile@example.com' );
+		WC()->customer->set_billing_address_1( 'Profile street' );
+
+		$subscription = new WC_Subscription( WC_Helper_Order::create_order( $owner_id )->get_id() );
+		$subscription->set_billing_email( 'subscription@example.com' );
+		$subscription->set_billing_address_1( 'Subscription street' );
+		$subscription->save();
+		$_GET['change_payment_method'] = $subscription->get_id();
+		WC_Subscriptions::set_wcs_get_subscription(
+			static function ( $id ) use ( $subscription, $scenario ) {
+				return 'missing' !== $scenario && $subscription->get_id() === $id ? $subscription : false;
+			}
+		);
+		$gateway = $this->getMockBuilder( WC_Stripe_UPE_Payment_Gateway::class )
+			->onlyMethods( [ 'is_changing_payment_method_for_subscription', 'is_subscription_item_in_cart' ] )
+			->getMock();
+		$gateway->method( 'is_changing_payment_method_for_subscription' )->willReturn( true );
+		$gateway->method( 'is_subscription_item_in_cart' )->willReturn( false );
+		$this->set_stripe_account_data( [ 'country' => 'US' ] );
+		try {
+			$params = $gateway->javascript_params();
+			$this->assertSame( 'owner' === $scenario ? 'subscription@example.com' : 'profile@example.com', $params['customerBillingData']['email'] );
+			$this->assertSame( 'owner' === $scenario ? 'Subscription street' : 'Profile street', $params['customerBillingData']['address']['line1'] );
+		} finally {
+			$_GET                                   = $original_get;
+			WC()->customer                          = $original_customer;
+			WC_Subscriptions::$wcs_get_subscription = $original_subscription;
+			wp_set_current_user( $original_user_id );
+		}
+	}
+
+	/**
+	 * @since x.x.x
+	 * @return array
+	 */
+	public function provide_subscription_billing_prefill(): array {
+		return [
+			'owner with a different profile address' => [ 'owner' ],
+			'another customer'                       => [ 'other' ],
+			'logged out'                             => [ 'guest' ],
+			'subscription not found'                 => [ 'missing' ],
+		];
+	}
+
+	/**
+	 * @dataProvider provide_javascript_params_cart_totals
+	 */
+	public function test_javascript_params_for_cart_total( string $total, ?int $expected_amount ): void {
+		$gateway        = $this->create_gateway_mock_for_javascript_params();
+		$original_total = WC()->cart->get_total( '' );
+		WC()->cart->set_total( $total );
+
+		try {
+			$params = $gateway->javascript_params();
+
+			if ( null === $expected_amount ) {
+				$this->assertSame( [], $params );
+				return;
+			}
+
+			$this->assertSame( $expected_amount, $params['cartTotal'] );
+			$this->assertSame( 0 < $expected_amount, $params['isPaymentNeeded'] );
+		} finally {
+			WC()->cart->set_total( $original_total );
+		}
+	}
+
+	public function provide_javascript_params_cart_totals(): array {
+		return [
+			'normal total'       => [ '10.23', 1023 ],
+			'zero total'         => [ '0', 0 ],
+			'above Stripe limit' => [ '10000000000.00', null ],
+			'integer wraparound' => [ '184467440737095520.00', null ],
+		];
+	}
+
+	/**
+	 * @dataProvider provide_javascript_params_order_totals
+	 */
+	public function test_javascript_params_for_order_total( string $total, string $currency, ?int $expected_amount, string $cart_total = '0' ): void {
+		global $wp, $wp_query;
+
+		$gateway = $this->create_gateway_mock_for_javascript_params();
+		$order   = WC_Helper_Order::create_order( 0 );
+		$order->set_currency( $currency );
+		$order->set_total( $total );
+		$order->save();
+
+		$original_get                = $_GET;
+		$original_wp_query_vars      = $wp->query_vars;
+		$original_query_vars         = $wp_query->query_vars;
+		$original_current_user_id    = get_current_user_id();
+		$original_total              = WC()->cart->get_total( '' );
+		$wp->query_vars['order-pay'] = $order->get_id();
+		$wp_query->set( 'order-pay', $order->get_id() );
+		$_GET['pay_for_order'] = 'true';
+		$_GET['key']           = $order->get_order_key();
+		wp_set_current_user( 0 );
+		WC()->cart->set_total( $cart_total );
+
+		try {
+			$params = $gateway->javascript_params();
+
+			if ( null === $expected_amount ) {
+				$this->assertSame( [], $params );
+				return;
+			}
+
+			$this->assertSame( $expected_amount, $params['cartTotal'] );
+			$this->assertSame( 0 < $expected_amount, $params['isPaymentNeeded'] );
+			$this->assertSame( $currency, $params['currency'] );
+			if ( 0 === $expected_amount ) {
+				// Orders that do not need payment are not valid pay-for-order endpoints.
+				$this->assertArrayNotHasKey( 'orderId', $params );
+			} else {
+				$this->assertSame( $order->get_id(), $params['orderId'] );
+			}
+		} finally {
+			$_GET                 = $original_get;
+			$wp->query_vars       = $original_wp_query_vars;
+			$wp_query->query_vars = $original_query_vars;
+			wp_set_current_user( $original_current_user_id );
+			WC()->cart->set_total( $original_total );
+		}
+	}
+
+	public function provide_javascript_params_order_totals(): array {
+		return [
+			'normal total'                            => [ '10.23', 'USD', 1023 ],
+			'zero total'                              => [ '0', 'USD', 0 ],
+			'above Stripe limit'                      => [ '10000000000.00', 'USD', null ],
+			'integer wraparound'                      => [ '184467440737095520.00', 'USD', null ],
+			// is_payment_needed() converts using the store currency, even when the order currency differs.
+			'payment needed conversion exceeds limit' => [ '10000000000', 'JPY', null ],
+			// Paying an order must not depend on whatever is left in the session cart.
+			'oversized session cart is ignored'       => [ '10.23', 'USD', 1023, '184467440737095520.00' ],
+		];
 	}
 
 	/**
@@ -6853,6 +9321,109 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			$wp_query->query_vars = $original_query_vars;
 			wp_set_current_user( $original_current_user_id );
 		}
+	}
+
+	/**
+	 * Tests that order-derived data is withheld from the pay-for-order page while WooCommerce
+	 * still requires a guest to verify the order's billing email.
+	 *
+	 * @dataProvider provide_javascript_params_pay_for_order_email_verification
+	 *
+	 * @param bool        $is_registered_customer Whether the order belongs to the (logged-in) current user.
+	 * @param bool        $within_grace_period    Whether the order is younger than WooCommerce's grace period.
+	 * @param string|null $posted_email           Email posted to the verify-email form, or null for none.
+	 * @param bool        $valid_nonce            Whether the posted verify-email nonce is valid.
+	 * @param bool        $expect_order_data      Whether order-derived data should be localized.
+	 * @param bool        $helper_available       Whether WooCommerce's email verification helper is callable.
+	 */
+	public function test_javascript_params_withholds_order_data_until_guest_email_is_verified(
+		bool $is_registered_customer,
+		bool $within_grace_period,
+		?string $posted_email,
+		bool $valid_nonce,
+		bool $expect_order_data,
+		bool $helper_available = true
+	): void {
+		global $wp, $wp_query;
+
+		$original_get             = $_GET;
+		$original_post            = $_POST;
+		$original_wp_query_vars   = $wp->query_vars;
+		$original_query_vars      = $wp_query->query_vars;
+		$original_current_user_id = get_current_user_id();
+		$original_customer        = WC()->customer;
+
+		$user_id = $is_registered_customer ? self::factory()->user->create( [ 'role' => 'customer' ] ) : 0;
+		wp_set_current_user( $user_id );
+
+		$gateway = $this->create_gateway_mock_for_javascript_params( [ 'is_order_email_verification_helper_available' ] );
+		$gateway->method( 'is_order_email_verification_helper_available' )->willReturn( $helper_available );
+		$order = WC_Helper_Order::create_order( $user_id );
+		if ( ! $within_grace_period ) {
+			$order->set_date_created( time() - HOUR_IN_SECONDS );
+			$order->save();
+		}
+
+		$wp->query_vars['order-pay'] = $order->get_id();
+		$wp_query->set( 'order-pay', $order->get_id() );
+		$_GET['pay_for_order'] = 'true';
+		$_GET['key']           = $order->get_order_key();
+
+		if ( null !== $posted_email ) {
+			$_POST['email']            = $posted_email;
+			$_POST['check_submission'] = $valid_nonce ? wp_create_nonce( 'wc_verify_email' ) : 'invalid';
+		}
+
+		// Without a session customer, any billing data in the params can only come from the order.
+		WC()->customer = null;
+
+		try {
+			$params = $gateway->javascript_params();
+
+			// Needed by the client after the form submits, and not order-derived.
+			$this->assertTrue( $params['isOrderPay'] );
+			$this->assertSame( $order->get_id(), $params['orderId'] );
+
+			if ( $expect_order_data ) {
+				$this->assertSame( $order->get_billing_email(), $params['customerBillingData']['email'] );
+				$this->assertSame( $order->get_billing_country(), $params['customerData']['billing_country'] );
+				$this->assertSame( $order->get_order_key(), $params['orderKey'] );
+				$this->assertArrayHasKey( 'orderReturnURL', $params );
+			} else {
+				$this->assertArrayNotHasKey( 'customerBillingData', $params );
+				$this->assertArrayNotHasKey( 'customerData', $params );
+				$this->assertArrayNotHasKey( 'orderKey', $params );
+				$this->assertArrayNotHasKey( 'orderReturnURL', $params );
+			}
+		} finally {
+			$_GET                 = $original_get;
+			$_POST                = $original_post;
+			$wp->query_vars       = $original_wp_query_vars;
+			$wp_query->query_vars = $original_query_vars;
+			WC()->customer        = $original_customer;
+			wp_set_current_user( $original_current_user_id );
+		}
+	}
+
+	/**
+	 * Data provider for {@see test_javascript_params_withholds_order_data_until_guest_email_is_verified()}.
+	 *
+	 * @return array<string, array{0: bool, 1: bool, 2: string|null, 3: bool, 4: bool, 5?: bool}>
+	 */
+	public function provide_javascript_params_pay_for_order_email_verification(): array {
+		return [
+			'guest, within grace period'                => [ false, true, null, false, true ],
+			'guest, past grace period, no email'        => [ false, false, null, false, false ],
+			'guest, past grace period, wrong email'     => [ false, false, 'someone-else@example.org', true, false ],
+			'guest, past grace period, invalid nonce'   => [ false, false, 'admin@example.org', false, false ],
+			'guest, past grace period, verified email'  => [ false, false, 'admin@example.org', true, true ],
+			'registered customer viewing own order'     => [ true, false, null, false, true ],
+			// Without WooCommerce's helper, guests are withheld even when they would pass,
+			// but the order's own customer must still get the data the payment form needs.
+			'helper missing, guest within grace period' => [ false, true, null, false, false, false ],
+			'helper missing, guest with verified email' => [ false, false, 'admin@example.org', true, false, false ],
+			'helper missing, registered customer'       => [ true, false, null, false, true, false ],
+		];
 	}
 
 	/**
@@ -8019,7 +10590,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 					'get_intent_from_order',
 					'has_pre_order_charged_upon_release',
 					'has_pre_order',
-					'update_saved_payment_method',
+					'update_saved_payment_method_address',
 				]
 			)
 			->getMock();
@@ -8180,7 +10751,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 					'get_intent_from_order',
 					'has_pre_order_charged_upon_release',
 					'has_pre_order',
-					'update_saved_payment_method',
+					'update_saved_payment_method_address',
 				]
 			)
 			->getMock();
@@ -8407,31 +10978,41 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 * @param bool        $has_subscription     Whether the order has a subscription.
 	 * @param string|null $express_payment_type The express payment type, if any.
 	 * @param bool        $expected             Expected eligibility.
+	 * @param bool        $has_configuration    Whether a cached PMC is available.
 	 */
-	public function test_is_automatic_payment_methods_eligible( bool $oc_enabled, string $pmc_enabled, string $selected_type, bool $is_using_saved, bool $has_subscription, ?string $express_payment_type, bool $expected ) {
+	public function test_is_automatic_payment_methods_eligible( bool $oc_enabled, string $pmc_enabled, string $selected_type, bool $is_using_saved, bool $has_subscription, ?string $express_payment_type, bool $expected, bool $has_configuration = true ) {
 		$this->mock_gateway->oc_enabled = $oc_enabled;
 
 		// PMC::is_enabled() requires a connected account and pmc_enabled !== 'no'. Force these at read
 		// time; writing them via update_main_stripe_settings() fires a sync hook that resets pmc_enabled.
-		add_filter(
-			'option_' . WC_Stripe_Helper::SETTINGS_OPTION,
-			function ( $settings ) use ( $pmc_enabled ) {
-				$settings                         = is_array( $settings ) ? $settings : [];
-				$settings['testmode']             = 'yes';
-				$settings['test_publishable_key'] = 'pk_test_mock';
-				$settings['test_secret_key']      = 'sk_test_mock';
-				$settings['pmc_enabled']          = $pmc_enabled;
-				return $settings;
-			}
-		);
+		$settings_filter = function ( $settings ) use ( $pmc_enabled ) {
+			$settings                         = is_array( $settings ) ? $settings : [];
+			$settings['testmode']             = 'yes';
+			$settings['test_publishable_key'] = 'pk_test_mock';
+			$settings['test_secret_key']      = 'sk_test_mock';
+			$settings['pmc_enabled']          = $pmc_enabled;
+			return $settings;
+		};
+		add_filter( 'option_' . WC_Stripe_Helper::SETTINGS_OPTION, $settings_filter );
+
+		if ( $has_configuration ) {
+			PMC_Test_Helper::cache_mocked_configuration();
+		} else {
+			WC_Stripe_Payment_Method_Configurations::clear_payment_method_configuration_cache();
+		}
 
 		$method = new ReflectionMethod( WC_Stripe_UPE_Payment_Gateway::class, 'is_automatic_payment_methods_eligible' );
 		$method->setAccessible( true );
 
-		$this->assertSame(
-			$expected,
-			$method->invoke( $this->mock_gateway, $selected_type, $is_using_saved, $has_subscription, $express_payment_type )
-		);
+		try {
+			$this->assertSame(
+				$expected,
+				$method->invoke( $this->mock_gateway, $selected_type, $is_using_saved, $has_subscription, $express_payment_type )
+			);
+		} finally {
+			remove_filter( 'option_' . WC_Stripe_Helper::SETTINGS_OPTION, $settings_filter );
+			WC_Stripe_Payment_Method_Configurations::clear_payment_method_configuration_cache();
+		}
 	}
 
 	/**
@@ -8443,15 +11024,16 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$card = WC_Stripe_Payment_Methods::CARD;
 
 		return [
-			'eligible: OC + PMC, plain card'        => [ true, 'yes', $card, false, false, null, true ],
-			'eligible: non-voucher redirect method' => [ true, 'yes', WC_Stripe_Payment_Methods::IDEAL, false, false, null, true ],
-			'not eligible: OC disabled'             => [ false, 'yes', $card, false, false, null, false ],
-			'not eligible: PMC disabled'            => [ true, 'no', $card, false, false, null, false ],
-			'not eligible: saved token'             => [ true, 'yes', $card, true, false, null, false ],
-			'not eligible: subscription'            => [ true, 'yes', $card, false, true, null, false ],
-			'not eligible: express payment'         => [ true, 'yes', $card, false, false, WC_Stripe_Payment_Methods::GOOGLE_PAY, false ],
-			'not eligible: boleto voucher'          => [ true, 'yes', WC_Stripe_Payment_Methods::BOLETO, false, false, null, false ],
-			'not eligible: cashapp delayed confirm' => [ true, 'yes', WC_Stripe_Payment_Methods::CASHAPP_PAY, false, false, null, false ],
+			'eligible: OC + PMC, plain card'        => [ true, 'yes', $card, false, false, null, true, true ],
+			'eligible: non-voucher redirect method' => [ true, 'yes', WC_Stripe_Payment_Methods::IDEAL, false, false, null, true, true ],
+			'not eligible: OC disabled'             => [ false, 'yes', $card, false, false, null, false, true ],
+			'not eligible: PMC disabled'            => [ true, 'no', $card, false, false, null, false, true ],
+			'not eligible: PMC unavailable'         => [ true, 'yes', $card, false, false, null, false, false ],
+			'not eligible: saved token'             => [ true, 'yes', $card, true, false, null, false, true ],
+			'not eligible: subscription'            => [ true, 'yes', $card, false, true, null, false, true ],
+			'not eligible: express payment'         => [ true, 'yes', $card, false, false, WC_Stripe_Payment_Methods::GOOGLE_PAY, false, true ],
+			'not eligible: boleto voucher'          => [ true, 'yes', WC_Stripe_Payment_Methods::BOLETO, false, false, null, false, true ],
+			'not eligible: cashapp delayed confirm' => [ true, 'yes', WC_Stripe_Payment_Methods::CASHAPP_PAY, false, false, null, false, true ],
 		];
 	}
 

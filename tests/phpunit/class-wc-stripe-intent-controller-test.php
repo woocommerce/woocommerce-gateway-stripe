@@ -48,11 +48,11 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$this->gateway         = $this->getMockBuilder( 'WC_Stripe_UPE_Payment_Gateway' )
 			->setConstructorArgs( [ $mock_account ] )
-			->setMethods( [ 'maybe_process_upe_redirect', 'has_subscription', 'get_upe_enabled_at_checkout_payment_method_ids' ] )
+			->onlyMethods( [ 'maybe_process_upe_redirect', 'has_subscription', 'get_upe_enabled_at_checkout_payment_method_ids' ] )
 			->getMock();
 		$this->mock_controller = $this->getMockBuilder( 'WC_Stripe_Intent_Controller' )
 			->disableOriginalConstructor()
-			->setMethods( [ 'get_gateway' ] )
+			->onlyMethods( [ 'get_gateway' ] )
 			->getMock();
 		$this->mock_controller->expects( $this->any() )
 			->method( 'get_gateway' )
@@ -293,6 +293,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 		}
 
 		$this->assertSame( $expected_success, $response['success'] );
+		$this->assertSame( $expected_success ? [ 'pi_authorized' ] : [], $session->get( 'wc_stripe_created_payment_intent_ids', [] ) );
 
 		if ( $expected_success ) {
 			$this->assertSame( 'pi_authorized', $response['data']['id'] );
@@ -513,12 +514,6 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$this->gateway->method( 'get_upe_enabled_at_checkout_payment_method_ids' )->willReturn( [ $payment_method_type ] );
 
-		WC_Stripe::get_instance()->account = $this->getMockBuilder( 'WC_Stripe_Account' )
-			->disableOriginalConstructor()
-			->setMethods( [ 'get_cached_account_data' ] )
-			->getMock();
-		WC_Stripe::get_instance()->account->method( 'get_cached_account_data' )->willReturn( $account_data );
-
 		$request_body = null;
 		$test_request = function ( $preempt, $parsed_args ) use ( &$request_body ) {
 			$request_body = $parsed_args['body'];
@@ -537,7 +532,18 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		add_filter( 'pre_http_request', $test_request, 10, 3 );
 
-		$this->mock_controller->create_payment_intent( $this->order->get_id(), $payment_method_type );
+		$original_account = WC_Stripe::get_instance()->account;
+		try {
+			WC_Stripe::get_instance()->account = $this->getMockBuilder( 'WC_Stripe_Account' )
+				->disableOriginalConstructor()
+				->onlyMethods( [ 'get_cached_account_data' ] )
+				->getMock();
+			WC_Stripe::get_instance()->account->method( 'get_cached_account_data' )->willReturn( $account_data );
+
+			$this->mock_controller->create_payment_intent( $this->order->get_id(), $payment_method_type );
+		} finally {
+			WC_Stripe::get_instance()->account = $original_account;
+		}
 
 		$this->assertIsArray( $request_body, 'The payment intent creation request should have been made.' );
 
@@ -759,6 +765,53 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 		// loaded instance proves the type was also persisted for parallel requests (e.g. webhooks).
 		$this->assertSame( $expected_meta, $this->order->get_meta( '_stripe_upe_payment_type' ) );
 		$this->assertSame( $expected_meta, wc_get_order( $this->order->get_id() )->get_meta( '_stripe_upe_payment_type' ) );
+	}
+
+	/**
+	 * Capture method on payment_information and the top-level capture_method expected
+	 * in the confirm request: manual sends manual, automatic and method-level send none.
+	 *
+	 * @since x.x.x
+	 * @dataProvider provide_confirmation_token_capture_methods
+	 */
+	public function test_confirmation_token_capture_method_on_retry( $capture_method, $expected_capture_method ) {
+		$payment_information = $this->get_confirmation_token_payment_information( 'card', [ 'card', 'link' ] );
+		if ( null !== $capture_method ) {
+			$payment_information['capture_method'] = $capture_method;
+		}
+
+		$requests = [];
+		$filter   = static function ( $preempt, $args, $url ) use ( &$requests ) {
+			if ( WC_Stripe_API::ENDPOINT . 'payment_intents/pi_mock/confirm' !== $url ) {
+				return $preempt;
+			}
+			$requests[] = $args['body'];
+			return [
+				'response' => [ 'code' => 200 ],
+				'body'     => wp_json_encode( [ 'id' => 'pi_mock' ] ),
+			];
+		};
+		add_filter( 'pre_http_request', $filter, 10, 3 );
+		try {
+			$this->mock_controller->update_and_confirm_payment_intent( (object) [ 'id' => 'pi_mock' ], $payment_information );
+		} finally {
+			remove_filter( 'pre_http_request', $filter );
+		}
+
+		$this->assertCount( 1, $requests );
+		$this->assertSame( 'ctoken_mock', $requests[0]['confirmation_token'] );
+		$this->assertSame( $expected_capture_method, $requests[0]['capture_method'] ?? null );
+	}
+
+	/**
+	 * @since x.x.x
+	 */
+	public function provide_confirmation_token_capture_methods() {
+		return [
+			'manual capture'       => [ 'manual', 'manual' ],
+			'automatic capture'    => [ 'automatic', null ],
+			'method-level capture' => [ null, null ],
+		];
 	}
 
 	/**
@@ -1460,6 +1513,93 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * @since x.x.x
+	 * @dataProvider provide_unpaid_failed_order_requests
+	 * @param bool   $has_failed_charge Whether an earlier attempt produced a declined charge.
+	 * @param string $capture_setting   Automatic or manual capture setting.
+	 */
+	public function test_update_failed_order_does_not_authorize_unpaid_order( bool $has_failed_charge, string $capture_setting ): void {
+		wp_set_current_user( 0 );
+		Ajax_Test_Helper::init_hooks();
+		$original_post    = $_POST;
+		$original_request = $_REQUEST;
+		$order            = WC_Helper_Order::create_order( 0 );
+		$intent_id        = 'pi_unpaid';
+		$order->set_payment_method( 'stripe' );
+		$order->update_meta_data( '_stripe_intent_id', $intent_id );
+		$order->save();
+		$this->gateway->settings['capture'] = $capture_setting;
+
+		$intent       = [
+			'id'                 => $intent_id,
+			'object'             => 'payment_intent',
+			'status'             => 'requires_action',
+			'last_payment_error' => null,
+			'error'              => null,
+			'latest_charge'      => $has_failed_charge ? 'ch_declined' : null,
+		];
+		$api_response = function ( $preempt, $args, $url ) use ( $intent, $intent_id ) {
+			if ( false !== strpos( $url, 'charges/ch_declined' ) ) {
+				return [
+					'response' => [ 'code' => 200 ],
+					'headers'  => [],
+					'body'     => wp_json_encode(
+						[
+							'id'       => 'ch_declined',
+							'captured' => false,
+							'status'   => 'failed',
+						]
+					),
+				];
+			}
+			if ( false === strpos( $url, 'payment_intents/' . $intent_id ) ) {
+				return $preempt;
+			}
+			return [
+				'response' => [ 'code' => 200 ],
+				'headers'  => [],
+				'body'     => wp_json_encode( $intent ),
+			];
+		};
+		add_filter( 'pre_http_request', $api_response, 10, 3 );
+		$_POST                   = [
+			'order_id'  => $order->get_id(),
+			'intent_id' => $intent_id,
+		];
+		$_REQUEST['_ajax_nonce'] = wp_create_nonce( 'wc_stripe_update_failed_order_nonce' );
+
+		ob_start();
+		try {
+			$this->mock_controller->update_failed_order_ajax();
+		} finally {
+			ob_end_clean();
+			remove_filter( 'pre_http_request', $api_response, 10 );
+			Ajax_Test_Helper::remove_hooks();
+			$_POST    = $original_post;
+			$_REQUEST = $original_request;
+		}
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( 'failed', $order->get_status() );
+		$this->assertSame( '', $order->get_transaction_id() );
+		$this->assertSame( '', $order->get_meta( '_stripe_charge_captured' ) );
+		$this->assertNull( $order->get_date_paid() );
+		$this->assertFalse( $order->get_data_store()->get_stock_reduced( $order->get_id() ) );
+		foreach ( wc_get_order_notes( [ 'order_id' => $order->get_id() ] ) as $note ) {
+			$this->assertStringNotContainsString( 'Stripe charge authorized', $note->content );
+		}
+	}
+
+	public function provide_unpaid_failed_order_requests(): array {
+		return [
+			'no charge, automatic capture'     => [ false, 'yes' ],
+			'no charge, manual capture'        => [ false, 'no' ],
+			'failed charge, automatic capture' => [ true, 'yes' ],
+			'failed charge, manual capture'    => [ true, 'no' ],
+		];
+	}
+
+	/**
 	 * Test that update_order_status_ajax does not fail the order when a customer cancels the payment
 	 * (e.g. closes the Klarna popup), and returns an appropriate JSON error response.
 	 */
@@ -1475,7 +1615,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$gateway = $this->getMockBuilder( 'WC_Stripe_UPE_Payment_Gateway' )
 			->disableOriginalConstructor()
-			->setMethods( [ 'process_order_for_confirmed_intent' ] )
+			->onlyMethods( [ 'process_order_for_confirmed_intent' ] )
 			->getMock();
 
 		$gateway->expects( $this->once() )
@@ -1484,7 +1624,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$controller = $this->getMockBuilder( 'WC_Stripe_Intent_Controller' )
 			->disableOriginalConstructor()
-			->setMethods( [ 'get_gateway' ] )
+			->onlyMethods( [ 'get_gateway' ] )
 			->getMock();
 
 		$controller->expects( $this->any() )
@@ -1528,7 +1668,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$gateway = $this->getMockBuilder( 'WC_Stripe_UPE_Payment_Gateway' )
 			->disableOriginalConstructor()
-			->setMethods( [ 'process_order_for_confirmed_intent' ] )
+			->onlyMethods( [ 'process_order_for_confirmed_intent' ] )
 			->getMock();
 
 		// A mismatch is rejected before processing starts, so the gateway is never asked to process.
@@ -1537,7 +1677,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$controller = $this->getMockBuilder( 'WC_Stripe_Intent_Controller' )
 			->disableOriginalConstructor()
-			->setMethods( [ 'get_gateway' ] )
+			->onlyMethods( [ 'get_gateway' ] )
 			->getMock();
 
 		$controller->expects( $this->any() )
@@ -1581,7 +1721,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$gateway = $this->getMockBuilder( 'WC_Stripe_UPE_Payment_Gateway' )
 			->disableOriginalConstructor()
-			->setMethods( [ 'process_order_for_confirmed_intent' ] )
+			->onlyMethods( [ 'process_order_for_confirmed_intent' ] )
 			->getMock();
 
 		$gateway->expects( $this->once() )
@@ -1590,7 +1730,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$controller = $this->getMockBuilder( 'WC_Stripe_Intent_Controller' )
 			->disableOriginalConstructor()
-			->setMethods( [ 'get_gateway' ] )
+			->onlyMethods( [ 'get_gateway' ] )
 			->getMock();
 
 		$controller->expects( $this->any() )
@@ -1637,7 +1777,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$gateway = $this->getMockBuilder( 'WC_Stripe_UPE_Payment_Gateway' )
 			->disableOriginalConstructor()
-			->setMethods( [ 'process_order_for_confirmed_intent' ] )
+			->onlyMethods( [ 'process_order_for_confirmed_intent' ] )
 			->getMock();
 
 		$gateway->expects( $this->once() )
@@ -1696,7 +1836,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 	private function build_controller_with_gateway( $gateway ) {
 		$controller = $this->getMockBuilder( 'WC_Stripe_Intent_Controller' )
 			->disableOriginalConstructor()
-			->setMethods( [ 'get_gateway' ] )
+			->onlyMethods( [ 'get_gateway' ] )
 			->getMock();
 
 		$controller->expects( $this->any() )
@@ -1725,7 +1865,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$gateway = $this->getMockBuilder( 'WC_Stripe_UPE_Payment_Gateway' )
 			->disableOriginalConstructor()
-			->setMethods( [ 'process_order_for_confirmed_intent' ] )
+			->onlyMethods( [ 'process_order_for_confirmed_intent' ] )
 			->getMock();
 
 		// Already settled by another request; this one must not process it again.
@@ -1783,7 +1923,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$gateway = $this->getMockBuilder( 'WC_Stripe_UPE_Payment_Gateway' )
 			->disableOriginalConstructor()
-			->setMethods( [ 'process_order_for_confirmed_intent' ] )
+			->onlyMethods( [ 'process_order_for_confirmed_intent' ] )
 			->getMock();
 
 		$gateway->expects( $this->never() )
@@ -1828,7 +1968,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$gateway = $this->getMockBuilder( 'WC_Stripe_UPE_Payment_Gateway' )
 			->disableOriginalConstructor()
-			->setMethods( [ 'process_order_for_confirmed_intent' ] )
+			->onlyMethods( [ 'process_order_for_confirmed_intent' ] )
 			->getMock();
 
 		$gateway->expects( $this->never() )
@@ -1888,7 +2028,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$gateway = $this->getMockBuilder( 'WC_Stripe_UPE_Payment_Gateway' )
 			->disableOriginalConstructor()
-			->setMethods( [ 'process_order_for_confirmed_intent' ] )
+			->onlyMethods( [ 'process_order_for_confirmed_intent' ] )
 			->getMock();
 
 		// The fresh post-lock read must see the settlement and skip re-processing.
@@ -1935,7 +2075,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$gateway = $this->getMockBuilder( 'WC_Stripe_UPE_Payment_Gateway' )
 			->disableOriginalConstructor()
-			->setMethods( [ 'process_order_for_confirmed_intent' ] )
+			->onlyMethods( [ 'process_order_for_confirmed_intent' ] )
 			->getMock();
 
 		$gateway->expects( $this->once() )
@@ -1977,7 +2117,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$gateway = $this->getMockBuilder( 'WC_Stripe_UPE_Payment_Gateway' )
 			->disableOriginalConstructor()
-			->setMethods( [ 'process_order_for_confirmed_intent' ] )
+			->onlyMethods( [ 'process_order_for_confirmed_intent' ] )
 			->getMock();
 
 		$gateway->expects( $this->once() )
@@ -2022,7 +2162,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$gateway = $this->getMockBuilder( 'WC_Stripe_UPE_Payment_Gateway' )
 			->disableOriginalConstructor()
-			->setMethods( [ 'process_order_for_confirmed_intent' ] )
+			->onlyMethods( [ 'process_order_for_confirmed_intent' ] )
 			->getMock();
 
 		// The charge succeeded at Stripe, but a post-charge step (e.g. saving the payment method)
@@ -2033,7 +2173,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$controller = $this->getMockBuilder( 'WC_Stripe_Intent_Controller' )
 			->disableOriginalConstructor()
-			->setMethods( [ 'get_gateway' ] )
+			->onlyMethods( [ 'get_gateway' ] )
 			->getMock();
 		$controller->method( 'get_gateway' )->willReturn( $gateway );
 
@@ -2178,7 +2318,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$gateway = $this->getMockBuilder( 'WC_Stripe_UPE_Payment_Gateway' )
 			->disableOriginalConstructor()
-			->setMethods( [ 'create_token_from_setup_intent' ] )
+			->onlyMethods( [ 'create_token_from_setup_intent' ] )
 			->getMock();
 		$gateway->expects( $this->once() )
 			->method( 'create_token_from_setup_intent' )
@@ -2186,7 +2326,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$controller = $this->getMockBuilder( 'WC_Stripe_Intent_Controller' )
 			->disableOriginalConstructor()
-			->setMethods( [ 'get_upe_gateway' ] )
+			->onlyMethods( [ 'get_upe_gateway' ] )
 			->getMock();
 		$controller->expects( $this->any() )
 			->method( 'get_upe_gateway' )
@@ -2205,6 +2345,83 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		WC_Subscriptions::set_wcs_get_subscription( null );
 		Ajax_Test_Helper::remove_hooks();
+	}
+
+	/**
+	 * @dataProvider provide_confirm_change_payment_customer_ids
+	 *
+	 * @param string $user_customer_id         Stripe customer ID stored on the user profile.
+	 * @param string $subscription_customer_id Stripe customer ID stored on the subscription.
+	 * @param string $expected_customer_id     Stripe customer ID the subscription must end up with.
+	 */
+	public function test_confirm_change_payment_keeps_subscription_customer_id( string $user_customer_id, string $subscription_customer_id, string $expected_customer_id ): void {
+		Ajax_Test_Helper::init_hooks();
+
+		$owner = $this->factory->user->create( [ 'role' => 'customer' ] );
+		if ( '' !== $user_customer_id ) {
+			update_user_option( $owner, '_stripe_customer_id', $user_customer_id, false );
+		}
+
+		$subscription = $this->create_mock_subscription( $owner );
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_customer_id( $subscription, $subscription_customer_id );
+		$subscription->save();
+		wp_set_current_user( $owner );
+
+		$token = new WC_Stripe_Payment_Token_CC();
+		$token->set_gateway_id( WC_Stripe_UPE_Payment_Gateway::ID );
+		$token->set_token( 'pm_new_card' );
+		$token->set_card_type( 'visa' );
+		$token->set_last4( '3184' );
+		$token->set_expiry_month( '12' );
+		$token->set_expiry_year( '2030' );
+
+		$gateway = $this->getMockBuilder( 'WC_Stripe_UPE_Payment_Gateway' )
+			->disableOriginalConstructor()
+			->onlyMethods( [ 'create_token_from_setup_intent' ] )
+			->getMock();
+		$gateway->method( 'create_token_from_setup_intent' )->willReturn( $token );
+
+		$controller = $this->getMockBuilder( 'WC_Stripe_Intent_Controller' )
+			->disableOriginalConstructor()
+			->onlyMethods( [ 'get_upe_gateway' ] )
+			->getMock();
+		$controller->method( 'get_upe_gateway' )->willReturn( $gateway );
+
+		$_POST['order_id']       = $subscription->get_id();
+		$_POST['intent_id']      = 'seti_mock_123';
+		$_REQUEST['_ajax_nonce'] = wp_create_nonce( 'wc_stripe_update_order_status_nonce' );
+
+		try {
+			ob_start();
+			$controller->confirm_change_payment_from_setup_intent_ajax();
+			$response = json_decode( ob_get_clean(), true );
+
+			$this->assertTrue( $response['success'] );
+
+			// Reload from the database to prove the values were persisted, not only set on the object.
+			$saved_subscription = new WC_Subscription( $subscription->get_id() );
+			$order_helper       = WC_Stripe_Order_Helper::get_instance();
+			$this->assertSame( $expected_customer_id, $order_helper->get_stripe_customer_id( $saved_subscription ) );
+			$this->assertSame( 'pm_new_card', $order_helper->get_stripe_source_id( $saved_subscription ) );
+		} finally {
+			unset( $_POST['order_id'], $_POST['intent_id'], $_REQUEST['_ajax_nonce'] );
+			WC_Subscriptions::set_wcs_get_subscription( null );
+			Ajax_Test_Helper::remove_hooks();
+		}
+	}
+
+	/**
+	 * Provides the user and subscription customer IDs a change-payment confirmation can start from.
+	 *
+	 * @return array
+	 */
+	public function provide_confirm_change_payment_customer_ids(): array {
+		return [
+			'subscription only, e.g. created in wp-admin or imported' => [ '', 'cus_subscription', 'cus_subscription' ],
+			'user and subscription differ'                            => [ 'cus_user', 'cus_subscription', 'cus_subscription' ],
+			'user and subscription match'                             => [ 'cus_same', 'cus_same', 'cus_same' ],
+			'user only, customer created during the change'           => [ 'cus_user', '', 'cus_user' ],
+		];
 	}
 
 	/**
@@ -2355,6 +2572,75 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * A retry with a new intent whose amount went stale (the total changed after it was created) replaces the stored
+	 * intent only when this shopper's session created the new one.
+	 *
+	 * @dataProvider provide_update_intent_retry_amount_cases
+	 *
+	 * @param int  $amount_change      How far the new intent's amount is from the order total.
+	 * @param bool $created_in_session Whether this shopper's session created the new intent.
+	 * @param bool $expect_replaced    Whether the order ends up with the new intent.
+	 * @return void
+	 */
+	public function test_update_intent_replaces_stored_intent_with_a_stale_new_intent( int $amount_change, bool $created_in_session, bool $expect_replaced ): void {
+		// Avoids creating a Stripe customer in update_intent().
+		$user_id = self::factory()->user->create();
+		update_user_option( $user_id, '_stripe_customer_id', 'cus_mock', false );
+		wp_set_current_user( $user_id );
+
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$order_helper->update_stripe_intent_id( $this->order, 'pi_old' );
+		$this->order->save();
+
+		$order_amount = WC_Stripe_Helper::get_stripe_amount( $this->order->get_total(), $this->order->get_currency() );
+		$requests     = $this->mock_retry_intents(
+			[ 'status' => WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD ],
+			[
+				'status' => WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD,
+				'amount' => $order_amount + $amount_change,
+			]
+		);
+
+		$original_session = WC()->session;
+		WC()->session     = new WC_Session_Handler();
+		if ( $created_in_session ) {
+			WC()->session->set( 'wc_stripe_created_payment_intent_ids', [ 'pi_new' ] );
+		}
+
+		$exception = null;
+		try {
+			$this->mock_controller->update_intent( 'pi_new', $this->order->get_id(), false, WC_Stripe_Payment_Methods::BLIK );
+		} catch ( Exception $e ) {
+			$exception = $e;
+		} finally {
+			WC()->session = $original_session;
+		}
+
+		if ( $expect_replaced ) {
+			$this->assertNull( $exception );
+		} else {
+			$this->assertInstanceOf( Exception::class, $exception );
+			$this->assertSame( "We're not able to process this request. Please try again later.", $exception->getMessage() );
+		}
+		$this->assertSame( $expect_replaced ? 'pi_new' : 'pi_old', $order_helper->get_stripe_intent_id( wc_get_order( $this->order->get_id() ) ) );
+		$this->assertSame( $expect_replaced, in_array( 'POST /v1/payment_intents/pi_old/cancel', $requests->getArrayCopy(), true ) );
+	}
+
+	/**
+	 * Data provider for `test_update_intent_replaces_stored_intent_with_a_stale_new_intent`.
+	 *
+	 * @return array
+	 */
+	public function provide_update_intent_retry_amount_cases(): array {
+		return [
+			'stale amount, own intent is replaced'        => [ 500, true, true ],
+			'stale amount, foreign intent is rejected'    => [ 500, false, false ],
+			'matching amount, own intent is replaced'     => [ 0, true, true ],
+			'matching amount, unknown intent is replaced' => [ 0, false, true ],
+		];
+	}
+
+	/**
 	 * A retry that reuses the intent keeps its customer, since Stripe can't change it.
 	 *
 	 * @dataProvider provide_update_intent_customer_cases
@@ -2399,13 +2685,24 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 			'pre_http_request',
 			function ( $preempt, $parsed_args, $url ) use ( $intent, &$update_body, &$created_customer ) {
 				$path = (string) wp_parse_url( $url, PHP_URL_PATH );
-				if ( 'POST' === $parsed_args['method'] && '/v1/payment_intents/pi_same' === $path ) {
-					$update_body = $parsed_args['body'];
+				$body = null;
+				if ( '/v1/payment_intents/pi_same' === $path ) {
+					$body = $intent;
+					if ( 'POST' === $parsed_args['method'] ) {
+						$update_body = $parsed_args['body'];
+					}
+				}
+				if ( '/v1/customers/cus_mock' === $path ) {
+					$body = [ 'id' => 'cus_mock' ];
 				}
 				if ( 'POST' === $parsed_args['method'] && '/v1/customers' === $path ) {
 					$created_customer = true;
+					$body             = [ 'id' => 'cus_new' ];
 				}
-				$body = false !== strpos( $path, 'payment_intents/pi_same' ) ? $intent : [ 'id' => 'cus_new' ];
+
+				if ( null === $body ) {
+					return $preempt;
+				}
 
 				return [
 					'response' => [ 'code' => 200 ],
@@ -2426,6 +2723,126 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * A shopper paying with a method without deferred intents gets a customer whose required fields follow the order,
+	 * so an order paid through the Store API is not rejected for a field only the classic checkout requires.
+	 * That holds for a guest and for a logged-in shopper whose stored customer is missing in Stripe and gets recreated.
+	 *
+	 * @dataProvider provide_update_intent_customer_required_fields_cases
+	 *
+	 * @param bool $has_missing_stored_customer Whether the shopper is logged in with a stored customer ID that Stripe does not know.
+	 * @param bool $is_store_api_checkout       Whether the order is being paid through the Store API.
+	 * @param bool $expect_success              Whether the intent update succeeds.
+	 * @return void
+	 */
+	public function test_update_intent_creates_customer_with_order_required_fields( bool $has_missing_stored_customer, bool $is_store_api_checkout, bool $expect_success ): void {
+		if ( $has_missing_stored_customer ) {
+			$user_id = self::factory()->user->create();
+			update_user_option( $user_id, '_stripe_customer_id', 'cus_missing', false );
+			wp_set_current_user( $user_id );
+		} else {
+			wp_set_current_user( 0 );
+		}
+
+		add_filter(
+			'woocommerce_checkout_fields',
+			function ( $checkout_fields ) {
+				$checkout_fields['billing']['billing_address_2']['required'] = true;
+				return $checkout_fields;
+			}
+		);
+		// Previously cached fields would bypass this test's required-field filter.
+		WC_Checkout::instance()->checkout_fields = null;
+
+		$this->order->set_billing_address_2( '' );
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $this->order, 'pi_same' );
+		$this->order->save();
+
+		if ( $is_store_api_checkout ) {
+			woocommerce_gateway_stripe()->get_checkout_state()->set_store_api_checkout( $this->order->get_id() );
+		}
+
+		$intent = [
+			'id'                   => 'pi_same',
+			'object'               => 'payment_intent',
+			'status'               => WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD,
+			'currency'             => strtolower( $this->order->get_currency() ),
+			'amount'               => WC_Stripe_Helper::get_stripe_amount( $this->order->get_total(), $this->order->get_currency() ),
+			'payment_method_types' => [ WC_Stripe_Payment_Methods::BLIK ],
+			'metadata'             => new stdClass(),
+		];
+
+		$created_customer = false;
+		add_filter(
+			'pre_http_request',
+			function ( $preempt, $parsed_args, $url ) use ( $intent, &$created_customer ) {
+				$path = (string) wp_parse_url( $url, PHP_URL_PATH );
+				$body = null;
+				if ( 'POST' === $parsed_args['method'] && '/v1/customers' === $path ) {
+					$created_customer = true;
+					$body             = [ 'id' => 'cus_new' ];
+				}
+				if ( '/v1/customers/cus_missing' === $path ) {
+					$body = [
+						'error' => [
+							'type'    => 'invalid_request_error',
+							'code'    => 'resource_missing',
+							'message' => "No such customer: 'cus_missing'",
+						],
+					];
+				}
+				if ( '/v1/customers/cus_new' === $path ) {
+					$body = [ 'id' => 'cus_new' ];
+				}
+				if ( '/v1/payment_intents/pi_same' === $path ) {
+					$body = $intent;
+				}
+				if ( null === $body ) {
+					return $preempt;
+				}
+
+				return [
+					'response' => [ 'code' => 200 ],
+					'headers'  => [ 'Content-Type' => 'application/json' ],
+					'body'     => wp_json_encode( $body ),
+				];
+			},
+			10,
+			3
+		);
+
+		$thrown_message = null;
+		try {
+			$result = $this->mock_controller->update_intent( 'pi_same', $this->order->get_id(), false, WC_Stripe_Payment_Methods::BLIK );
+			$this->assertTrue( $result['success'] );
+		} catch ( WC_Stripe_Exception $stripe_exception ) {
+			$thrown_message = $stripe_exception->getMessage();
+		} finally {
+			WC_Checkout::instance()->checkout_fields = null;
+			// The checkout state lives on the WC_Stripe singleton for the whole request, so drop it between tests.
+			$checkout_state = new ReflectionProperty( WC_Stripe::class, 'checkout_state' );
+			$checkout_state->setAccessible( true );
+			$checkout_state->setValue( woocommerce_gateway_stripe(), null );
+		}
+
+		$this->assertSame( $expect_success ? null : 'missing_required_customer_field: address->line2', $thrown_message );
+		$this->assertSame( $expect_success, $created_customer );
+	}
+
+	/**
+	 * Data provider for `test_update_intent_creates_customer_with_order_required_fields`.
+	 *
+	 * @return array
+	 */
+	public function provide_update_intent_customer_required_fields_cases(): array {
+		return [
+			'guest, Store API payment skips the classic-only required field'                   => [ false, true, true ],
+			'guest, classic payment keeps the classic-only required field'                     => [ false, false, false ],
+			'missing stored customer, Store API payment skips the classic-only required field' => [ true, true, true ],
+			'missing stored customer, classic payment keeps the classic-only required field'   => [ true, false, false ],
+		];
+	}
+
+	/**
 	 * Data provider for `test_update_intent_keeps_customer_already_on_intent`.
 	 *
 	 * @return array
@@ -2435,6 +2852,256 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 			'guest reuses the intent customer when the order_key matches'    => [ true, 'self', false, false ],
 			'guest gets a new customer when the intent order_key is foreign' => [ true, 'foreign', true, true ],
 			'logged-in keeps the stored customer'                            => [ false, 'self', true, false ],
+		];
+	}
+
+	/**
+	 * Records whether any Stripe API call is made, preempting it so no real request goes out.
+	 *
+	 * @param bool $called Set to true by reference when api.stripe.com is contacted.
+	 * @return void
+	 */
+	private function spy_on_stripe_requests( bool &$called ): void {
+		add_filter(
+			'pre_http_request',
+			function ( $preempt, $args, $url ) use ( &$called ) {
+				if ( false !== strpos( (string) $url, 'api.stripe.com' ) ) {
+					$called = true;
+					return [
+						'response' => [ 'code' => 200 ],
+						'headers'  => [ 'Content-Type' => 'application/json' ],
+						'body'     => wp_json_encode( [ 'error' => [ 'message' => 'unexpected call in test' ] ] ),
+					];
+				}
+				return $preempt;
+			},
+			10,
+			3
+		);
+	}
+
+	/**
+	 * A payment intent stored on another order is refused before any Stripe call, and the order keeps no intent.
+	 *
+	 * @return void
+	 */
+	public function test_update_intent_rejects_a_payment_intent_linked_to_another_order(): void {
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$other_order  = WC_Helper_Order::create_order();
+		$order_helper->update_stripe_intent_id( $other_order, 'pi_shared' );
+		$other_order->save();
+
+		$stripe_called = false;
+		$this->spy_on_stripe_requests( $stripe_called );
+
+		$threw = false;
+		try {
+			$this->mock_controller->update_intent( 'pi_shared', $this->order->get_id(), false, WC_Stripe_Payment_Methods::BLIK );
+		} catch ( Exception $e ) {
+			$threw = true;
+		}
+
+		$this->assertTrue( $threw, 'update_intent should refuse an intent already linked to another order.' );
+		$this->assertFalse( $stripe_called, 'The cross-order check must reject before any Stripe call.' );
+		$this->assertSame( '', $order_helper->get_stripe_intent_id( wc_get_order( $this->order->get_id() ) ) );
+
+		// The lock must be released on rejection, or the shopper is locked out of retrying for its TTL.
+		$owner = WC_Stripe_Option_Lock::acquire( 'wc_stripe_intent_lock_pi_shared', 60 );
+		$this->assertIsString( $owner, 'The per-intent lock should be free after a rejected update_intent().' );
+		WC_Stripe_Option_Lock::release( 'wc_stripe_intent_lock_pi_shared', $owner );
+	}
+
+	/**
+	 * A setup intent stored on another order (in _stripe_setup_intent) is refused before any Stripe call.
+	 *
+	 * @return void
+	 */
+	public function test_update_intent_rejects_a_setup_intent_linked_to_another_order(): void {
+		$other_order = WC_Helper_Order::create_order();
+		$other_order->update_meta_data( '_stripe_setup_intent', 'seti_shared' );
+		$other_order->save();
+
+		$stripe_called = false;
+		$this->spy_on_stripe_requests( $stripe_called );
+
+		$threw = false;
+		try {
+			$this->mock_controller->update_intent( 'seti_shared', $this->order->get_id(), false, WC_Stripe_Payment_Methods::BLIK );
+		} catch ( Exception $e ) {
+			$threw = true;
+		}
+
+		$this->assertTrue( $threw, 'update_intent should refuse a setup intent already linked to another order.' );
+		$this->assertFalse( $stripe_called, 'The cross-order check must reject before any Stripe call.' );
+
+		// The lock must be released on rejection, or the shopper is locked out of retrying for its TTL.
+		$owner = WC_Stripe_Option_Lock::acquire( 'wc_stripe_intent_lock_seti_shared', 60 );
+		$this->assertIsString( $owner, 'The per-intent lock should be free after a rejected update_intent().' );
+		WC_Stripe_Option_Lock::release( 'wc_stripe_intent_lock_seti_shared', $owner );
+	}
+
+	/**
+	 * While the per-intent lock is held, a second update_intent() for that intent is refused before any Stripe call.
+	 *
+	 * @return void
+	 */
+	public function test_update_intent_rejects_when_the_intent_lock_is_held(): void {
+		$lock_name = 'wc_stripe_intent_lock_pi_locked';
+		$owner     = WC_Stripe_Option_Lock::acquire( $lock_name, 5 * MINUTE_IN_SECONDS );
+		$this->assertIsString( $owner );
+
+		$stripe_called = false;
+		$this->spy_on_stripe_requests( $stripe_called );
+
+		$threw = false;
+		try {
+			$this->mock_controller->update_intent( 'pi_locked', $this->order->get_id(), false, WC_Stripe_Payment_Methods::BLIK );
+		} catch ( Exception $e ) {
+			$threw = true;
+		} finally {
+			WC_Stripe_Option_Lock::release( $lock_name, $owner );
+		}
+
+		$this->assertTrue( $threw, 'update_intent should refuse while the intent lock is held.' );
+		$this->assertFalse( $stripe_called, 'A held intent lock must reject before any Stripe call.' );
+	}
+
+	/**
+	 * An intent created before the order total changed (a shipping or coupon change after the payment element loaded)
+	 * is brought to the order total, but only when it is this shopper's own intent and nobody has tried to pay it yet.
+	 *
+	 * @dataProvider provide_update_intent_stale_amount_cases
+	 *
+	 * @param bool   $created_in_session Whether this shopper's session created the intent.
+	 * @param string $status             The intent's status.
+	 * @param bool   $same_currency      Whether the intent is in the order's currency.
+	 * @param bool   $expect_success     Whether the update succeeds.
+	 * @return void
+	 */
+	public function test_update_intent_with_a_stale_amount( bool $created_in_session, string $status, bool $same_currency, bool $expect_success ): void {
+		// Avoids creating a Stripe customer in update_intent().
+		$user_id = self::factory()->user->create();
+		update_user_option( $user_id, '_stripe_customer_id', 'cus_mock', false );
+		wp_set_current_user( $user_id );
+
+		$order_amount = WC_Stripe_Helper::get_stripe_amount( $this->order->get_total(), $this->order->get_currency() );
+		$intent       = [
+			'id'                   => 'pi_stale',
+			'object'               => 'payment_intent',
+			'status'               => $status,
+			'currency'             => $same_currency ? strtolower( $this->order->get_currency() ) : 'xxx',
+			'amount'               => $order_amount + 500,
+			'payment_method_types' => [ WC_Stripe_Payment_Methods::BLIK ],
+			'metadata'             => new stdClass(),
+		];
+
+		$update_body = null;
+		add_filter(
+			'pre_http_request',
+			function ( $preempt, $parsed_args, $url ) use ( $intent, &$update_body ) {
+				$path = (string) wp_parse_url( $url, PHP_URL_PATH );
+				if ( '/v1/payment_intents/pi_stale' === $path ) {
+					$body = $intent;
+					if ( 'POST' === $parsed_args['method'] ) {
+						$update_body = $parsed_args['body'];
+					}
+				} elseif ( '/v1/customers/cus_mock' === $path ) {
+					$body = [ 'id' => 'cus_mock' ];
+				} else {
+					return $preempt;
+				}
+
+				return [
+					'response' => [ 'code' => 200 ],
+					'headers'  => [ 'Content-Type' => 'application/json' ],
+					'body'     => wp_json_encode( $body ),
+				];
+			},
+			10,
+			3
+		);
+
+		$original_session = WC()->session;
+		WC()->session     = new WC_Session_Handler();
+		if ( $created_in_session ) {
+			WC()->session->set( 'wc_stripe_created_payment_intent_ids', [ 'pi_other', 'pi_stale' ] );
+		}
+
+		$exception = null;
+		try {
+			$this->mock_controller->update_intent( 'pi_stale', $this->order->get_id(), false, WC_Stripe_Payment_Methods::BLIK );
+		} catch ( Exception $e ) {
+			$exception = $e;
+		} finally {
+			WC()->session = $original_session;
+		}
+
+		if ( $expect_success ) {
+			$this->assertNull( $exception );
+		} else {
+			$this->assertInstanceOf( Exception::class, $exception );
+			$this->assertSame( "We're not able to process this request. Please try again later.", $exception->getMessage() );
+		}
+		if ( $expect_success ) {
+			$this->assertSame( $order_amount, (int) $update_body['amount'] );
+		} else {
+			$this->assertNull( $update_body, 'A rejected intent must not be updated.' );
+		}
+	}
+
+	/**
+	 * Data provider for `test_update_intent_with_a_stale_amount`.
+	 *
+	 * @return array
+	 */
+	public function provide_update_intent_stale_amount_cases(): array {
+		$unpaid = WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD;
+
+		return [
+			'own unpaid intent is brought to the order total' => [ true, $unpaid, true, true ],
+			'intent from another session is rejected'         => [ false, $unpaid, true, false ],
+			'own intent awaiting authorization is rejected'   => [ true, WC_Stripe_Intent_Status::REQUIRES_ACTION, true, false ],
+			'own intent in another currency is rejected'      => [ true, $unpaid, false, false ],
+		];
+	}
+
+	/**
+	 * Malformed intent IDs must be rejected before any Stripe request is sent.
+	 *
+	 * @dataProvider provide_malformed_intent_ids
+	 * @param mixed $intent_id The malformed intent ID.
+	 * @return void
+	 */
+	public function test_update_intent_rejects_malformed_intent_id_before_api_request( $intent_id ): void {
+		$requests = $this->mock_retry_intents( [], [] );
+
+		$thrown = false;
+		try {
+			$this->mock_controller->update_intent( $intent_id, $this->order->get_id(), false, WC_Stripe_Payment_Methods::BLIK );
+		} catch ( Exception $e ) {
+			$thrown = true;
+		}
+
+		$this->assertTrue( $thrown );
+		$this->assertCount( 0, $requests );
+	}
+
+	/**
+	 * Data provider for `test_update_intent_rejects_malformed_intent_id_before_api_request`.
+	 *
+	 * @return array
+	 */
+	public function provide_malformed_intent_ids(): array {
+		return [
+			'path traversal and fragment' => [ '../coupons/STAFF-90-OFF#' ],
+			'traversal after a valid id'  => [ 'pi_new/../../coupons/STAFF-90-OFF#' ],
+			'setup intent traversal'      => [ 'seti_new/../../coupons/STAFF-90-OFF#' ],
+			'sub-resource'                => [ 'pi_new/cancel' ],
+			'query delimiter'             => [ 'pi_new?limit=1' ],
+			'fragment'                    => [ 'pi_new#' ],
+			'control byte'                => [ "pi_new\n" ],
+			'another object type'         => [ 'cus_new' ],
+			'not a string'                => [ [ 'pi_new' ] ],
 		];
 	}
 }
