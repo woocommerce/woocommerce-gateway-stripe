@@ -578,7 +578,8 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 		if ( $should_redact ) {
 			$this->assertSame( '[REDACTED]', $logged_response );
 		} else {
-			$this->assertEquals( $response_body, $logged_response );
+			// Unredacted bodies still pass through WC_Stripe_Connect::redact_sensitive_data(), which returns objects as arrays.
+			$this->assertSame( (array) $response_body, $logged_response );
 		}
 	}
 
