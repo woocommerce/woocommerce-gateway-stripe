@@ -20,6 +20,7 @@ if ( ! class_exists( 'WC_Stripe_Connect' ) ) {
 		/**
 		 * Scope settings listeners to the site whose credentials are being rotated.
 		 *
+		 * @since x.x.x
 		 * @var int|null
 		 */
 		private static $refreshing_blog_id = null;
