@@ -12,22 +12,29 @@ class WC_Stripe_Remove_Duplicate_Webhook_Keys_Test extends WP_UnitTestCase {
 	 * @dataProvider provide_webhook_credentials
 	 */
 	public function test_removes_only_duplicate_keys( $webhook_data, $secret_key, $expected ) {
-		$settings = [ 'enabled' => 'yes' ];
+		$settings = [
+			'enabled'                    => 'yes',
+			'saved_cards'                => 'no',
+			'merchant_extension_setting' => 'keep',
+		];
 		foreach ( [ '', 'test_' ] as $prefix ) {
 			$settings[ $prefix . 'webhook_data' ]   = $webhook_data;
 			$settings[ $prefix . 'secret_key' ]     = $secret_key;
 			$settings[ $prefix . 'webhook_secret' ] = 'whsec_signing';
 		}
-		WC_Stripe_Helper::update_main_stripe_settings( $settings );
+		delete_option( 'woocommerce_stripe_settings' );
+		add_option( 'woocommerce_stripe_settings', $settings );
+		$this->assertSame( $settings, get_option( 'woocommerce_stripe_settings' ) );
+		$expected_settings = $settings;
+		foreach ( [ '', 'test_' ] as $prefix ) {
+			$expected_settings[ $prefix . 'webhook_data' ] = $expected;
+		}
 		$migration = new WC_Stripe_Remove_Duplicate_Webhook_Keys();
 		$migration->maybe_migrate();
 
-		$stored = get_option( 'woocommerce_stripe_settings' );
-		foreach ( [ '', 'test_' ] as $prefix ) {
-			$this->assertSame( $expected, $stored[ $prefix . 'webhook_data' ] );
-			$this->assertSame( $secret_key, $stored[ $prefix . 'secret_key' ] );
-			$this->assertSame( 'whsec_signing', $stored[ $prefix . 'webhook_secret' ] );
-		}
+		$this->assertSame( $expected_settings, get_option( 'woocommerce_stripe_settings' ) );
+		$migration->maybe_migrate();
+		$this->assertSame( $expected_settings, get_option( 'woocommerce_stripe_settings' ) );
 		$this->assertSame( 'yes', get_option( 'wc_stripe_removed_duplicate_webhook_keys' ) );
 		wp_cache_delete( 'alloptions', 'options' );
 		$this->assertArrayNotHasKey( 'wc_stripe_removed_duplicate_webhook_keys', wp_load_alloptions() );
