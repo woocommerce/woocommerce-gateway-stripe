@@ -3,6 +3,7 @@ import { useElements, useStripe } from '@stripe/react-stripe-js';
 import PaymentProcessor from 'wcstripe/blocks/upe/upe-deferred-intent-creation/payment-processor';
 import { getBlocksConfiguration } from 'wcstripe/blocks/utils';
 import { getExcludedPaymentMethodTypesForBillingCountry } from 'wcstripe/stripe-utils';
+import { resetSavingCheckboxDisplay } from 'wcstripe/optimized-checkout/reset-saving-checkbox-display';
 
 jest.mock(
 	'@woocommerce/blocks-registry',
@@ -76,6 +77,13 @@ jest.mock(
 	} )
 );
 
+jest.mock(
+	'wcstripe/optimized-checkout/reset-saving-checkbox-display',
+	() => ( {
+		resetSavingCheckboxDisplay: jest.fn(),
+	} )
+);
+
 jest.mock( 'wcstripe/blocks/wait-for-payment-element-completion', () => ( {
 	waitForPaymentElementCompletion: jest.fn(),
 } ) );
@@ -109,6 +117,13 @@ const renderProcessor = ( {
 				<PaymentProcessor
 					{ ...props }
 					billing={ { billingAddress: { country } } }
+				/>
+			),
+		rerenderWithPaymentMethod: ( paymentMethod ) =>
+			view.rerender(
+				<PaymentProcessor
+					{ ...props }
+					paymentMethodId={ paymentMethod }
 				/>
 			),
 	};
@@ -281,5 +296,46 @@ describe( 'PaymentProcessor save checkbox', () => {
 		toggleSaveCheckbox();
 
 		expect( elements.update ).not.toHaveBeenCalled();
+	} );
+} );
+
+describe( 'PaymentProcessor save checkbox reset', () => {
+	beforeEach( () => {
+		// Ensure all mocks and values are reset before each test.
+		jest.clearAllMocks();
+		useStripe.mockReturnValue( {} );
+		useElements.mockReturnValue( { update: jest.fn() } );
+		getBlocksConfiguration.mockReturnValue( {
+			shouldShowOptimizedCheckout: true,
+			paymentMethodsConfig: {
+				card: { isReusable: true, supportsDeferredIntent: true },
+			},
+		} );
+	} );
+
+	// When another payment gateway is selected, our form should be unmounted.
+	// Ensure that we call resetSavingCheckboxDisplay() when that unmount happens.
+	it( 'resets the save checkbox display when unmounted', () => {
+		const { unmount } = renderProcessor();
+		expect( resetSavingCheckboxDisplay ).not.toHaveBeenCalled();
+
+		unmount();
+
+		expect( resetSavingCheckboxDisplay ).toHaveBeenCalledTimes( 1 );
+	} );
+
+	it( 'does not reset the save checkbox display on re-render', () => {
+		const { rerenderWithCountry, rerenderWithPaymentMethod } =
+			renderProcessor();
+
+		rerenderWithCountry( 'NL' );
+
+		expect( resetSavingCheckboxDisplay ).not.toHaveBeenCalled();
+
+		rerenderWithPaymentMethod( 'us_bank_account' );
+		expect( resetSavingCheckboxDisplay ).not.toHaveBeenCalled();
+
+		rerenderWithPaymentMethod( 'card' );
+		expect( resetSavingCheckboxDisplay ).not.toHaveBeenCalled();
 	} );
 } );
