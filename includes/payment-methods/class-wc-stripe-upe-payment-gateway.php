@@ -5009,8 +5009,8 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 
 			$payment_method_object = $this->stripe_request( 'payment_methods/' . $payment_method_id );
 
+			// A failed lookup returns null, a WP_Error or a Stripe error object, none of which carry a type.
 			$payment_method = null;
-			// Check that we got a valid response.
 			if ( is_object( $payment_method_object ) && isset( $payment_method_object->type ) && is_string( $payment_method_object->type ) ) {
 				$payment_method = $this->payment_methods[ $payment_method_object->type ] ?? null;
 			}

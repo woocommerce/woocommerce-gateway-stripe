@@ -2643,9 +2643,9 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 * @dataProvider provide_unusable_setup_intent_payment_methods
 	 * @param string|null $intent_payment_method   Payment method ID on the setup intent.
 	 * @param mixed       $payment_method_response Response to the payment method lookup.
-	 * @param int         $expected_requests       Number of Stripe requests expected.
+	 * @param int         $expected_request_count  Number of Stripe requests expected.
 	 */
-	public function test_add_payment_method_fails_without_a_supported_payment_method( $intent_payment_method, $payment_method_response, $expected_requests ) {
+	public function test_add_payment_method_fails_without_a_supported_payment_method( $intent_payment_method, $payment_method_response, $expected_request_count ) {
 		$user_id = self::factory()->user->create();
 		update_user_option( $user_id, '_stripe_customer_id', 'cus_mock' );
 		wp_set_current_user( $user_id );
@@ -2655,11 +2655,17 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$setup_intent_mock['customer']       = 'cus_mock';
 		$setup_intent_mock['payment_method'] = $intent_payment_method;
 
-		$this->mock_gateway->expects( $this->exactly( $expected_requests ) )
+		$this->mock_gateway->expects( $this->exactly( $expected_request_count ) )
 			->method( 'stripe_request' )
-			->willReturnOnConsecutiveCalls(
-				$this->array_to_object( $setup_intent_mock ),
-				$payment_method_response
+			->willReturnCallback(
+				function ( $path ) use ( $setup_intent_mock, $payment_method_response ) {
+					if ( 'setup_intents/seti_mock' === $path ) {
+						return $this->array_to_object( $setup_intent_mock );
+					}
+
+					$this->assertSame( 'payment_methods/pm_mock', $path );
+					return $payment_method_response;
+				}
 			);
 
 		$_POST['wc-stripe-setup-intent'] = 'seti_mock';
