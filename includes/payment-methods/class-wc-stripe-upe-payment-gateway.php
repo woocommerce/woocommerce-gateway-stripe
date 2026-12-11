@@ -2580,6 +2580,11 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 				$order_helper->update_stripe_upe_waiting_for_redirect( $order, true );
 				$order->save();
 
+				// Microdeposit verification can take up to 10 days, which can outlast the store's stock hold.
+				if ( $order instanceof WC_Order ) {
+					$order_helper->maybe_extend_stock_hold_for_ach_microdeposit_verification( $order, $payment_intent, $selected_payment_type );
+				}
+
 				$redirect = $this->get_redirect_url( $this->get_return_url( $order ), $payment_intent, $payment_information, $order, $payment_needed );
 			} else {
 				// On a BLIK retry the latest charge is the earlier failed one; the webhook reports this attempt.
