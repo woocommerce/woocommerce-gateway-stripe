@@ -46,6 +46,17 @@ describe( 'checkPaymentMethodIsAvailable', () => {
 			checkPaymentMethodIsAvailable( method, api, cart )
 		);
 
+	const enableAmazonPay = ( { only = false } = {} ) => {
+		Object.assign( global.wcSettings.stripe_data, {
+			isAmazonPayEnabled: true,
+			...( only && {
+				isApplePayEnabled: false,
+				isGooglePayEnabled: false,
+				isLinkEnabled: false,
+			} ),
+		} );
+	};
+
 	beforeEach( () => {
 		jest.clearAllMocks();
 		api = { loadStripe: jest.fn( () => Promise.resolve( {} ) ) };
@@ -55,7 +66,7 @@ describe( 'checkPaymentMethodIsAvailable', () => {
 				isApplePayEnabled: true,
 				isGooglePayEnabled: true,
 				isLinkEnabled: true,
-				isAmazonPayEnabled: true,
+				isAmazonPayEnabled: false,
 				paymentMethodsConfig: { card: {}, link: {} },
 			},
 		};
@@ -101,57 +112,107 @@ describe( 'checkPaymentMethodIsAvailable', () => {
 		).rejects.toThrow( TypeError );
 	} );
 
-	it.each( [ 'loader', 'ready event' ] )(
-		'releases a probe stalled on the %s and permits a shared retry',
-		async ( stalledAt ) => {
-			jest.useFakeTimers();
-			try {
-				if ( stalledAt === 'loader' ) {
-					api.loadStripe.mockReturnValueOnce(
-						new Promise( () => {} )
-					);
-				}
-				const completed = jest.fn();
-				const result = Promise.all( checkWallets() ).then( completed );
-				expect( jest.getTimerCount() ).toBe( 1 );
-				await jest.advanceTimersByTimeAsync( 14999 );
-				expect( completed ).not.toHaveBeenCalled();
-				expect( createRoot ).toHaveBeenCalledTimes( 1 );
-				await jest.advanceTimersByTimeAsync( 1 );
-				// The assertions observe settlement without hanging on an unbounded promise.
-				expect( completed ).toHaveBeenCalledWith( [
-					false,
-					false,
-					false,
-				] );
-				await result;
-				await jest.advanceTimersByTimeAsync( 1 );
-				expect( unmount ).toHaveBeenCalledTimes( 1 );
-				expect( document.body ).toBeEmptyDOMElement();
-				const retry = checkWallets();
-				expect( createRoot ).toHaveBeenCalledTimes( 2 );
-				ready( { applePay: true, googlePay: true, link: true } );
-				getRenderedExpressCheckoutElement().props.onLoadError();
-				ready( { applePay: true, googlePay: true, link: true }, 1 );
-				expect( await Promise.all( retry ) ).toEqual( [
-					true,
-					true,
-					true,
-				] );
-				expect( await Promise.all( checkWallets() ) ).toEqual( [
-					true,
-					true,
-					true,
-				] );
-				expect( createRoot ).toHaveBeenCalledTimes( 2 );
-				await jest.advanceTimersByTimeAsync( 1 );
-				expect( jest.getTimerCount() ).toBe( 0 );
-				expect( unmount ).toHaveBeenCalledTimes( 2 );
-			} finally {
-				jest.useRealTimers();
+	describe( 'when a probe stalls', () => {
+		// Blocks awaits each express wallet's eligibility before the next one.
+		const checkWalletsInTurn = async () => {
+			const results = [];
+			for ( const method of wallets ) {
+				results.push(
+					await checkPaymentMethodIsAvailable(
+						method,
+						api,
+						hydratedCart()
+					)
+				);
 			}
-		}
-	);
+			return results;
+		};
+
+		beforeEach( () => {
+			jest.useFakeTimers();
+		} );
+
+		afterEach( () => {
+			jest.useRealTimers();
+		} );
+
+		it( 'releases wallets checked in turn after one shared timeout', async () => {
+			const completed = jest.fn();
+			const result = checkWalletsInTurn().then( completed );
+			await jest.advanceTimersByTimeAsync( 14999 );
+			expect( completed ).not.toHaveBeenCalled();
+			await jest.advanceTimersByTimeAsync( 1 );
+			// The assertions observe settlement without hanging on an unbounded promise.
+			expect( completed ).toHaveBeenCalledWith( [ false, false, false ] );
+			await result;
+			expect( createRoot ).toHaveBeenCalledTimes( 1 );
+			// Stripe may still answer, so the probe stays mounted.
+			await jest.advanceTimersByTimeAsync( 1 );
+			expect( unmount ).not.toHaveBeenCalled();
+		} );
+
+		it( 'overlaps the Amazon Pay and card-wallet timeouts', async () => {
+			enableAmazonPay();
+			const completed = jest.fn();
+			// Blocks checks Amazon Pay before the card wallets.
+			const result = checkPaymentMethodIsAvailable(
+				'amazonPay',
+				api,
+				hydratedCart()
+			)
+				.then( async ( amazon ) => [
+					amazon,
+					...( await checkWalletsInTurn() ),
+				] )
+				.then( completed );
+			expect( createRoot ).toHaveBeenCalledTimes( 2 );
+			await jest.advanceTimersByTimeAsync( 15000 );
+			expect( completed ).toHaveBeenCalledWith( [
+				false,
+				false,
+				false,
+				false,
+			] );
+			await result;
+			expect( createRoot ).toHaveBeenCalledTimes( 2 );
+		} );
+
+		it( 'uses a late ready event for later checks without reprobing', async () => {
+			const first = Promise.all( checkWallets() );
+			await jest.advanceTimersByTimeAsync( 15000 );
+			expect( await first ).toEqual( [ false, false, false ] );
+
+			ready( { applePay: true, googlePay: false, link: true } );
+			await jest.advanceTimersByTimeAsync( 1 );
+			expect( await Promise.all( checkWallets() ) ).toEqual( [
+				true,
+				false,
+				true,
+			] );
+			expect( createRoot ).toHaveBeenCalledTimes( 1 );
+			expect( unmount ).toHaveBeenCalledTimes( 1 );
+		} );
+
+		it( 'abandons a probe that never answers and allows a shared retry', async () => {
+			const first = Promise.all( checkWallets() );
+			await jest.advanceTimersByTimeAsync( 59999 );
+			expect( await first ).toEqual( [ false, false, false ] );
+			expect( unmount ).not.toHaveBeenCalled();
+
+			await jest.advanceTimersByTimeAsync( 2 );
+			expect( unmount ).toHaveBeenCalledTimes( 1 );
+			expect( document.body ).toBeEmptyDOMElement();
+
+			const retry = checkWallets();
+			expect( createRoot ).toHaveBeenCalledTimes( 2 );
+			ready( { applePay: true, googlePay: true, link: true }, 1 );
+			expect( await Promise.all( retry ) ).toEqual( [
+				true,
+				true,
+				true,
+			] );
+		} );
+	} );
 
 	it.each( [
 		[
@@ -271,6 +332,7 @@ describe( 'checkPaymentMethodIsAvailable', () => {
 	it.each( [ false, true ] )(
 		'keeps Amazon Pay separate with its own Elements options (free trial: %s)',
 		async ( hasFreeTrial ) => {
+			enableAmazonPay();
 			global.wc_stripe_express_checkout_params.has_free_trial =
 				hasFreeTrial;
 			const cart = hydratedCart( {
@@ -318,6 +380,7 @@ describe( 'checkPaymentMethodIsAvailable', () => {
 	);
 
 	it( 'reprobes Amazon Pay when the amount changes', async () => {
+		enableAmazonPay( { only: true } );
 		const first = checkPaymentMethodIsAvailable(
 			'amazonPay',
 			api,
@@ -341,6 +404,7 @@ describe( 'checkPaymentMethodIsAvailable', () => {
 		const cards = checkWallets();
 		ready( { applePay: true, googlePay: true, link: true } );
 		await Promise.all( cards );
+		enableAmazonPay();
 		for ( let amount = 1; amount <= 21; amount++ ) {
 			const result = checkPaymentMethodIsAvailable(
 				'amazonPay',
@@ -358,11 +422,12 @@ describe( 'checkPaymentMethodIsAvailable', () => {
 				hydratedCart( { total_price: '21' } )
 			)
 		).toBe( true );
-		expect( await Promise.all( checkWallets() ) ).toEqual( [
-			true,
-			true,
-			true,
-		] );
+		// The card checks also start Amazon Pay's probe, at a cached amount here.
+		expect(
+			await Promise.all(
+				checkWallets( hydratedCart( { total_price: '21' } ) )
+			)
+		).toEqual( [ true, true, true ] );
 		expect( render ).toHaveBeenCalledTimes( renders );
 		const oldAmount = checkPaymentMethodIsAvailable(
 			'amazonPay',
@@ -375,6 +440,7 @@ describe( 'checkPaymentMethodIsAvailable', () => {
 	} );
 
 	it( 'does not let an evicted Amazon failure delete a replacement probe', async () => {
+		enableAmazonPay( { only: true } );
 		const cart = hydratedCart( { total_price: '1' } );
 		const evicted = checkPaymentMethodIsAvailable( 'amazonPay', api, cart );
 		for ( let amount = 2; amount <= 21; amount++ ) {
