@@ -1380,8 +1380,8 @@ class WC_Stripe_Order_Helper {
 					sprintf(
 						/* translators: %d is a number of minutes. */
 						_n(
-							'The stock hold for this order was extended to %d minute while the customer verifies their bank account for ACH Direct Debit, which can take up to 10 days.',
-							'The stock hold for this order was extended to %d minutes while the customer verifies their bank account for ACH Direct Debit, which can take up to 10 days.',
+							'The Stripe gateway requested a stock hold of %d minute for this order while the customer verifies their bank account for ACH Direct Debit, which can take up to 10 days.',
+							'The Stripe gateway requested a stock hold of %d minutes for this order while the customer verifies their bank account for ACH Direct Debit, which can take up to 10 days.',
 							$verification_hold_minutes,
 							'woocommerce-gateway-stripe'
 						),
@@ -1402,7 +1402,7 @@ class WC_Stripe_Order_Helper {
 					'hold_minutes'  => $verification_hold_minutes,
 				]
 			);
-			$order->add_order_note( __( 'The stock hold for this order could not be extended while the customer verifies their bank account for ACH Direct Debit. The items may be sold to other customers before the payment completes.', 'woocommerce-gateway-stripe' ) );
+			$order->add_order_note( __( 'The Stripe gateway could not extend the stock hold for this order while the customer verifies their bank account for ACH Direct Debit. The items may be sold to other customers before the payment completes.', 'woocommerce-gateway-stripe' ) );
 		} finally {
 			remove_filter( 'woocommerce_order_hold_stock_minutes', $extend_hold );
 		}
