@@ -730,9 +730,10 @@ if ( ! class_exists( 'WC_Stripe_Connect' ) ) {
 
 			$prefix = 'test' === $mode ? 'test_' : '';
 			// The token exchange can be slow; preserve settings saved while it was in flight.
-			$settings     = WC_Stripe_Helper::get_stripe_settings();
-			$webhook_data = $settings[ $prefix . 'webhook_data' ] ?? null;
-			if ( is_array( $webhook_data ) && isset( $webhook_data['secret'] ) && ( $settings[ $prefix . 'secret_key' ] ?? '' ) === $webhook_data['secret'] ) {
+			$settings           = WC_Stripe_Helper::get_stripe_settings();
+			$webhook_data       = $settings[ $prefix . 'webhook_data' ] ?? null;
+			$current_secret_key = $settings[ $prefix . 'secret_key' ] ?? '';
+			if ( is_array( $webhook_data ) && ( $webhook_data['secret'] ?? null ) === $current_secret_key ) {
 				// Status checks must use the rotated key. A differing key may belong to an old account awaiting cleanup.
 				unset( $settings[ $prefix . 'webhook_data' ]['secret'] );
 			}
