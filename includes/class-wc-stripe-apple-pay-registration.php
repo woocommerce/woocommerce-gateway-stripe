@@ -284,6 +284,11 @@ class WC_Stripe_Apple_Pay_Registration {
 	 * @version 4.5.4
 	 */
 	public function register_domain_on_updated_settings( $prev_settings, $settings ) {
+		// A rotated access token still belongs to the same account and needs no new domain registration.
+		if ( WC_Stripe_Connect::is_refreshing_connection() ) {
+			return;
+		}
+
 		$prev_secret_key    = $this->get_secret_key( $prev_settings );
 		$current_secret_key = $this->get_secret_key( $settings );
 
