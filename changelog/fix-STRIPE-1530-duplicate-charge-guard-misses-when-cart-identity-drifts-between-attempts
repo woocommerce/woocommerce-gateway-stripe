@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Prevent duplicate checkout charges when the billing email or cart totals change between attempts
