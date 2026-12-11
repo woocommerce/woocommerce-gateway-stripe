@@ -77,7 +77,7 @@ abstract class WC_Stripe_Order_Fraud_And_Risk_Helper {
 	 */
 	public static function set_order_transaction_fraud_flags( $order, $charge ): void {
 		$fraud_flags_meta = [
-			'charge_id' => $charge->id,
+			'charge_id' => $charge->id ?? '',
 		];
 
 		foreach ( self::STRIPE_CHARGE_FRAUD_FLAGS_PROPERTIES as $fraud_flags_property ) {
