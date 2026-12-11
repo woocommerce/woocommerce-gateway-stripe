@@ -423,6 +423,114 @@ class WC_Stripe_Logger_Test extends WP_UnitTestCase {
 		$this->assertSame( 'http://ref.example:8080/previous%2Fpage' . $expected_query, $context['referrer_url'] );
 	}
 
+	public function test_real_handlers_store_sanitized_context_and_shared_sequence(): void {
+		global $wpdb;
+
+		$source                   = 'stripe-logger-test-' . wp_generate_uuid4();
+		$file_handler             = new Automattic\WooCommerce\Internal\Admin\Logging\LogHandlerFileV2();
+		$db_handler               = new WC_Log_Handler_DB();
+		$logger                   = new WC_Logger( [ $file_handler, $db_handler ], 'debug' );
+		WC_Stripe_Logger::$logger = $logger;
+
+		$stripe_settings            = WC_Stripe_Helper::get_stripe_settings();
+		$stripe_settings['logging'] = 'yes';
+		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+		$_SERVER['REQUEST_URI']  = '/shop/checkout?wc-ajax=checkout&token=do-not-log#fragment-secret';
+		$_SERVER['HTTP_REFERER'] = 'https://user:password@referrer.example:8443/previous?wc-api=wc_stripe&token=do-not-log#fragment-secret';
+		$this->set_private_static_property( 'sequence', 9998 );
+		$home_filter = static function () {
+			return 'https://user:home-password@store.example:8443/wordpress/?token=home-secret';
+		};
+		add_filter( 'home_url', $home_filter );
+
+		$null_filter = static function ( $message, $level, $context ) use ( $source ) {
+			return ( $context['source'] ?? '' ) === $source && false !== strpos( $message, 'suppressed' ) ? null : $message;
+		};
+		try {
+			WC_Stripe_Logger::info(
+				"first line\nsecond line",
+				[
+					'source' => $source,
+					'custom' => 'info-value',
+				]
+			);
+			WC_Stripe_Logger::error(
+				'charge failed',
+				[
+					'source' => $source,
+					'custom' => 'error-value',
+				]
+			);
+
+			add_filter( 'woocommerce_logger_log_message', $null_filter, 10, 4 );
+			WC_Stripe_Logger::info( 'suppressed', [ 'source' => $source ] );
+			remove_filter( 'woocommerce_logger_log_message', $null_filter, 10 );
+
+			$files = wc_get_container()->get( Automattic\WooCommerce\Internal\Admin\Logging\FileV2\FileController::class )->get_files( [ 'source' => $source ] );
+			$this->assertIsArray( $files );
+			$this->assertCount( 1, $files );
+			$this->assertSame( $source, $files[0]->get_source() );
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- The test inspects WooCommerce's stored log output.
+			$file_contents = file_get_contents( $files[0]->get_path() );
+
+			$db_rows = $wpdb->get_results(
+				$wpdb->prepare( "SELECT source, message, context FROM {$wpdb->prefix}woocommerce_log WHERE source = %s ORDER BY log_id ASC", $source ),
+				ARRAY_A
+			);
+			$this->assertCount( 2, $db_rows );
+			$request_id = $this->get_private_static_property( 'request_id' );
+			$this->assertSame( 10001, $this->get_private_static_property( 'sequence' ) );
+			$this->assertSame( $source, $db_rows[0]['source'] );
+			$this->assertSame( $source, $db_rows[1]['source'] );
+			$this->assertSame( $request_id . '-9999 first line' . "\n" . 'second line', $db_rows[0]['message'] );
+			$this->assertSame( $request_id . '-10000 charge failed', $db_rows[1]['message'] );
+			$this->assertStringNotContainsString( 'suppressed', $file_contents );
+			$this->assertStringNotContainsString( 'do-not-log', $file_contents );
+			$this->assertStringNotContainsString( 'fragment-secret', $file_contents );
+			$this->assertStringNotContainsString( 'password', $file_contents );
+			$this->assertStringContainsString( $request_id . '-9999 first line' . "\n" . 'second line', $file_contents );
+			$this->assertStringContainsString( $request_id . '-10000 charge failed', $file_contents );
+
+			preg_match_all( '/CONTEXT: (\{[^\r\n]*\})/', $file_contents, $matches );
+			$this->assertCount( 2, $matches[1] );
+			$file_contexts = array_map(
+				static function ( $json ) {
+					return json_decode( $json, true );
+				},
+				$matches[1]
+			);
+			$db_contexts   = array_map(
+				static function ( $row ) {
+					return json_decode( $row['context'], true );
+				},
+				$db_rows
+			);
+
+			$contexts = [
+				[ $file_contexts[0], 'info-value', false ],
+				[ $db_contexts[0], 'info-value', false ],
+				[ $file_contexts[1], 'error-value', true ],
+				[ $db_contexts[1], 'error-value', true ],
+			];
+			foreach ( $contexts as [ $context, $custom_value, $has_backtrace ] ) {
+				$this->assertSame( WC_Stripe_Logger::LOG_CONTEXT['stripe_version'], $context['stripe_version'] );
+				$this->assertSame( WC_Stripe_Logger::LOG_CONTEXT['stripe_api_version'], $context['stripe_api_version'] );
+				$this->assertSame( 'https://store.example:8443/shop/checkout?wc-ajax=checkout', $context['request_url'] );
+				$this->assertSame( 'https://referrer.example:8443/previous?wc-api=wc_stripe', $context['referrer_url'] );
+				$this->assertSame( $custom_value, $context['custom'] );
+				$this->assertSame( $has_backtrace, isset( $context['backtrace'] ) );
+				if ( $has_backtrace ) {
+					$this->assertNotEmpty( $context['backtrace'] );
+				}
+			}
+		} finally {
+			remove_filter( 'woocommerce_logger_log_message', $null_filter, 10 );
+			remove_filter( 'home_url', $home_filter );
+			$file_handler->clear( $source, true );
+			$db_handler->clear( $source );
+		}
+	}
+
 	public function provide_route_query_scenarios(): array {
 		return [
 			'checkout ajax'           => [ 'wc-ajax=checkout', '?wc-ajax=checkout' ],
