@@ -27,8 +27,59 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 		$this->order_handler = $this->createPartialMock( WC_Stripe_Order_Handler::class, [ 'get_intent_from_order' ] );
 	}
 
+	public function test_fraud_and_risk_meta_box_handlers() {
+		$handler = WC_Stripe_Order_Handler::get_instance();
+		$this->assertSame( 10, has_action( 'add_meta_boxes', [ $handler, 'add_fraud_and_risk_meta_box' ] ) );
+		$this->assertSame( 10, has_action( 'is_protected_meta', [ $handler, 'hide_fraud_and_risk_meta' ] ) );
+	}
+
+	/**
+	 * The classic order editor passes a post, while HPOS passes a WC_Order.
+	 * Both hook payloads must resolve to an order before the fraud helper reads its transaction ID.
+	 *
+	 * @param string $input_type Whether the hook receives the order post or order object.
+	 * @dataProvider provide_fraud_and_risk_meta_box_order_inputs
+	 */
+	public function test_add_fraud_and_risk_meta_box_resolves_order_input( string $input_type ) {
+		$order = WC_Helper_Order::create_order();
+		$order->set_transaction_id( 'ch_test_fraud_flags' );
+		$order->update_meta_data(
+			WC_Stripe_Order_Fraud_And_Risk_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME,
+			wp_json_encode( [ 'fraud_details' => [ 'stripe_report' => 'fraudulent' ] ] )
+		);
+		$order->save();
+
+		$hook_order = 'post' === $input_type
+			? new WP_Post(
+				(object) [
+					'ID'        => $order->get_id(),
+					'post_type' => 'shop_order',
+				]
+			)
+			: $order;
+		$this->assertInstanceOf( 'post' === $input_type ? WP_Post::class : WC_Order::class, $hook_order );
+		$screen_id = wc_get_page_screen_id( 'shop-order' );
+		set_current_screen( $screen_id );
+
+		$this->order_handler->add_fraud_and_risk_meta_box( 'shop_order', $hook_order );
+
+		$this->assertNotFalse( has_filter( 'postbox_classes_' . $screen_id . '_fraud-and-risk' ) );
+		remove_all_filters( 'postbox_classes_' . $screen_id . '_fraud-and-risk' );
+	}
+
+	/**
+	 * @return array<string, array{string}>
+	 */
+	public function provide_fraud_and_risk_meta_box_order_inputs(): array {
+		return [
+			'classic editor WP_Post' => [ 'post' ],
+			'HPOS WC_Order'          => [ 'order' ],
+		];
+	}
+
 	public function test_prevent_cancelling_orders_awaiting_action() {
 		$order = WC_Helper_Order::create_order();
+
 		WC_Stripe_Order_Helper::get_instance()->set_payment_awaiting_action( $order );
 
 		// Read in a fresh order object with meta like `date_modified` set.

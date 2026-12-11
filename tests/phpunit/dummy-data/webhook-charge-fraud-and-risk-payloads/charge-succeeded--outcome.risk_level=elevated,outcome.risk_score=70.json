@@ -1,0 +1,154 @@
+{
+  "id": "evt_test000024",
+  "object": "event",
+  "api_version": "2026-03-25.dahlia",
+  "created": 1796730607,
+  "data": {
+    "object": {
+      "id": "ch_test000025",
+      "object": "charge",
+      "amount": 4674,
+      "amount_captured": 4674,
+      "amount_refunded": 0,
+      "application": "ca_test000003",
+      "application_fee": null,
+      "application_fee_amount": null,
+      "balance_transaction": "txn_test000026",
+      "billing_details": {
+        "address": {
+          "city": "Testville",
+          "country": "US",
+          "line1": "123 Test Street",
+          "line2": "Apt 1",
+          "postal_code": "10001",
+          "state": "NY"
+        },
+        "email": "customer@example.test",
+        "name": "Test Customer",
+        "phone": "+15555550100",
+        "tax_id": null
+      },
+      "calculated_statement_descriptor": "WERDE",
+      "captured": true,
+      "created": 1796730606,
+      "currency": "usd",
+      "customer": "cus_test000004",
+      "description": "Test order",
+      "destination": null,
+      "dispute": null,
+      "disputed": false,
+      "failure_balance_transaction": null,
+      "failure_code": null,
+      "failure_message": null,
+      "fraud_details": {},
+      "livemode": false,
+      "metadata": {
+        "order_key": "wc_order_eE9C0aUOU97jI",
+        "tax_amount": "874",
+        "site_url": "https://example.test",
+        "signature": "test-signature",
+        "pmc_enabled": "yes",
+        "customer_name": "Test Customer",
+        "customer_email": "customer@example.test",
+        "order_id": "69",
+        "is_legacy_checkout_enabled": "no",
+        "payment_type": "single",
+        "is_oc_enabled": "no"
+      },
+      "on_behalf_of": null,
+      "order": null,
+      "outcome": {
+        "advice_code": null,
+        "network_advice_code": null,
+        "network_decline_code": null,
+        "network_status": "approved_by_network",
+        "reason": null,
+        "risk_level": "elevated",
+        "risk_score": 70,
+        "seller_message": "Payment complete.",
+        "type": "authorized"
+      },
+      "paid": true,
+      "payment_intent": "pi_test000006",
+      "payment_method": "pm_test000027",
+      "payment_method_details": {
+        "card": {
+          "amount_authorized": 4674,
+          "authorization_code": "678595",
+          "brand": "visa",
+          "checks": {
+            "address_line1_check": "pass",
+            "address_postal_code_check": "pass",
+            "cvc_check": "pass"
+          },
+          "country": "US",
+          "electronic_commerce_indicator": "07",
+          "exp_month": 12,
+          "exp_year": 2030,
+          "extended_authorization": {
+            "status": "disabled"
+          },
+          "fingerprint": "fp_test_card_001",
+          "funding": "credit",
+          "incremental_authorization": {
+            "status": "unavailable"
+          },
+          "installments": null,
+          "last4": "9235",
+          "mandate": null,
+          "multicapture": {
+            "status": "unavailable"
+          },
+          "network": "visa",
+          "network_token": {
+            "used": false
+          },
+          "network_transaction_id": "105691206811573",
+          "overcapture": {
+            "maximum_amount_capturable": 4674,
+            "status": "unavailable"
+          },
+          "regulated_status": "unregulated",
+          "three_d_secure": null,
+          "transaction_link_id": null,
+          "wallet": null
+        },
+        "type": "card"
+      },
+      "radar_options": {},
+      "receipt_email": null,
+      "receipt_number": null,
+      "receipt_url": "https://pay.stripe.com/receipts/payment/CAcaFwoVYWNjdF8xUHk4eFpKbFVGMGRRYlNCKPDd39gGMgZi3BL3y7M6LBantG-ajZ3Ikv-0j8k_5M9NyEiMOnRvNUnAGymD9Yjaky6iTMQkLTu3XHCy",
+      "refunded": false,
+      "review": null,
+      "shipping": {
+        "address": {
+          "city": "Testville",
+          "country": "US",
+          "line1": "123 Test Street",
+          "line2": "Apt 1",
+          "postal_code": "10001",
+          "state": "NY"
+        },
+        "carrier": null,
+        "name": "Test Customer",
+        "phone": "+15555550100",
+        "tracking_number": null
+      },
+      "source": null,
+      "source_transfer": null,
+      "statement_descriptor": null,
+      "statement_descriptor_suffix": null,
+      "status": "succeeded",
+      "transfer_data": null,
+      "transfer_group": null
+    }
+  },
+  "livemode": false,
+  "pending_webhooks": 5,
+  "request": {
+    "id": "req_EAlAveFMEO48zu",
+    "idempotency_key": "24831609-4843-408f-a541-546bd08665f2"
+  },
+  "type": "charge.succeeded"
+}

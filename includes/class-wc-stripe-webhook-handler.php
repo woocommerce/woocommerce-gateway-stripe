@@ -3359,11 +3359,13 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 
 			case 'charge.succeeded':
 				$this->process_webhook_charge_succeeded( $notification );
+				$this->process_charge_fraud_and_risk_flags( $notification );
 				break;
 
 			case 'charge.failed':
 			case 'charge.expired':
 				$this->process_webhook_charge_failed( $notification );
+				$this->process_charge_fraud_and_risk_flags( $notification );
 				break;
 
 			case 'charge.captured':
@@ -3434,6 +3436,51 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 		$this->run_webhook_received_action( $notification->type, $notification );
 	}
 
+	/**
+	 * Process webhook charge fraud and risk flags.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @param object $notification
+	 *
+	 * @return void
+	 */
+	public function process_charge_fraud_and_risk_flags( $notification ) {
+		$charge = $notification->data->object ?? null;
+
+		if ( is_null( $charge ) ) {
+			return;
+		}
+
+		$charge_id = $charge->id ?? null;
+		$intent_id = $charge->payment_intent ?? null;
+		if ( ! is_string( $charge_id ) || '' === $charge_id ) {
+			return;
+		}
+
+		$order = WC_Stripe_Helper::get_order_by_charge_id( $charge_id );
+		if ( ! $order && is_string( $intent_id ) && '' !== $intent_id ) {
+			$order = WC_Stripe_Helper::get_order_by_intent_id( $intent_id );
+
+			// A charge can only update fraud data on the order that owns its exact PaymentIntent.
+			if ( $order && WC_Stripe_Order_Helper::get_instance()->get_stripe_intent_id( $order ) !== $intent_id ) {
+				$order = false;
+			}
+		}
+
+		if ( ! $order ) {
+			WC_Stripe_Logger::warning( 'Could not find order via charge or PaymentIntent ID: ' . $charge_id );
+			return;
+		}
+
+		$current_charge_id = $order->get_transaction_id();
+		if ( is_string( $current_charge_id ) && '' !== $current_charge_id && $current_charge_id !== $charge_id ) {
+			// Retries can share a PaymentIntent, but an older attempt must not replace the current charge's snapshot.
+			return;
+		}
+
+		WC_Stripe_Order_Fraud_And_Risk_Helper::set_order_transaction_fraud_flags( $order, $charge );
+	}
 	/**
 	 * Helper function to run the `wc_stripe_webhook_received` action consistently.
 	 *
