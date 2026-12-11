@@ -6004,7 +6004,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 
 		$status = $this->dispatch_unsigned_webhook( $this->build_webhook_event_body( [ 'pending_webhooks' => $pending_webhooks_value ] ) );
 
-		$this->assertSame( 204, $status, 'An unsigned webhook should be rejected with a 204.' );
+		$this->assertSame( 400, $status, 'An unsigned webhook should be rejected with a 400.' );
 		$pending_webhooks_option_name = 'test' === $mode ? WC_Stripe_Webhook_State::OPTION_TEST_PENDING_WEBHOOKS : WC_Stripe_Webhook_State::OPTION_LIVE_PENDING_WEBHOOKS;
 		$this->assertNull(
 			WC_Stripe_Option_Inspector::read_option_as_string( $pending_webhooks_option_name ),
@@ -6234,7 +6234,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		);
 		$end_time = time();
 
-		$this->assertSame( 204, $status, 'A request that fails validation should be rejected with a 204.' );
+		$this->assertSame( 400, $status, 'A request that fails validation should be rejected with a 400.' );
 
 		$after = $this->snapshot_webhook_state_options();
 
@@ -6312,6 +6312,42 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 			'signature outside time window' => [ 'stale_timestamp' ],
 			'empty headers'                 => [ 'empty_headers' ],
 			'empty body'                    => [ 'empty_body' ],
+		];
+	}
+
+	/**
+	 * Inactive-mode deliveries share the endpoint URL but cannot validate against the active secret.
+	 *
+	 * @param string $mode            Store mode.
+	 * @param mixed  $livemode        Event mode flag.
+	 * @param int    $expected_status Expected HTTP response.
+	 * @dataProvider provide_failed_webhook_modes
+	 */
+	public function test_check_for_webhook_acknowledges_only_explicit_inactive_mode_on_validation_failure( string $mode, $livemode, int $expected_status ): void {
+		$this->configure_webhook_secrets( 'test' === $mode ? 'yes' : 'no' );
+		WC_Stripe_Webhook_State_Fixtures::delete_all_options();
+
+		$status = $this->dispatch_unsigned_webhook( $this->build_webhook_event_body( [ 'livemode' => $livemode ] ) );
+
+		$this->assertSame( $expected_status, $status );
+		$this->assertSame( 0, WC_Stripe_Webhook_State::get_last_webhook_success_at() );
+	}
+
+	/**
+	 * @return array
+	 */
+	public function provide_failed_webhook_modes(): array {
+		return [
+			'live store, live event'   => [ 'live', true, 400 ],
+			'live store, test event'   => [ 'live', false, 204 ],
+			'test store, test event'   => [ 'test', false, 400 ],
+			'test store, live event'   => [ 'test', true, 204 ],
+			'live store, null mode'    => [ 'live', null, 400 ],
+			'test store, null mode'    => [ 'test', null, 400 ],
+			'live store, numeric mode' => [ 'live', 0, 400 ],
+			'test store, numeric mode' => [ 'test', 1, 400 ],
+			'live store, string mode'  => [ 'live', 'false', 400 ],
+			'test store, string mode'  => [ 'test', 'true', 400 ],
 		];
 	}
 
@@ -6422,8 +6458,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * A delivery whose signature header carries Stripe's debug entries is processed, not answered
-	 * with the 204 that makes Stripe consider the event delivered.
+	 * Stripe's debug entries in the signature header must not cause a valid delivery to be rejected.
 	 */
 	public function test_check_for_webhook_processes_delivery_with_debug_entries_in_signature_header(): void {
 		$this->configure_webhook_secrets();
