@@ -278,12 +278,22 @@ class WC_Stripe_Logger {
 			foreach ( $data as $key => $value ) {
 				// PHP prefixes non-public object properties with a NUL-delimited scope.
 				$field = is_string( $key ) ? preg_replace( '/^.*\x00/', '', $key ) : $key;
-				if ( in_array( $field, $personal_data_keys, true ) && ! empty( $value ) ) {
+				// Request filters can supply card fields using Stripe's bracket notation.
+				$is_card_detail = is_string( $field ) && preg_match( '/(?:^card|\[card\])\[(?:number|cvc)\]$/', $field );
+				if ( ( in_array( $field, $personal_data_keys, true ) || $is_card_detail ) && ! empty( $value ) ) {
 					$redacted[ $key ] = '[REDACTED]';
 				} elseif ( in_array( $field, $sensitive_keys, true ) && is_string( $value ) && ! empty( $value ) ) {
 					$redacted[ $key ] = self::redact_string( $value );
 				} else {
 					$redacted[ $key ] = self::redact_sensitive_data( $value, $depth + 1 );
+					// Scope these names to card data so unrelated numeric diagnostics remain useful.
+					if ( is_array( $redacted[ $key ] ) && is_string( $field ) && preg_match( '/(?:^card|\[card\])$/', $field ) ) {
+						foreach ( [ 'number', 'cvc' ] as $card_field ) {
+							if ( ! empty( $redacted[ $key ][ $card_field ] ) ) {
+								$redacted[ $key ][ $card_field ] = '[REDACTED]';
+							}
+						}
+					}
 				}
 			}
 			return $redacted;

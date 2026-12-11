@@ -887,6 +887,89 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 		}
 	}
 
+	/**
+	 * @dataProvider provide_filtered_card_requests
+	 */
+	public function test_logging_redacts_filtered_card_requests( array $card_request, array $redacted_card_request ) {
+		$this->update_stripe_setting( 'logging', 'yes' );
+		$request          = [ 'type' => 'card' ];
+		$filtered_request = $request + $card_request;
+		$request_filter   = function ( $body ) use ( $card_request ) {
+			return $body + $card_request;
+		};
+		$logged_request   = null;
+		$logger           = $this->createMock( WC_Logger::class );
+		$logger->method( 'debug' )->willReturnCallback(
+			function ( $message, $context ) use ( &$logged_request ) {
+				if ( 'Stripe API request: POST payment_methods' === $message ) {
+					$logged_request = $context['request'];
+				}
+			}
+		);
+		WC_Stripe_Logger::$logger = $logger;
+		add_filter( 'wc_stripe_request_body', $request_filter );
+
+		try {
+			$captured = $this->capture_stripe_request(
+				function () use ( $request ) {
+					$this->assertSame( 'success', WC_Stripe_API::request( $request, 'payment_methods' ) );
+				}
+			);
+		} finally {
+			remove_filter( 'wc_stripe_request_body', $request_filter );
+			WC_Stripe_Logger::$logger = null;
+		}
+
+		$this->assertSame( $request + $redacted_card_request, $logged_request );
+		$this->assertSame( $filtered_request, $captured['args']['body'] );
+	}
+
+	public function provide_filtered_card_requests() {
+		$card          = [
+			'number' => '4242424242424242',
+			'cvc'    => '123',
+		];
+		$redacted_card = [
+			'number' => '[REDACTED]',
+			'cvc'    => '[REDACTED]',
+		];
+
+		return [
+			'nested card'     => [
+				[ 'card' => $card ],
+				[ 'card' => $redacted_card ],
+			],
+			'deeper card'     => [
+				[ 'payment_method_data' => [ 'card' => $card ] ],
+				[ 'payment_method_data' => [ 'card' => $redacted_card ] ],
+			],
+			'bracket fields'  => [
+				[
+					'card[number]' => $card['number'],
+					'card[cvc]'    => $card['cvc'],
+				],
+				[
+					'card[number]' => '[REDACTED]',
+					'card[cvc]'    => '[REDACTED]',
+				],
+			],
+			'deeper brackets' => [
+				[
+					'payment_method_data[card][number]' => $card['number'],
+					'payment_method_data[card][cvc]'    => $card['cvc'],
+				],
+				[
+					'payment_method_data[card][number]' => '[REDACTED]',
+					'payment_method_data[card][cvc]'    => '[REDACTED]',
+				],
+			],
+			'mixed notation'  => [
+				[ 'payment_method_data[card]' => $card ],
+				[ 'payment_method_data[card]' => $redacted_card ],
+			],
+		];
+	}
+
 	public function provide_personal_data_logging_cases() {
 		return [
 			'request'                     => [ 'request', 200 ],

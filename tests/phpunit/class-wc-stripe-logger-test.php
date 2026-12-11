@@ -323,14 +323,22 @@ class WC_Stripe_Logger_Test extends WP_UnitTestCase {
 			],
 			'nested objects'     => [
 				(object) [
-					'card' => (object) [
+					'number' => 42,
+					'card'   => (object) [
+						'number'    => '4242424242424242',
+						'cvc'       => '123',
+						'cvc_check' => 'pass',
 						'brand'     => 'visa',
 						'last4'     => '4242',
 						'exp_month' => 12,
 					],
 				],
 				[
-					'card' => [
+					'number' => 42,
+					'card'   => [
+						'number'    => '[REDACTED]',
+						'cvc'       => '[REDACTED]',
+						'cvc_check' => 'pass',
 						'brand'     => 'visa',
 						'last4'     => '[REDACTED]',
 						'exp_month' => '[REDACTED]',
@@ -343,11 +351,19 @@ class WC_Stripe_Logger_Test extends WP_UnitTestCase {
 			],
 			'empty values'       => [
 				[
+					'card'     => [
+						'number' => null,
+						'cvc'    => '',
+					],
 					'phone'    => '',
 					'shipping' => null,
 					'address'  => [],
 				],
 				[
+					'card'     => [
+						'number' => null,
+						'cvc'    => '',
+					],
 					'phone'    => '',
 					'shipping' => null,
 					'address'  => [],
