@@ -208,7 +208,6 @@ Update routines run on upgrade, keyed off the stored `wc_stripe_version` option;
 
 ## Documentation and Context Sources
 
-- **MUST:** Use the `context-a8c` MCP first to read Linear issues and internal specs. If it is not exposed in the current session, use it through the local Claude agent before asking the user to paste specs.
 - Root project docs: `README.md`
 - Docker setup: `docs/DOCKER.md`
 - E2E details: `tests/e2e/README.md`
