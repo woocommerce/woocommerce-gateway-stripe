@@ -100,6 +100,27 @@ module.exports = {
 			'@wordpress/data',
 		],
 	},
+	overrides: [
+		{
+			// The rebuilt settings UI is TypeScript-only; its files need the TypeScript parser.
+			files: [ '**/*.ts', '**/*.tsx' ],
+			parser: '@typescript-eslint/parser',
+			rules: {
+				// The base rule misreads parameter names in function types; the TypeScript rule handles these files.
+				'no-unused-vars': 'off',
+				'@typescript-eslint/no-explicit-any': 'error',
+				'@typescript-eslint/ban-ts-comment': [
+					'error',
+					{ 'ts-expect-error': 'allow-with-description' },
+				],
+				// TypeScript resolves imports itself; the webpack resolver doesn't read tsconfig paths for types.
+				'import/no-unresolved': 'off',
+				// Types replace JSDoc type annotations in TypeScript files.
+				'jsdoc/require-param-type': 'off',
+				'jsdoc/require-returns-type': 'off',
+			},
+		},
+	],
 	ignorePatterns: [
 		'build/**',
 		'node_modules/**',

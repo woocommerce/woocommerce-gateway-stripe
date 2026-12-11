@@ -44,6 +44,17 @@ For repository-wide rules, always read the root `AGENTS.md` first.
 - **MUST:** Navigate or reload the page through `navigateTo()` / `reloadPage()` from `client/utils/navigation.js`, never by writing to `window.location` directly. The test environment cannot replace or spy on `window.location`, so tests mock that module (`jest.mock( 'wcstripe/utils/navigation' )`) and set the page URL with `setWindowLocation()` from `wcstripe/test-utils/window-location`.
 - **MUST:** Keep Jest tests free of unexpected `console.error` and `console.warn` output; `@wordpress/jest-console` fails a test that logs either without asserting it. Assert an intended message with `expect( console ).toHaveErroredWith( message )` / `toHaveWarnedWith( message )` instead of `jest.spyOn( console, ... )`. In cases where React warnings are logged, like missing `act()` wrappers, address the root cause of the testing issue. When verifying that no unexpected messages are logged, check `console.[method].mock.calls` against the full expected list. Output logged after a test ends fails the next test, so look at the preceding test first.
 
+## Rebuilt Settings UI (`client/settings-next/`)
+
+The rebuilt Stripe settings screen loads instead of `client/settings/` when the `_wcstripe_feature_new_settings_ui` flag (or the `wc_stripe_new_settings_ui_enabled` filter) is on.
+
+- **MUST:** Write all new code in `client/settings-next/` and `client/types/` in TypeScript (`.ts`/`.tsx`, including tests). Do not add `.js` files there.
+- **MUST:** Read the `wc/stripe` store through `client/settings-next/data.ts`, not `wcstripe/data` directly. It is the one place untyped store values get their types, and the module tests mock.
+- **MUST:** Run `npm run typecheck` before claiming completion. Babel strips types without checking them, so type errors never fail the build.
+- Build layout and display components from `@wordpress/ui` (Card, Badge, Stack, Text, Link, Tabs, Notice). Keep using `@wordpress/components` for ToggleControl, CheckboxControl, RadioControl, Button and Modal, as the design specifies.
+- `@wordpress/ui` and its design-system dependencies are bundled, not loaded from core (see `BUNDLED_WORDPRESS_PACKAGES` in `webpack.config.js`). It is pinned to 0.24.0, the last release that supports Node 20.
+- Reusing an existing JavaScript component from `client/settings/` is fine while the legacy UI exists; do not convert it in place.
+
 ## Styling Conventions
 
 Style with SCSS stylesheets and stable class names. `@emotion/*` is being removed from `client/`.

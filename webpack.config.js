@@ -21,6 +21,20 @@ const corejsToGlobal = {
 	'@babel/runtime-corejs3/core-js-stable/set': 'Set',
 };
 
+// Packages bundled into our scripts instead of loaded from WordPress core.
+// @wordpress/ui and its design-system dependencies have no core script handle on
+// every supported WordPress version, and @wordpress/ui registers itself with
+// @wordpress/private-apis at import time: core's copy of private-apis may not
+// allow that module (or may already have registered it), so the bundle carries a
+// private copy of its own.
+const BUNDLED_WORDPRESS_PACKAGES = [
+	'@wordpress/ui',
+	'@wordpress/theme',
+	'@wordpress/style-runtime',
+	'@wordpress/private-apis',
+	'@wordpress/react-inert-value',
+];
+
 const defaultConfigOutput = defaultConfig.output;
 
 const isProduction = process.env.NODE_ENV === 'production';
@@ -63,6 +77,17 @@ module.exports = {
 		),
 		new DependencyExtractionWebpackPlugin( {
 			injectPolyfill: true,
+			requestToExternal( request ) {
+				if (
+					BUNDLED_WORDPRESS_PACKAGES.some(
+						( pkg ) =>
+							request === pkg || request.startsWith( `${ pkg }/` )
+					)
+				) {
+					// null (not undefined) forces bundling instead of falling back to the default externals.
+					return null;
+				}
+			},
 		} ),
 		process.env.BUNDLE_ANALYZE === 'true' &&
 			new BundleAnalyzerPlugin( {
@@ -122,7 +147,7 @@ module.exports = {
 	},
 	resolve: {
 		...defaultConfig.resolve,
-		extensions: [ '.json', '.js', '.jsx', '.mjs' ],
+		extensions: [ '.json', '.js', '.jsx', '.ts', '.tsx', '.mjs' ],
 		modules: [ path.join( __dirname, 'client' ), 'node_modules' ],
 		alias: {
 			...defaultConfig.resolve.alias,
@@ -148,5 +173,6 @@ module.exports = {
 		'link-settings': './client/entrypoints/link-settings/index.js',
 		'plugins-page': './client/entrypoints/plugins-page/index.js',
 		'command-palette': './client/entrypoints/command-palette/index.js',
+		'stripe-settings': './client/settings-next/index.tsx',
 	},
 };

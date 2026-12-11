@@ -302,4 +302,118 @@ class WC_Stripe_Settings_Controller_Test extends WP_UnitTestCase {
 
 		return json_decode( $output, true );
 	}
+
+	/**
+	 * The new settings UI only replaces the main Stripe section, and only once its bundle is built.
+	 *
+	 * @param bool   $flag_enabled     Whether the new settings UI flag is on.
+	 * @param string $section          The current WooCommerce settings section.
+	 * @param bool   $expect_new_ui    Whether the new UI markup is expected.
+	 *
+	 * @dataProvider provide_test_admin_options_new_settings_ui
+	 */
+	public function test_admin_options_new_settings_ui( bool $flag_enabled, string $section, bool $expect_new_ui ): void {
+		global $current_tab, $current_section;
+
+		$stripe_settings                         = WC_Stripe_Helper::get_stripe_settings();
+		$stripe_settings['testmode']             = 'yes';
+		$stripe_settings['test_publishable_key'] = 'pk_test_key';
+		$stripe_settings['test_secret_key']      = 'sk_test_key';
+		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+
+		$current_tab     = 'checkout';
+		$current_section = $section;
+		$filter          = $flag_enabled ? '__return_true' : '__return_false';
+		add_filter( 'wc_stripe_new_settings_ui_enabled', $filter );
+		$created_asset = $this->ensure_new_settings_ui_asset_exists();
+
+		try {
+			ob_start();
+			$this->controller->admin_options( $this->gateway );
+			$output = ob_get_clean();
+		} finally {
+			remove_filter( 'wc_stripe_new_settings_ui_enabled', $filter );
+			$this->maybe_remove_new_settings_ui_asset( $created_asset );
+			unset( $current_tab, $current_section );
+		}
+
+		$this->assertStringContainsString( 'id="wc-stripe-account-settings-container"', $output );
+		$this->assertSame( $expect_new_ui, str_contains( $output, 'data-payments-url=' ) );
+	}
+
+	public function provide_test_admin_options_new_settings_ui(): array {
+		return [
+			'flag off'                       => [ false, 'stripe', false ],
+			'flag on, main Stripe section'   => [ true, 'stripe', true ],
+			'flag on, legacy method section' => [ true, 'stripe_sepa', false ],
+		];
+	}
+
+	/**
+	 * Enqueues exactly one settings bundle, with the localized params on whichever one loads.
+	 *
+	 * @param bool   $flag_enabled    Whether the new settings UI flag is on.
+	 * @param string $expected_handle The handle expected to be enqueued.
+	 * @param string $other_handle    The handle expected not to be enqueued.
+	 *
+	 * @dataProvider provide_test_admin_scripts_enqueues_one_settings_bundle
+	 */
+	public function test_admin_scripts_enqueues_one_settings_bundle( bool $flag_enabled, string $expected_handle, string $other_handle ): void {
+		global $current_tab, $current_section;
+
+		$wp_scripts_backup     = $GLOBALS['wp_scripts'];
+		$GLOBALS['wp_scripts'] = new WP_Scripts();
+		$current_tab           = 'checkout';
+		$current_section       = 'stripe';
+		$filter                = $flag_enabled ? '__return_true' : '__return_false';
+		add_filter( 'wc_stripe_new_settings_ui_enabled', $filter );
+		$created_asset = $this->ensure_new_settings_ui_asset_exists();
+
+		try {
+			$this->controller->admin_scripts( 'woocommerce_page_wc-settings' );
+
+			$this->assertTrue( wp_script_is( $expected_handle, 'enqueued' ) );
+			$this->assertFalse( wp_script_is( $other_handle, 'enqueued' ) );
+			// Third-party code may depend on the legacy handle, so it stays registered either way.
+			$this->assertTrue( wp_script_is( 'woocommerce_stripe_admin', 'registered' ) );
+			$this->assertStringContainsString(
+				'wc_stripe_settings_params',
+				(string) wp_scripts()->get_data( $expected_handle, 'data' )
+			);
+		} finally {
+			remove_filter( 'wc_stripe_new_settings_ui_enabled', $filter );
+			$this->maybe_remove_new_settings_ui_asset( $created_asset );
+			$GLOBALS['wp_scripts'] = $wp_scripts_backup;
+			unset( $current_tab, $current_section );
+		}
+	}
+
+	public function provide_test_admin_scripts_enqueues_one_settings_bundle(): array {
+		return [
+			'flag off' => [ false, 'woocommerce_stripe_admin', 'wc-stripe-settings' ],
+			'flag on'  => [ true, 'wc-stripe-settings', 'woocommerce_stripe_admin' ],
+		];
+	}
+
+	/**
+	 * The controller only loads the new UI when its bundle is built, and CI may run PHPUnit without
+	 * building assets, so tests provide a stand-in asset file when there isn't one.
+	 *
+	 * @return bool Whether a stand-in file was created.
+	 */
+	private function ensure_new_settings_ui_asset_exists(): bool {
+		$path = WC_STRIPE_PLUGIN_PATH . '/build/stripe-settings.asset.php';
+		if ( file_exists( $path ) ) {
+			return false;
+		}
+		wp_mkdir_p( dirname( $path ) );
+		file_put_contents( $path, "<?php return [ 'dependencies' => [], 'version' => 'test' ];" ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+		return true;
+	}
+
+	private function maybe_remove_new_settings_ui_asset( bool $created ): void {
+		if ( $created ) {
+			wp_delete_file( WC_STRIPE_PLUGIN_PATH . '/build/stripe-settings.asset.php' );
+		}
+	}
 }

@@ -13,6 +13,13 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class WC_Stripe_Settings_Controller {
 	/**
+	 * Script and style handle for the rebuilt settings UI.
+	 *
+	 * @var string
+	 */
+	protected const NEW_SETTINGS_UI_HANDLE = 'wc-stripe-settings';
+
+	/**
 	 * The Stripe account instance.
 	 *
 	 * @var WC_Stripe_Account
@@ -94,12 +101,69 @@ class WC_Stripe_Settings_Controller {
 		$header           = $gateway->get_method_title();
 		$return_text      = __( 'Return to payments', 'woocommerce-gateway-stripe' );
 
-		WC_Stripe_Helper::render_admin_header( $header, $return_text, $return_url );
-
 		$settings = WC_Stripe_Helper::get_stripe_settings();
 
 		$account_data_exists = ( ! empty( $settings['publishable_key'] ) && ! empty( $settings['secret_key'] ) ) || ( ! empty( $settings['test_publishable_key'] ) && ! empty( $settings['test_secret_key'] ) );
+
+		// The rebuilt UI renders its own breadcrumb header, so the PHP one would duplicate it.
+		if ( $account_data_exists && $this->should_load_new_settings_ui() ) {
+			printf(
+				'<div id="wc-stripe-account-settings-container" data-payments-url="%s"></div>',
+				esc_url( $return_url )
+			);
+			return;
+		}
+
+		WC_Stripe_Helper::render_admin_header( $header, $return_text, $return_url );
 		echo $account_data_exists ? '<div id="wc-stripe-account-settings-container"></div>' : '<div id="wc-stripe-new-account-container"></div>';
+	}
+
+	/**
+	 * Whether the rebuilt settings UI should load on the current screen.
+	 *
+	 * Only the main Stripe section has a rebuilt UI; the legacy per-method sections keep the old bundle.
+	 *
+	 * @return bool
+	 */
+	private function should_load_new_settings_ui(): bool {
+		return WC_Stripe_Feature_Flags::is_new_settings_ui_enabled()
+			&& WC_Stripe_Helper::should_enqueue_in_current_tab_section( 'checkout', 'stripe' )
+			// Without a built bundle the page would render empty, so keep the legacy UI.
+			&& file_exists( WC_STRIPE_PLUGIN_PATH . '/build/stripe-settings.asset.php' );
+	}
+
+	/**
+	 * Registers the rebuilt settings UI assets when the feature flag is on.
+	 *
+	 * The legacy `woocommerce_stripe_admin` handle is still registered by the caller because
+	 * third-party code may depend on it, even when it isn't enqueued.
+	 *
+	 * @return string|null The handle to enqueue, or null to keep the legacy UI.
+	 */
+	private function maybe_register_new_settings_ui_assets(): ?string {
+		if ( ! $this->should_load_new_settings_ui() ) {
+			return null;
+		}
+
+		$asset = require WC_STRIPE_PLUGIN_PATH . '/build/stripe-settings.asset.php';
+		$deps  = isset( $asset['dependencies'] ) && is_array( $asset['dependencies'] ) ? $asset['dependencies'] : [];
+		$ver   = isset( $asset['version'] ) && is_string( $asset['version'] ) ? $asset['version'] : WC_STRIPE_VERSION;
+
+		wp_register_script(
+			self::NEW_SETTINGS_UI_HANDLE,
+			plugins_url( 'build/stripe-settings.js', WC_STRIPE_MAIN_FILE ),
+			$deps,
+			$ver,
+			true
+		);
+		wp_register_style(
+			self::NEW_SETTINGS_UI_HANDLE,
+			plugins_url( 'build/stripe-settings.css', WC_STRIPE_MAIN_FILE ),
+			[ 'wp-components' ],
+			$ver
+		);
+
+		return self::NEW_SETTINGS_UI_HANDLE;
 	}
 
 	/**
@@ -206,6 +270,8 @@ class WC_Stripe_Settings_Controller {
 			$script_asset['version']
 		);
 
+		$script_handle = $this->maybe_register_new_settings_ui_assets() ?? 'woocommerce_stripe_admin';
+
 		$message = sprintf(
 		/* translators: 1) Html strong opening tag 2) Html strong closing tag */
 			esc_html__( '%1$sWarning:%2$s your site\'s time does not match the time on your browser and may be incorrect. Some payment methods depend on webhook verification and verifying webhooks with a signing secret depends on your site\'s time being correct, so please check your site\'s time before setting a webhook secret. You may need to contact your site\'s hosting provider to correct the site\'s time.', 'woocommerce-gateway-stripe' ),
@@ -293,17 +359,17 @@ class WC_Stripe_Settings_Controller {
 		];
 		$params = array_merge( $params, WC_Stripe_Helper::get_exit_survey_params( $this->account ) );
 		wp_localize_script(
-			'woocommerce_stripe_admin',
+			$script_handle,
 			'wc_stripe_settings_params',
 			$params
 		);
 		wp_set_script_translations(
-			'woocommerce_stripe_admin',
+			$script_handle,
 			'woocommerce-gateway-stripe'
 		);
 
-		wp_enqueue_script( 'woocommerce_stripe_admin' );
-		wp_enqueue_style( 'woocommerce_stripe_admin' );
+		wp_enqueue_script( $script_handle );
+		wp_enqueue_style( $script_handle );
 	}
 
 	/**

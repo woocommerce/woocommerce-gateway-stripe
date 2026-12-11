@@ -1,0 +1,39 @@
+@use '../styles/abstracts/styles';
+
+// The design's content column is 720px wide.
+.wc-stripe-settings-next {
+	max-width: 720px;
+	margin: styles.$grid-unit-30 auto styles.$grid-unit-60;
+
+	&__header {
+		margin-bottom: styles.$grid-unit-30;
+	}
+
+	&__muted {
+		color: styles.$gray-700;
+	}
+
+	&__eyebrow {
+		margin: 0;
+		color: styles.$gray-700;
+		font-weight: 500;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+	}
+
+	&__subsection + &__subsection {
+		margin-top: styles.$grid-unit-30;
+	}
+
+	&__link-list {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	&__statement-previews {
+		display: grid;
+		grid-template-columns: repeat( auto-fit, minmax( 220px, 1fr ) );
+		gap: styles.$grid-unit-20;
+	}
+}

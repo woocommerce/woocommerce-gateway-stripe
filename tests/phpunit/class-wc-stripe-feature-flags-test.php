@@ -264,4 +264,62 @@ class WC_Stripe_Feature_Flags_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 			'turned off'    => [ 'no', false ],
 		];
 	}
+
+	/**
+	 * @param string|null $option_value    The value to set on `_wcstripe_feature_new_settings_ui`, or null to delete.
+	 * @param string      $filter_function The filter function to apply to `wc_stripe_new_settings_ui_enabled`, or '' for none.
+	 * @param bool        $expected        The expected return value.
+	 *
+	 * @dataProvider provide_test_is_new_settings_ui_enabled
+	 */
+	public function test_is_new_settings_ui_enabled( $option_value, string $filter_function, bool $expected ): void {
+		if ( null === $option_value ) {
+			delete_option( WC_Stripe_Feature_Flags::NEW_SETTINGS_UI_FEATURE_FLAG_NAME );
+		} else {
+			update_option( WC_Stripe_Feature_Flags::NEW_SETTINGS_UI_FEATURE_FLAG_NAME, $option_value );
+		}
+
+		if ( '' !== $filter_function ) {
+			add_filter( 'wc_stripe_new_settings_ui_enabled', $filter_function );
+		}
+
+		$actual = WC_Stripe_Feature_Flags::is_new_settings_ui_enabled();
+
+		if ( '' !== $filter_function ) {
+			remove_filter( 'wc_stripe_new_settings_ui_enabled', $filter_function );
+		}
+		delete_option( WC_Stripe_Feature_Flags::NEW_SETTINGS_UI_FEATURE_FLAG_NAME );
+
+		$this->assertSame( $expected, $actual );
+	}
+
+	/**
+	 * Provider for `test_is_new_settings_ui_enabled`.
+	 *
+	 * @return array
+	 */
+	public function provide_test_is_new_settings_ui_enabled(): array {
+		return [
+			'option absent, no filter — default off' => [
+				'option_value'    => null,
+				'filter_function' => '',
+				'expected'        => false,
+			],
+			'option yes, no filter'                  => [
+				'option_value'    => 'yes',
+				'filter_function' => '',
+				'expected'        => true,
+			],
+			'option absent, filter true'             => [
+				'option_value'    => null,
+				'filter_function' => '__return_true',
+				'expected'        => true,
+			],
+			'option yes, filter false'               => [
+				'option_value'    => 'yes',
+				'filter_function' => '__return_false',
+				'expected'        => false,
+			],
+		];
+	}
 }

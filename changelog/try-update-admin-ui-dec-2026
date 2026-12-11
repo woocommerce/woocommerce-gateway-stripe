@@ -1,0 +1,4 @@
+Significance: patch
+Type: dev
+
+Add a feature-flagged rebuild of the Stripe settings screen built with @wordpress/ui and TypeScript

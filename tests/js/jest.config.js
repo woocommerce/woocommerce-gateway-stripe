@@ -9,7 +9,7 @@ module.exports = {
 	moduleDirectories: [ 'node_modules', '<rootDir>/client' ],
 	restoreMocks: true,
 	transform: {
-		'^.+\\.jsx?$': 'babel-jest',
+		'^.+\\.m?[jt]sx?$': 'babel-jest',
 	},
 	transformIgnorePatterns: [
 		'node_modules/(?!(?:@wordpress|@woocommerce|@emotion|memize)/)',
