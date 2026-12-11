@@ -1,0 +1,4 @@
+Significance: patch
+Type: update
+
+Add request IDs, entry numbers, and URL context to Stripe logs

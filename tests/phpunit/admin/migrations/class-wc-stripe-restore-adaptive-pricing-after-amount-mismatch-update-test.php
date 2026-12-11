@@ -73,13 +73,23 @@ class WC_Stripe_Restore_Adaptive_Pricing_After_Amount_Mismatch_Update_Test exten
 
 		if ( $expect_log ) {
 			$expectation->with(
-				self::LOG_MESSAGE,
-				array_merge(
-					WC_Stripe_Logger::LOG_CONTEXT,
-					[
-						'previous_version' => (string) $previous_version,
-						'backtrace'        => true,
-					]
+				$this->matchesRegularExpression( '/\A[a-f0-9-]+-\d{4,} ' . preg_quote( self::LOG_MESSAGE, '/' ) . '\z/' ),
+				$this->callback(
+					static function ( $context ) use ( $previous_version ): bool {
+						$expected_context = array_merge(
+							WC_Stripe_Logger::LOG_CONTEXT,
+							[
+								'previous_version' => (string) $previous_version,
+								'backtrace'        => true,
+							]
+						);
+						foreach ( $expected_context as $key => $value ) {
+							if ( ( $context[ $key ] ?? null ) !== $value ) {
+								return false;
+							}
+						}
+						return array_key_exists( 'request_url', $context ) && array_key_exists( 'referrer_url', $context );
+					}
 				)
 			);
 		}
