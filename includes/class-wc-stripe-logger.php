@@ -317,16 +317,30 @@ class WC_Stripe_Logger {
 			$safe_url .= $parts['path'];
 		}
 		if ( $include_path && isset( $parts['query'] ) ) {
-			wp_parse_str( $parts['query'], $query_parameters );
+			parse_str( $parts['query'], $query_parameters );
 			$allowed_parameters = [
 				'wc-ajax'    => [
 					'checkout',
 					'update_order_review',
+					'wc_stripe_create_setup_intent',
 					'wc_stripe_create_checkout_session',
 					'wc_stripe_update_checkout_session',
 					'wc_stripe_create_payment_intent',
 					'wc_stripe_update_payment_intent',
+					'wc_stripe_init_setup_intent',
+					'wc_stripe_update_order_status',
+					'wc_stripe_update_failed_order',
+					'wc_stripe_confirm_change_payment',
 					'wc_stripe_verify_intent',
+					'wc_stripe_get_cart_details',
+					'wc_stripe_get_shipping_options',
+					'wc_stripe_normalize_address',
+					'wc_stripe_update_shipping_method',
+					'wc_stripe_add_to_cart',
+					'wc_stripe_get_selected_product_data',
+					'wc_stripe_clear_cart',
+					'wc_stripe_log_errors',
+					'wc_stripe_get_express_checkout_nonces',
 				],
 				'wc-api'     => [ 'wc_stripe' ],
 				'rest_route' => [ '/wc/store/v1/checkout' ],
@@ -343,7 +357,8 @@ class WC_Stripe_Logger {
 		}
 
 		// Rebuilding drops credentials and fragments, while only recognized route parameters survive.
-		return esc_url_raw( $safe_url, [ 'http', 'https' ] );
+		$safe_url = esc_url_raw( $safe_url, [ 'http', 'https' ] );
+		return is_string( $safe_url ) ? $safe_url : '';
 	}
 
 	/**

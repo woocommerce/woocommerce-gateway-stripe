@@ -423,6 +423,48 @@ class WC_Stripe_Logger_Test extends WP_UnitTestCase {
 		$this->assertSame( 'http://ref.example:8080/previous%2Fpage' . $expected_query, $context['referrer_url'] );
 	}
 
+	/**
+	 * @dataProvider provide_non_string_clean_url_results
+	 * @param mixed $clean_url_result Value returned by WordPress's clean_url filter.
+	 */
+	public function test_non_string_clean_url_results_produce_empty_context_urls( $clean_url_result ): void {
+		$_SERVER['REQUEST_URI']  = '/checkout?wc-ajax=checkout';
+		$_SERVER['HTTP_REFERER'] = 'https://referrer.example/previous?wc-api=wc_stripe';
+		$captured_context        = [];
+		$mock_logger             = $this->getMockBuilder( WC_Logger::class )->getMock();
+		$mock_logger->expects( $this->once() )->method( 'error' )->with(
+			$this->anything(),
+			$this->callback(
+				static function ( $context ) use ( &$captured_context ) {
+					$captured_context = $context;
+					return true;
+				}
+			)
+		);
+		WC_Stripe_Logger::$logger = $mock_logger;
+		$filter                   = static function () use ( $clean_url_result ) {
+			return $clean_url_result;
+		};
+		add_filter( 'clean_url', $filter, 10, 3 );
+
+		try {
+			WC_Stripe_Logger::error( 'capture' );
+		} finally {
+			remove_filter( 'clean_url', $filter, 10 );
+		}
+
+		$this->assertSame( '', $captured_context['request_url'] );
+		$this->assertSame( '', $captured_context['referrer_url'] );
+	}
+
+	public function provide_non_string_clean_url_results(): array {
+		return [
+			'null'   => [ null ],
+			'array'  => [ [] ],
+			'object' => [ new stdClass() ],
+		];
+	}
+
 	public function test_real_handlers_store_sanitized_context_and_shared_sequence(): void {
 		global $wpdb;
 
@@ -533,20 +575,40 @@ class WC_Stripe_Logger_Test extends WP_UnitTestCase {
 
 	public function provide_route_query_scenarios(): array {
 		return [
-			'checkout ajax'           => [ 'wc-ajax=checkout', '?wc-ajax=checkout' ],
-			'order review ajax'       => [ 'wc-ajax=update_order_review', '?wc-ajax=update_order_review' ],
-			'create session ajax'     => [ 'wc-ajax=wc_stripe_create_checkout_session', '?wc-ajax=wc_stripe_create_checkout_session' ],
-			'update session ajax'     => [ 'wc-ajax=wc_stripe_update_checkout_session', '?wc-ajax=wc_stripe_update_checkout_session' ],
-			'create intent ajax'      => [ 'wc-ajax=wc_stripe_create_payment_intent', '?wc-ajax=wc_stripe_create_payment_intent' ],
-			'update intent ajax'      => [ 'wc-ajax=wc_stripe_update_payment_intent', '?wc-ajax=wc_stripe_update_payment_intent' ],
-			'verify intent ajax'      => [ 'wc-ajax=wc_stripe_verify_intent', '?wc-ajax=wc_stripe_verify_intent' ],
-			'wc api'                  => [ 'wc-api=wc_stripe', '?wc-api=wc_stripe' ],
-			'encoded rest route'      => [ 'rest_route=%2Fwc%2Fstore%2Fv1%2Fcheckout', '?rest_route=/wc/store/v1/checkout' ],
-			'known routes and secret' => [ 'wc-ajax=checkout&token=secret&wc-api=wc_stripe', '?wc-ajax=checkout&wc-api=wc_stripe' ],
-			'unknown route values'    => [ 'wc-ajax=other&wc-api=other&rest_route=%2Fwc%2Fstore%2Fv1%2Fcart', '' ],
-			'array values'            => [ 'wc-ajax%5B%5D=checkout&wc-api%5B%5D=wc_stripe&rest_route%5B%5D=%2Fwc%2Fstore%2Fv1%2Fcheckout', '' ],
-			'encoded injection value' => [ 'wc-ajax=checkout%26token%3Dsecret', '' ],
-			'no route query'          => [ '', '' ],
+			'checkout ajax'                  => [ 'wc-ajax=checkout', '?wc-ajax=checkout' ],
+			'order review ajax'              => [ 'wc-ajax=update_order_review', '?wc-ajax=update_order_review' ],
+			'create setup intent'            => [ 'wc-ajax=wc_stripe_create_setup_intent', '?wc-ajax=wc_stripe_create_setup_intent' ],
+			'create session ajax'            => [ 'wc-ajax=wc_stripe_create_checkout_session', '?wc-ajax=wc_stripe_create_checkout_session' ],
+			'update session ajax'            => [ 'wc-ajax=wc_stripe_update_checkout_session', '?wc-ajax=wc_stripe_update_checkout_session' ],
+			'create intent ajax'             => [ 'wc-ajax=wc_stripe_create_payment_intent', '?wc-ajax=wc_stripe_create_payment_intent' ],
+			'update intent ajax'             => [ 'wc-ajax=wc_stripe_update_payment_intent', '?wc-ajax=wc_stripe_update_payment_intent' ],
+			'init setup intent'              => [ 'wc-ajax=wc_stripe_init_setup_intent', '?wc-ajax=wc_stripe_init_setup_intent' ],
+			'update order status'            => [ 'wc-ajax=wc_stripe_update_order_status', '?wc-ajax=wc_stripe_update_order_status' ],
+			'update failed order'            => [ 'wc-ajax=wc_stripe_update_failed_order', '?wc-ajax=wc_stripe_update_failed_order' ],
+			'confirm change payment'         => [ 'wc-ajax=wc_stripe_confirm_change_payment', '?wc-ajax=wc_stripe_confirm_change_payment' ],
+			'verify intent ajax'             => [ 'wc-ajax=wc_stripe_verify_intent', '?wc-ajax=wc_stripe_verify_intent' ],
+			'express cart details'           => [ 'wc-ajax=wc_stripe_get_cart_details', '?wc-ajax=wc_stripe_get_cart_details' ],
+			'express shipping options'       => [ 'wc-ajax=wc_stripe_get_shipping_options', '?wc-ajax=wc_stripe_get_shipping_options' ],
+			'express normalize address'      => [ 'wc-ajax=wc_stripe_normalize_address', '?wc-ajax=wc_stripe_normalize_address' ],
+			'express update shipping'        => [ 'wc-ajax=wc_stripe_update_shipping_method', '?wc-ajax=wc_stripe_update_shipping_method' ],
+			'express add to cart'            => [ 'wc-ajax=wc_stripe_add_to_cart', '?wc-ajax=wc_stripe_add_to_cart' ],
+			'express selected product'       => [ 'wc-ajax=wc_stripe_get_selected_product_data', '?wc-ajax=wc_stripe_get_selected_product_data' ],
+			'express clear cart'             => [ 'wc-ajax=wc_stripe_clear_cart', '?wc-ajax=wc_stripe_clear_cart' ],
+			'express log errors'             => [ 'wc-ajax=wc_stripe_log_errors', '?wc-ajax=wc_stripe_log_errors' ],
+			'express checkout nonces'        => [ 'wc-ajax=wc_stripe_get_express_checkout_nonces', '?wc-ajax=wc_stripe_get_express_checkout_nonces' ],
+			'wc api'                         => [ 'wc-api=wc_stripe', '?wc-api=wc_stripe' ],
+			'encoded rest route'             => [ 'rest_route=%2Fwc%2Fstore%2Fv1%2Fcheckout', '?rest_route=/wc/store/v1/checkout' ],
+			'known routes and secret'        => [ 'wc-ajax=checkout&token=secret&wc-api=wc_stripe', '?wc-ajax=checkout&wc-api=wc_stripe' ],
+			'unknown route values'           => [ 'wc-ajax=other&wc-api=other&rest_route=%2Fwc%2Fstore%2Fv1%2Fcart', '' ],
+			'array values'                   => [ 'wc-ajax%5B%5D=checkout&wc-api%5B%5D=wc_stripe&rest_route%5B%5D=%2Fwc%2Fstore%2Fv1%2Fcheckout', '' ],
+			'encoded injection value'        => [ 'wc-ajax=checkout%26token%3Dsecret', '' ],
+			'duplicate allowed then unknown' => [ 'wc-ajax=checkout&wc-ajax=unknown', '' ],
+			'duplicate unknown then allowed' => [ 'wc-ajax=unknown&wc-ajax=checkout', '?wc-ajax=checkout' ],
+			'wrong case key'                 => [ 'WC-ajax=checkout', '' ],
+			'wrong case value'               => [ 'wc-ajax=Checkout', '' ],
+			'padded value'                   => [ 'wc-ajax=%20checkout', '' ],
+			'rest route trailing slash'      => [ 'rest_route=%2Fwc%2Fstore%2Fv1%2Fcheckout%2F', '' ],
+			'no route query'                 => [ '', '' ],
 		];
 	}
 
