@@ -1,6 +1,6 @@
-import { useEffect } from 'react';
 import PageHeader from './components/page-header';
-import { useSettings } from './data';
+import { useAccount, useSettings } from './data';
+import { useDeepLinkScroll } from './hooks/use-deep-link-scroll';
 import { getDeepLinkedSectionId } from './deep-link';
 import { useDirtyState } from './hooks/use-dirty-state';
 import { useUnsavedChangesWarning } from './hooks/use-unsaved-changes-warning';
@@ -26,32 +26,11 @@ const SettingsPage = ( { paymentsUrl }: SettingsPageProps ) => {
 	const { isDirty, markClean } = useDirtyState( settings, isLoading );
 	useUnsavedChangesWarning( isDirty );
 
-	useEffect( () => {
-		if ( isLoading ) {
-			return;
-		}
-		const sectionId = getDeepLinkedSectionId( window.location.search );
-		if ( ! sectionId ) {
-			return;
-		}
-
-		// WooCommerce renders its header and admin notices above this page after our first paint, which
-		// pushes the card down. Scrolling once the window has loaded lands on the settled layout.
-		const scrollToSection = () =>
-			window.requestAnimationFrame(
-				() =>
-					document
-						.getElementById( sectionId )
-						?.scrollIntoView( { block: 'start' } )
-			);
-
-		if ( document.readyState === 'complete' ) {
-			scrollToSection();
-			return;
-		}
-		window.addEventListener( 'load', scrollToSection, { once: true } );
-		return () => window.removeEventListener( 'load', scrollToSection );
-	}, [ isLoading ] );
+	const { isLoading: isAccountLoading } = useAccount();
+	useDeepLinkScroll(
+		getDeepLinkedSectionId( window.location.search ),
+		! isLoading && ! isAccountLoading
+	);
 
 	const onSave = async () => {
 		if ( await saveSettings() ) {
