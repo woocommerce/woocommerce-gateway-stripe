@@ -3452,22 +3452,34 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 			return;
 		}
 
-		$order = WC_Stripe_Helper::get_order_by_charge_id( $charge->id );
-		if ( ! $order && ! empty( $charge->payment_intent ) ) {
-			$order = WC_Stripe_Helper::get_order_by_intent_id( $charge->payment_intent );
+		$charge_id = $charge->id ?? null;
+		$intent_id = $charge->payment_intent ?? null;
+		if ( ! is_string( $charge_id ) || '' === $charge_id ) {
+			return;
+		}
+
+		$order = WC_Stripe_Helper::get_order_by_charge_id( $charge_id );
+		if ( ! $order && is_string( $intent_id ) && '' !== $intent_id ) {
+			$order = WC_Stripe_Helper::get_order_by_intent_id( $intent_id );
 
 			// A charge can only update fraud data on the order that owns its exact PaymentIntent.
-			if ( $order && WC_Stripe_Order_Helper::get_instance()->get_stripe_intent_id( $order ) !== $charge->payment_intent ) {
+			if ( $order && WC_Stripe_Order_Helper::get_instance()->get_stripe_intent_id( $order ) !== $intent_id ) {
 				$order = false;
 			}
 		}
 
 		if ( ! $order ) {
-			WC_Stripe_Logger::warning( 'Could not find order via charge or PaymentIntent ID: ' . $charge->id );
+			WC_Stripe_Logger::warning( 'Could not find order via charge or PaymentIntent ID: ' . $charge_id );
 			return;
 		}
 
-		 WC_Stripe_Order_Fraud_And_Risk_Helper::set_order_transaction_fraud_flags( $order, $charge );
+		$current_charge_id = $order->get_transaction_id();
+		if ( is_string( $current_charge_id ) && '' !== $current_charge_id && $current_charge_id !== $charge_id ) {
+			// Retries can share a PaymentIntent, but an older attempt must not replace the current charge's snapshot.
+			return;
+		}
+
+		WC_Stripe_Order_Fraud_And_Risk_Helper::set_order_transaction_fraud_flags( $order, $charge );
 	}
 	/**
 	 * Helper function to run the `wc_stripe_webhook_received` action consistently.

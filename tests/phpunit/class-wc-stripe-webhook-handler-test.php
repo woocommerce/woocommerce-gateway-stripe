@@ -6557,6 +6557,54 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 			yield basename( $test_data_file ) => [ file_get_contents( $test_data_file ) ];
 		}
 	}
+
+	public function test_delayed_failed_charge_does_not_replace_flags_for_successful_same_intent_retry(): void {
+		$intent_id = 'pi_same_intent_retry';
+		$charge_b  = 'ch_retry_b';
+		$charge_a  = 'ch_retry_a';
+		$order     = WC_Helper_Order::create_order();
+		$order->set_status( OrderStatus::ON_HOLD );
+		$order->set_transaction_id( $charge_b );
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $order, $intent_id );
+		$order->save();
+
+		$newer_success   = $this->build_charge_notification(
+			'charge.succeeded',
+			$intent_id,
+			[
+				'id'                     => $charge_b,
+				'payment_method_details' => (object) [ 'type' => 'sepa_debit' ],
+				'outcome'                => (object) [
+					'risk_level' => 'elevated',
+					'risk_score' => 75,
+					'type'       => 'manual_review',
+				],
+			]
+		);
+		$delayed_failure = $this->build_charge_notification(
+			'charge.failed',
+			$intent_id,
+			[
+				'id'                     => $charge_a,
+				'captured'               => false,
+				'payment_method_details' => (object) [ 'type' => 'sepa_debit' ],
+				'outcome'                => (object) [
+					'risk_level' => 'normal',
+					'risk_score' => 10,
+				],
+			]
+		);
+
+		$this->mock_webhook_handler->process_webhook( wp_json_encode( $newer_success ) );
+		$this->mock_webhook_handler->process_webhook( wp_json_encode( $delayed_failure ) );
+
+		$updated_order = wc_get_order( $order->get_id() );
+		$flags         = WC_Stripe_Order_Fraud_And_Risk_Helper::get_order_transaction_fraud_and_risk_flags( $updated_order );
+		$this->assertSame( $charge_b, $updated_order->get_transaction_id() );
+		$this->assertSame( $charge_b, $flags->charge_id );
+		$this->assertSame( 'elevated', $flags->outcome->risk_level );
+	}
+
 	/**
 	 * @dataProvider provide_failed_charge_notifications
 	 */
