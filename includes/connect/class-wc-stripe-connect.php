@@ -756,6 +756,17 @@ if ( ! class_exists( 'WC_Stripe_Connect' ) ) {
 			$this->clear_caches_after_key_update();
 			$this->schedule_connection_refresh();
 
+			if ( WC_Stripe_Helper::is_verbose_debug_mode_enabled() ) {
+				WC_Stripe_Logger::debug(
+					'OAuth: Refreshed account keys',
+					[
+						'current_stripe_api_key' => WC_Stripe_API::get_masked_secret_key(),
+						'connect_mode'           => $mode,
+						'connect_type'           => 'app',
+					]
+				);
+			}
+
 			return $result;
 		}
 

@@ -1058,6 +1058,79 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		}
 	}
 
+	/**
+	 * Successful rotation diagnostics must be opt-in and must not expose credentials.
+	 *
+	 * @since x.x.x
+	 * @dataProvider provide_refresh_logging_cases
+	 */
+	public function test_refresh_logs_rotated_key_only_in_verbose_mode( string $mode, bool $verbose ): void {
+		$prefix        = 'test' === $mode ? 'test_' : '';
+		$old_key       = 'rk_' . $mode . '_credential_before_rotation';
+		$new_key       = 'rk_' . $mode . '_new_credential_for_logging_test';
+		$refresh_token = 'rt_' . $mode . '_refresh_token_for_logging_test';
+		WC_Stripe::get_instance()->update_settings(
+			[
+				'enabled'                   => 'no',
+				'logging'                   => 'yes',
+				'testmode'                  => 'test' === $mode ? 'yes' : 'no',
+				$prefix . 'secret_key'      => $old_key,
+				$prefix . 'refresh_token'   => 'rt_old',
+				$prefix . 'connection_type' => 'app',
+			]
+		);
+		WC_Stripe_API::set_secret_key( $old_key );
+		$this->mock_stripe_account();
+		$api = $this->getMockBuilder( WC_Stripe_Connect_API::class )->disableOriginalConstructor()->getMock();
+		$api->method( 'refresh_stripe_app_oauth_keys' )->willReturn(
+			(object) [
+				'publishableKey' => 'pk_' . $mode . '_new',
+				'secretKey'      => $new_key,
+				'refreshToken'   => $refresh_token,
+			]
+		);
+		$logged_entries = [];
+		$logger         = $this->createMock( WC_Logger::class );
+		$logger->method( 'debug' )->willReturnCallback(
+			static function ( $message, $context ) use ( &$logged_entries ) {
+				if ( 'OAuth: Refreshed account keys' === $message ) {
+					$logged_entries[] = $context;
+				}
+			}
+		);
+		$previous_logger          = WC_Stripe_Logger::$logger;
+		WC_Stripe_Logger::$logger = $logger;
+		$verbose_filter           = $verbose ? '__return_true' : '__return_false';
+		add_filter( 'wc_stripe_is_verbose_debug_mode_enabled', $verbose_filter );
+		try {
+			( new WC_Stripe_Connect( $api ) )->refresh_connection();
+		} finally {
+			remove_filter( 'wc_stripe_is_verbose_debug_mode_enabled', $verbose_filter );
+			WC_Stripe_Logger::$logger = $previous_logger;
+			WC_Stripe_API::set_secret_key( '' );
+		}
+
+		$this->assertCount( $verbose ? 1 : 0, $logged_entries );
+		if ( $verbose ) {
+			$this->assertSame( 'rk_' . $mode . '_...g_test', $logged_entries[0]['current_stripe_api_key'] );
+			$this->assertSame( $mode, $logged_entries[0]['connect_mode'] );
+			$this->assertSame( 'app', $logged_entries[0]['connect_type'] );
+			$logged_json = wp_json_encode( $logged_entries );
+			$this->assertStringNotContainsString( $old_key, $logged_json );
+			$this->assertStringNotContainsString( $new_key, $logged_json );
+			$this->assertStringNotContainsString( $refresh_token, $logged_json );
+		}
+	}
+
+	public function provide_refresh_logging_cases(): array {
+		return [
+			'live verbose' => [ 'live', true ],
+			'live regular' => [ 'live', false ],
+			'test verbose' => [ 'test', true ],
+			'test regular' => [ 'test', false ],
+		];
+	}
+
 	public function provide_refresh_preservation_cases(): array {
 		$cases = [];
 		foreach ( [ 'live', 'test' ] as $mode ) {
