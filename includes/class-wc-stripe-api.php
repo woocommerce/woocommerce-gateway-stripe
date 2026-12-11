@@ -284,14 +284,16 @@ class WC_Stripe_API {
 
 		$masked_secret_key = self::get_masked_secret_key();
 
-		// Log the request after the filters have been applied.
-		WC_Stripe_Logger::debug(
-			"Stripe API request: {$method} {$api}",
-			[
-				'stripe_api_key' => $masked_secret_key,
-				'request'        => WC_Stripe_Logger::redact_sensitive_data( $request ),
-			]
-		);
+		// Log the request after the filters have been applied, redacting only when logging is on.
+		if ( WC_Stripe_Logger::can_log( 'debug' ) ) {
+			WC_Stripe_Logger::debug(
+				"Stripe API request: {$method} {$api}",
+				[
+					'stripe_api_key' => $masked_secret_key,
+					'request'        => WC_Stripe_Logger::redact_sensitive_data( $request ),
+				]
+			);
+		}
 
 		// Use wp_remote_post() instead of wp_safe_remote_post() as we have a hard-coded URL
 		// and the safe version fails when there are DNS resolution issues.
