@@ -661,7 +661,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 
 		$order_notes = wp_list_pluck( wc_get_order_notes( [ 'order_id' => $order->get_id() ] ), 'content' );
 
-		$this->assertCount( $expected_notes, preg_grep( '/stock hold for this order was extended to 14400 minutes/', $order_notes ) );
+		$this->assertCount( $expected_notes, preg_grep( '/Stripe gateway requested a stock hold of 14400 minutes/', $order_notes ) );
 	}
 
 	/**
@@ -719,8 +719,8 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 
 		$this->assertSame( $expected_attempts, $attempts );
 		$this->assertNull( $this->get_stock_hold_minutes( $order ) );
-		$this->assertCount( 1, preg_grep( '/stock hold for this order could not be extended/', $order_notes ) );
-		$this->assertCount( 0, preg_grep( '/stock hold for this order was extended/', $order_notes ) );
+		$this->assertCount( 1, preg_grep( '/Stripe gateway could not extend the stock hold/', $order_notes ) );
+		$this->assertCount( 0, preg_grep( '/Stripe gateway requested a stock hold/', $order_notes ) );
 	}
 
 	/**
