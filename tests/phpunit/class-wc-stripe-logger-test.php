@@ -269,6 +269,38 @@ class WC_Stripe_Logger_Test extends WP_UnitTestCase {
 				'client_secret=pi_example_secret_for_confirmation&amount=1000&secret_key=123',
 				'client_secret=pi_examp...mation&amount=1000&secret_key=[REDACTED]',
 			],
+			'form personal data' => [
+				'email=jenny%40example.com&amount=1000&phone=%2B15555550123&client_secret=pi_example_secret_for_confirmation',
+				'email=[REDACTED]&amount=1000&phone=[REDACTED]&client_secret=pi_examp...mation',
+			],
+			'form nested fields' => [
+				'billing_details%5Baddress%5D%5Bline1%5D=510+Townsend+St&metadata[customer_email]=jenny%40example.com',
+				'billing_details%5Baddress%5D%5Bline1%5D=[REDACTED]&metadata[customer_email]=[REDACTED]',
+			],
+			'form card fields'   => [
+				'payment_method_data%5Bcard%5D%5Bnumber%5D=4242424242424242&card[cvc]=123&card[brand]=visa&card[cvc_check]=pass&number=42',
+				'payment_method_data%5Bcard%5D%5Bnumber%5D=[REDACTED]&card[cvc]=[REDACTED]&card[brand]=visa&card[cvc_check]=pass&number=42',
+			],
+			'form repeated keys' => [
+				'email=jenny%40example.com&email=other%40example.com&currency=usd',
+				'email=[REDACTED]&email=[REDACTED]&currency=usd',
+			],
+			'form empty fields'  => [
+				'email=&card%5Bcvc%5D=&code=card_declined&state=failed',
+				'email=&card%5Bcvc%5D=&code=card_declined&state=failed',
+			],
+			'form unrelated'     => [
+				'not_email=jenny%40example.com&metadata[order_ref]=INV%2F42&amount=1000',
+				'not_email=jenny%40example.com&metadata[order_ref]=INV%2F42&amount=1000',
+			],
+			'form encoded keys'  => [
+				'%65mail=jenny%40example.com&%6Eame=Jenny+Rosen',
+				'%65mail=[REDACTED]&%6Eame=[REDACTED]',
+			],
+			'URL personal data'  => [
+				'https://example.com/?amount=1000&email=jenny%40example.com#return',
+				'https://example.com/?amount=1000&email=[REDACTED]#return',
+			],
 			'URL first field'    => [
 				'https://example.com/?client_secret=pi_example_secret_for_confirmation#return',
 				'https://example.com/?client_secret=pi_examp...mation#return',

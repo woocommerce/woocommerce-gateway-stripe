@@ -301,7 +301,28 @@ class WC_Stripe_Logger {
 		}
 
 		if ( is_string( $data ) ) {
-			// Handle a form-urlencoded string (like an URI or form payload).
+			// Encoded form keys can contain the same nested personal fields as array payloads.
+			$data = preg_replace_callback(
+				'/((?:^|[?&])([^=\s?&#]+)=)([^&#]*)/',
+				function ( $matches ) use ( $personal_data_keys ) {
+					$field = urldecode( $matches[2] );
+					$parts = preg_split( '/[\[\]]/', $field, -1, PREG_SPLIT_NO_EMPTY );
+
+					$is_personal    = is_array( $parts ) && array_intersect( $parts, $personal_data_keys );
+					$is_card_detail = preg_match(
+						'/(?:^card|\[card\])\[(?:number|cvc)\]$/',
+						$field
+					);
+
+					if ( '' === $matches[3] || ( ! $is_personal && ! $is_card_detail ) ) {
+						return $matches[0];
+					}
+
+					return $matches[1] . '[REDACTED]';
+				},
+				$data
+			) ?? '[REDACTED]';
+
 			foreach ( $sensitive_keys as $key ) {
 				$data = preg_replace_callback(
 					'/((?:^|[?&])' . preg_quote( $key, '/' ) . '=)([^&#]*)/i',

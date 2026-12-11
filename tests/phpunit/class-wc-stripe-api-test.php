@@ -924,6 +924,42 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 		$this->assertSame( $filtered_request, $captured['args']['body'] );
 	}
 
+	public function test_logging_redacts_filtered_form_request_without_changing_http_body() {
+		$this->update_stripe_setting( 'logging', 'yes' );
+		$filtered_request = 'email=jenny%40example.com&billing_details%5Baddress%5D%5Bline1%5D=510+Townsend+St&card%5Bcvc%5D=123&amount=1000';
+		$request_filter   = function () use ( $filtered_request ) {
+			return $filtered_request;
+		};
+		$logged_request   = null;
+		$logger           = $this->createMock( WC_Logger::class );
+		$logger->method( 'debug' )->willReturnCallback(
+			function ( $message, $context ) use ( &$logged_request ) {
+				if ( 'Stripe API request: POST payment_methods' === $message ) {
+					$logged_request = $context['request'];
+				}
+			}
+		);
+		WC_Stripe_Logger::$logger = $logger;
+		add_filter( 'wc_stripe_request_body', $request_filter );
+
+		try {
+			$captured = $this->capture_stripe_request(
+				function () {
+					$this->assertSame( 'success', WC_Stripe_API::request( [], 'payment_methods' ) );
+				}
+			);
+		} finally {
+			remove_filter( 'wc_stripe_request_body', $request_filter );
+			WC_Stripe_Logger::$logger = null;
+		}
+
+		$this->assertSame(
+			'email=[REDACTED]&billing_details%5Baddress%5D%5Bline1%5D=[REDACTED]&card%5Bcvc%5D=[REDACTED]&amount=1000',
+			$logged_request
+		);
+		$this->assertSame( $filtered_request, $captured['args']['body'] );
+	}
+
 	public function provide_filtered_card_requests() {
 		$card          = [
 			'number' => '4242424242424242',
