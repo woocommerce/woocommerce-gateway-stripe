@@ -248,6 +248,45 @@ class WC_Stripe_Logger_Test extends WP_UnitTestCase {
 
 	public function provide_redact_sensitive_data_cases() {
 		return [
+			'verified owner'     => [
+				(object) [
+					'id'    => 'src_example',
+					'owner' => (object) [
+						'verified_email'   => 'jenny.rosen@example.com',
+						'verified_phone'   => '+15555550123',
+						'verified_address' => (object) [
+							'line1'       => '510 Townsend St',
+							'postal_code' => '94103',
+						],
+					],
+				],
+				[
+					'id'    => 'src_example',
+					'owner' => [
+						'verified_email'   => '[REDACTED]',
+						'verified_phone'   => '[REDACTED]',
+						'verified_address' => '[REDACTED]',
+					],
+				],
+			],
+			'unverified owner'   => [
+				[
+					'id'    => 'src_example',
+					'owner' => [
+						'verified_email'   => null,
+						'verified_phone'   => null,
+						'verified_address' => null,
+					],
+				],
+				[
+					'id'    => 'src_example',
+					'owner' => [
+						'verified_email'   => null,
+						'verified_phone'   => null,
+						'verified_address' => null,
+					],
+				],
+			],
 			'scalar value'       => [
 				[
 					'id'    => 'cus_example',
