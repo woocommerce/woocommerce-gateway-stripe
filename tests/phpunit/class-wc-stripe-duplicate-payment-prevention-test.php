@@ -106,6 +106,194 @@ class WC_Stripe_Duplicate_Payment_Prevention_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * @since x.x.x
+	 * @dataProvider provide_checkout_identity_changes
+	 * @param array $changes Changes made before the next checkout attempt.
+	 * @param bool  $matches Whether the attempt belongs to the same shopper and basket.
+	 */
+	public function test_checkout_identity_matches_only_the_same_shopper_and_items( array $changes, bool $matches ): void {
+		$original_session         = WC()->session;
+		$first_values             = [
+			'customer' => 0,
+			'session'  => 't_guest_a',
+			'email'    => self::EMAIL,
+			'hash'     => self::CART_HASH,
+			'currency' => 'USD',
+			'items'    => [
+				'customization-a' => [ 'quantity' => 1 ],
+				'variation-b'     => [ 'quantity' => 2 ],
+			],
+		];
+		$first_values['customer'] = $changes['first_customer'] ?? 0;
+		$keys                     = [];
+		try {
+			foreach ( [ $first_values, array_merge( $first_values, $changes ) ] as $values ) {
+				$this->set_session_customer_id( $values['session'] );
+				$order = $this->make_order( $values['hash'], $values['email'] );
+				$order->set_customer_id( $values['customer'] );
+				$order->set_currency( $values['currency'] );
+				$order->save();
+				$cart = $this->createMock( WC_Cart::class );
+				$cart->method( 'get_cart' )->willReturn( $values['items'] );
+				$keys[] = WC_Stripe_Duplicate_Payment_Prevention::prepare_cart_key( $order, $cart );
+			}
+		} finally {
+			WC()->session = $original_session;
+		}
+
+		$this->assertNotSame( '', $keys[0] );
+		$this->assertSame( $matches, $keys[0] === $keys[1] );
+		$owner = WC_Stripe_Duplicate_Payment_Prevention::acquire_lock( $keys[0] );
+		$other = WC_Stripe_Duplicate_Payment_Prevention::acquire_lock( $keys[1] );
+		try {
+			$this->assertSame( $matches, null === $other, 'Matching retries must contend for the same lock.' );
+		} finally {
+			WC_Stripe_Duplicate_Payment_Prevention::release_lock( $keys[0], $owner );
+			if ( null !== $other ) {
+				WC_Stripe_Duplicate_Payment_Prevention::release_lock( $keys[1], $other );
+			}
+		}
+	}
+
+	/**
+	 * @since x.x.x
+	 * @return array
+	 */
+	public function provide_checkout_identity_changes(): array {
+		return [
+			'email correction'       => [ [ 'email' => 'corrected@example.com' ], true ],
+			'total and email change' => [
+				[
+					'hash'  => 'recalculated-cart',
+					'email' => 'corrected@example.com',
+				],
+				true,
+			],
+			'line totals change'     => [
+				[
+					'items' => [
+						'customization-a' => [
+							'quantity'   => 1,
+							'line_total' => 42,
+						],
+						'variation-b'     => [
+							'quantity' => 2,
+							'line_tax' => 3,
+						],
+					],
+				],
+				true,
+			],
+			'item order changes'     => [
+				[
+					'items' => [
+						'variation-b'     => [ 'quantity' => 2 ],
+						'customization-a' => [ 'quantity' => 1 ],
+					],
+				],
+				true,
+			],
+			'other guest'            => [ [ 'session' => 't_guest_b' ], false ],
+			'other customer'         => [
+				[
+					'first_customer' => 7,
+					'customer'       => 8,
+				],
+				false,
+			],
+			'customer email change'  => [
+				[
+					'first_customer' => 7,
+					'email'          => 'corrected@example.com',
+				],
+				true,
+			],
+			'customer other session' => [
+				[
+					'first_customer' => 7,
+					'session'        => 'another-session',
+				],
+				true,
+			],
+			'quantity change'        => [
+				[
+					'items' => [
+						'customization-a' => [ 'quantity' => 2 ],
+						'variation-b'     => [ 'quantity' => 2 ],
+					],
+				],
+				false,
+			],
+			'customization change'   => [
+				[
+					'items' => [
+						'customization-c' => [ 'quantity' => 1 ],
+						'variation-b'     => [ 'quantity' => 2 ],
+					],
+				],
+				false,
+			],
+			'currency change'        => [ [ 'currency' => 'EUR' ], false ],
+		];
+	}
+
+	/**
+	 * @since x.x.x
+	 */
+	public function test_checkout_snapshot_survives_sessionless_payment_and_confirmation_cleanup(): void {
+		$original_session = WC()->session;
+		$cart             = $this->createMock( WC_Cart::class );
+		$cart->method( 'get_cart' )->willReturn( [ 'configured-item' => [ 'quantity' => 1 ] ] );
+		try {
+			$this->set_session_customer_id( 't_guest_a' );
+			$paid = $this->make_order( self::CART_HASH, self::EMAIL );
+			$key  = WC_Stripe_Duplicate_Payment_Prevention::prepare_cart_key( $paid, $cart );
+			$this->set_session_customer_id( '' );
+			$paid->payment_complete( 'ch_paid' );
+			$paid = wc_get_order( $paid->get_id() );
+			$this->assertSame( $key, WC_Stripe_Duplicate_Payment_Prevention::get_cart_key( $paid ) );
+			WC_Stripe_Duplicate_Payment_Prevention::record_paid_order( $paid );
+
+			$this->set_session_customer_id( 't_guest_a' );
+			$resend = $this->make_order( 'changed-total', 'corrected@example.com' );
+			WC_Stripe_Duplicate_Payment_Prevention::prepare_cart_key( $resend, $cart );
+			$this->assertSame( $paid->get_id(), WC_Stripe_Duplicate_Payment_Prevention::get_recent_paid_order( $resend )->get_id() );
+			$this->assertTrue( WC_Stripe_Duplicate_Payment_Prevention::is_paid_by_current_shopper( $resend ) );
+			$this->set_session_customer_id( 't_guest_b' );
+			$this->assertFalse( WC_Stripe_Duplicate_Payment_Prevention::is_paid_by_current_shopper( $resend ) );
+
+			$clear = new ReflectionMethod( WC_Stripe_Duplicate_Payment_Prevention::class, 'clear_paid_record' );
+			$clear->setAccessible( true );
+			$clear->invoke( null, $paid );
+			$this->assertNull( WC_Stripe_Duplicate_Payment_Prevention::get_recent_paid_order( $resend ) );
+		} finally {
+			WC()->session = $original_session;
+		}
+	}
+
+	/**
+	 * @since x.x.x
+	 */
+	public function test_checkout_without_guest_session_keeps_legacy_key_and_honors_disabled_guard(): void {
+		$original_session = WC()->session;
+		$cart             = $this->createMock( WC_Cart::class );
+		$cart->method( 'get_cart' )->willReturn( [ 'configured-item' => [ 'quantity' => 1 ] ] );
+		$order = $this->make_order( self::CART_HASH, self::EMAIL );
+		$key   = WC_Stripe_Duplicate_Payment_Prevention::get_cart_key( $order );
+		try {
+			$this->set_session_customer_id( '' );
+			$this->assertSame( $key, WC_Stripe_Duplicate_Payment_Prevention::prepare_cart_key( $order, $cart ) );
+			$this->set_session_customer_id( 't_guest_a' );
+			$this->assertNotSame( $key, WC_Stripe_Duplicate_Payment_Prevention::prepare_cart_key( $order, $cart ) );
+			add_filter( 'wc_stripe_duplicate_charge_detection_window', '__return_zero' );
+			$this->assertSame( '', WC_Stripe_Duplicate_Payment_Prevention::prepare_cart_key( $order, $cart ) );
+			$this->assertSame( '', WC_Stripe_Duplicate_Payment_Prevention::get_cart_key( $order ) );
+		} finally {
+			WC()->session = $original_session;
+		}
+	}
+
+	/**
 	 * A paid cart is recorded and returned for a later submission of the same cart, and never for
 	 * the same order that was recorded.
 	 */
