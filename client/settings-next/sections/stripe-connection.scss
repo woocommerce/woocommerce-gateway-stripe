@@ -1,0 +1,71 @@
+@use '../../styles/abstracts/styles';
+
+.wc-stripe-connection {
+	&__row {
+		display: flex;
+		gap: styles.$grid-unit-30;
+		align-items: flex-start;
+		justify-content: space-between;
+
+		// The divider spans the full card width, so the row bleeds into the card's 24px side padding.
+		&--account {
+			flex-direction: column;
+			align-items: stretch;
+			gap: styles.$grid-unit-20;
+			margin: styles.$grid-unit-30 (-(styles.$grid-unit-30)) 0;
+			padding: styles.$grid-unit-20 styles.$grid-unit-30 0;
+			border-top: 1px solid styles.$gray-100;
+		}
+	}
+
+	&__heading {
+		margin: 0;
+		font-size: 13px;
+		font-weight: 600;
+		line-height: 20px;
+	}
+
+	&__account {
+		display: flex;
+		gap: styles.$grid-unit-30;
+		align-items: flex-start;
+		justify-content: space-between;
+	}
+
+	&__identity {
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+
+	&__statuses {
+		display: flex;
+		flex-wrap: wrap;
+		gap: styles.$grid-unit-20 styles.$grid-unit-30;
+		justify-content: space-between;
+		margin: 0;
+		padding: styles.$grid-unit-15 0;
+		list-style: none;
+	}
+
+	&__status {
+		display: flex;
+		gap: styles.$grid-unit-10;
+		align-items: center;
+		margin: 0;
+	}
+
+	&__status-label {
+		color: styles.$gray-700;
+		font-size: 11px;
+		font-weight: 600;
+		line-height: 16px;
+		text-transform: uppercase;
+	}
+
+	@media ( max-width: styles.$break-small ) {
+		&__row--mode,
+		&__account {
+			flex-direction: column;
+		}
+	}
+}

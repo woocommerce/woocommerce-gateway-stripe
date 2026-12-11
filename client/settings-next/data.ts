@@ -7,6 +7,7 @@
  */
 import * as data from 'wcstripe/data';
 import * as accountData from 'wcstripe/data/account';
+import * as wpData from '@wordpress/data';
 import type { StripeSettings, OCLayout } from 'wcstripe/types/settings';
 import type { StripeAccountResponse } from 'wcstripe/types/account';
 
@@ -55,3 +56,25 @@ export const useGooglePayEnabledSettings =
 
 export const useGetAvailablePaymentMethodIds =
 	data.useGetAvailablePaymentMethodIds as () => string[];
+
+// Read-only: Payment Method Configuration sync is decided server-side, not by a setting the merchant edits.
+export const useIsPMCEnabled = data.useIsPMCEnabled as () => boolean;
+
+interface NoticeActions {
+	createSuccessNotice: ( message: string ) => void;
+	createErrorNotice: ( message: string ) => void;
+}
+
+export const useNotices = () =>
+	wpData.useDispatch( 'core/notices' ) as NoticeActions;
+
+export const useAmazonPayEnabledSettings =
+	data.useAmazonPayEnabledSettings as SettingHook< boolean >;
+
+export interface UseOrderedPaymentMethodIdsResult {
+	orderedPaymentMethodIds: string[];
+}
+
+// Only the stored order is exposed: reordering is not part of the rebuilt UI yet.
+export const useGetOrderedPaymentMethodIds =
+	data.useGetOrderedPaymentMethodIds as () => UseOrderedPaymentMethodIdsResult;

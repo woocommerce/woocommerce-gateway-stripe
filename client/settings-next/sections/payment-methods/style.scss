@@ -1,0 +1,86 @@
+@use '../../../styles/abstracts/styles';
+
+.wc-stripe-payment-methods {
+	&.is-refreshing {
+		opacity: 0.6;
+		pointer-events: none;
+	}
+
+	&__tabs {
+		margin-bottom: styles.$grid-unit-30;
+	}
+
+	&__panel-description {
+		margin: 0;
+		color: styles.$gray-700;
+	}
+
+	&__list {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	&__row {
+		display: flex;
+		align-items: flex-start;
+		gap: styles.$grid-unit-20;
+		margin: 0;
+		padding: styles.$grid-unit-30 0 styles.$grid-unit-20;
+
+		&:not( :last-child ) {
+			border-bottom: 1px solid styles.$gray-100;
+		}
+	}
+
+	// The control column is a fixed toggle's width so labels line up whether a row shows a toggle or
+	// the manual-capture info icon.
+	&__control {
+		flex: 0 0 32px;
+		margin-right: styles.$grid-unit-05;
+	}
+
+	&__details {
+		flex: 1 1 auto;
+		min-width: 0;
+	}
+
+	&__label {
+		color: styles.$gray-900;
+	}
+
+	&__description {
+		color: styles.$gray-700;
+	}
+
+	&__icon {
+		display: none;
+		flex: 0 0 auto;
+
+		@include styles.break-small {
+			display: block;
+		}
+	}
+
+	// Fades the row but not the info icon, which stays readable as the explanation for the fade.
+	&__row--muted &__details,
+	&__row--muted &__icon {
+		opacity: 0.5;
+	}
+
+	&__blocked-trigger {
+		display: inline-flex;
+		padding: 0;
+		border: 0;
+		background: none;
+		cursor: pointer;
+	}
+
+	&__blocked-icon {
+		fill: styles.$alert-yellow;
+	}
+
+	&__control .components-base-control__field {
+		margin-bottom: 0;
+	}
+}

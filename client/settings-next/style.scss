@@ -5,6 +5,11 @@
 	max-width: 720px;
 	margin: styles.$grid-unit-30 auto styles.$grid-unit-60;
 
+	// Keeps deep-linked cards clear of the WordPress admin bar and WooCommerce's sticky header.
+	&__card {
+		scroll-margin-top: 100px;
+	}
+
 	&__header {
 		margin-bottom: styles.$grid-unit-30;
 	}

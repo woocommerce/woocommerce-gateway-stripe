@@ -15,11 +15,8 @@ const getGuides = () => [
 		label: __( 'Troubleshooting', 'woocommerce-gateway-stripe' ),
 	},
 	{
-		href: 'https://woocommerce.com/document/stripe/troubleshooting/payment-methods-not-showing/',
-		label: __(
-			'Payment methods not showing at checkout',
-			'woocommerce-gateway-stripe'
-		),
+		href: 'https://woocommerce.com/document/stripe/setup-and-configuration/additional-payment-methods/',
+		label: __( 'Setting up payment methods', 'woocommerce-gateway-stripe' ),
 	},
 	{
 		href: 'https://woocommerce.com/document/stripe/setup-and-configuration/connecting-to-stripe/',

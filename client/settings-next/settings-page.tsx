@@ -7,15 +7,12 @@ import { useUnsavedChangesWarning } from './hooks/use-unsaved-changes-warning';
 import AdaptivePricing from './sections/adaptive-pricing';
 import CustomerBankStatement from './sections/customer-bank-statement';
 import HelpAndResources from './sections/help-and-resources';
+import PaymentMethodsSection from './sections/payment-methods';
 import PaymentsAndTransactions from './sections/payments-and-transactions';
 import PlaceholderSection from './sections/placeholder-section';
-import {
-	NEXT_STEPS_ID,
-	PAYMENT_METHODS_ID,
-	STRIPE_CONNECTION_ID,
-	TEST_CHECKOUT_ID,
-} from './sections/section-ids';
+import { NEXT_STEPS_ID, TEST_CHECKOUT_ID } from './sections/section-ids';
 import SmartCheckout from './sections/smart-checkout';
+import StripeConnection from './sections/stripe-connection';
 import { __ } from '@wordpress/i18n';
 import { Stack } from '@wordpress/ui';
 import './style.scss';
@@ -34,11 +31,26 @@ const SettingsPage = ( { paymentsUrl }: SettingsPageProps ) => {
 			return;
 		}
 		const sectionId = getDeepLinkedSectionId( window.location.search );
-		if ( sectionId ) {
-			document
-				.getElementById( sectionId )
-				?.scrollIntoView( { block: 'start' } );
+		if ( ! sectionId ) {
+			return;
 		}
+
+		// WooCommerce renders its header and admin notices above this page after our first paint, which
+		// pushes the card down. Scrolling once the window has loaded lands on the settled layout.
+		const scrollToSection = () =>
+			window.requestAnimationFrame(
+				() =>
+					document
+						.getElementById( sectionId )
+						?.scrollIntoView( { block: 'start' } )
+			);
+
+		if ( document.readyState === 'complete' ) {
+			scrollToSection();
+			return;
+		}
+		window.addEventListener( 'load', scrollToSection, { once: true } );
+		return () => window.removeEventListener( 'load', scrollToSection );
 	}, [ isLoading ] );
 
 	const onSave = async () => {
@@ -70,20 +82,8 @@ const SettingsPage = ( { paymentsUrl }: SettingsPageProps ) => {
 							'woocommerce-gateway-stripe'
 						) }
 					/>
-					<PlaceholderSection
-						id={ STRIPE_CONNECTION_ID }
-						title={ __(
-							'Stripe connection',
-							'woocommerce-gateway-stripe'
-						) }
-					/>
-					<PlaceholderSection
-						id={ PAYMENT_METHODS_ID }
-						title={ __(
-							'Payment methods',
-							'woocommerce-gateway-stripe'
-						) }
-					/>
+					<StripeConnection />
+					<PaymentMethodsSection />
 					<PaymentsAndTransactions />
 					<CustomerBankStatement />
 					<SmartCheckout />

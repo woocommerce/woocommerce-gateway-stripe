@@ -18,6 +18,14 @@ export interface StripeAccountObject {
 	};
 }
 
+export interface StripeOAuthConnection {
+	connected?: boolean;
+	// `connect` or `app` for OAuth connections; empty when the keys were entered manually.
+	type?: string;
+	// Only set for `app` connections, whose keys expire.
+	expired?: boolean;
+}
+
 export interface StripeAccountResponse {
 	account?: StripeAccountObject;
 	testmode?: boolean;
@@ -25,4 +33,8 @@ export interface StripeAccountResponse {
 	webhook_status_message?: string;
 	webhook_url?: string;
 	is_webhook_enabled?: boolean;
+	oauth_connections?: {
+		test?: StripeOAuthConnection;
+		live?: StripeOAuthConnection;
+	};
 }

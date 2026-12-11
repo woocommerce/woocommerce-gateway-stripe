@@ -18,6 +18,9 @@ jest.mock( '../data', () => {
 		useIsAdaptivePricingEnabled: setting( false ),
 	};
 } );
+// These cards have their own suites; mocking them keeps this test about the page shell.
+jest.mock( '../sections/stripe-connection', () => () => null );
+jest.mock( '../sections/payment-methods', () => () => null );
 jest.mock(
 	'wcstripe/settings/payments-and-transactions-section/manual-capture-control',
 	() => () => null
