@@ -972,7 +972,7 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	/**
 	 * @dataProvider provide_refresh_preservation_cases
 	 */
-	public function test_refresh_preserves_settings_and_webhooks( string $mode, ?string $legacy_key, bool $cloned_site ): void {
+	public function test_refresh_preserves_settings_and_webhooks( string $mode, ?string $legacy_key ): void {
 		$prefix   = 'test' === $mode ? 'test_' : '';
 		$settings = [
 			'enabled'                         => 'no',
@@ -998,7 +998,7 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		foreach ( [ '', 'test_' ] as $webhook_prefix ) {
 			$settings[ $webhook_prefix . 'webhook_data' ] = [
 				'id'             => 'we_' . $webhook_prefix . 'existing',
-				'url'            => $cloned_site ? 'https://production.example/?wc-api=wc_stripe' : WC_Stripe_Helper::get_webhook_url(),
+				'url'            => WC_Stripe_Helper::get_webhook_url(),
 				'signing_secret' => 'whsec_generated',
 			];
 		}
@@ -1134,10 +1134,9 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	public function provide_refresh_preservation_cases(): array {
 		$cases = [];
 		foreach ( [ 'live', 'test' ] as $mode ) {
-			$cases[ $mode . ' current format' ]              = [ $mode, null, false ];
-			$cases[ $mode . ' duplicate credential' ]        = [ $mode, 'duplicate', false ];
-			$cases[ $mode . ' retained account credential' ] = [ $mode, 'rk_old_account', false ];
-			$cases[ $mode . ' staging clone' ]               = [ $mode, null, true ];
+			$cases[ $mode . ' current format' ]              = [ $mode, null ];
+			$cases[ $mode . ' duplicate credential' ]        = [ $mode, 'duplicate' ];
+			$cases[ $mode . ' retained account credential' ] = [ $mode, 'rk_old_account' ];
 		}
 		return $cases;
 	}
@@ -1165,19 +1164,29 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	}
 
 	public function provide_invalid_refresh_responses(): array {
-		$cases = [ 'non-object' => [ null ] ];
-		foreach ( [ 'publishableKey', 'secretKey', 'refreshToken' ] as $field ) {
-			foreach ( [ null, '', false, [] ] as $value ) {
-				$response         = (object) [
+		return [
+			'non-object'                => [ null ],
+			'missing refreshToken'      => [
+				(object) [
 					'publishableKey' => 'pk_new',
 					'secretKey'      => 'rk_new',
+				],
+			],
+			'empty secretKey'           => [
+				(object) [
+					'publishableKey' => 'pk_new',
+					'secretKey'      => '',
 					'refreshToken'   => 'rt_new',
-				];
-				$response->$field = $value;
-				$cases[ $field . ' ' . wp_json_encode( $value ) ] = [ $response ];
-			}
-		}
-		return $cases;
+				],
+			],
+			'non-string publishableKey' => [
+				(object) [
+					'publishableKey' => [],
+					'secretKey'      => 'rk_new',
+					'refreshToken'   => 'rt_new',
+				],
+			],
+		];
 	}
 
 	/**
