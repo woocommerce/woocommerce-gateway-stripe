@@ -1249,6 +1249,105 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
+	 * An ACH order awaiting microdeposits can stay open for days, so its checkout hold is extended.
+	 */
+	public function test_process_payment_extends_stock_hold_for_ach_order_awaiting_microdeposits() {
+		global $wpdb;
+
+		update_option( 'woocommerce_manage_stock', 'yes' );
+		update_option( 'woocommerce_hold_stock_minutes', '60' );
+
+		$product  = WC_Helper_Product::create_simple_product(
+			true,
+			[
+				'manage_stock'   => true,
+				'stock_quantity' => 4,
+			]
+		);
+		$order    = WC_Helper_Order::create_order( 1, $product );
+		$order_id = $order->get_id();
+
+		// The hold the checkout places before the payment is processed.
+		wc_reserve_stock_for_order( $order );
+
+		$payment_method_id = 'pm_1MqLiJLkdIwHu7ixUEgbFdYF';
+		$mock_intent       = (object) wp_parse_args(
+			[
+				'status'               => WC_Stripe_Intent_Status::REQUIRES_ACTION,
+				'payment_method'       => $payment_method_id,
+				'payment_method_types' => [ WC_Stripe_Payment_Methods::ACH ],
+				'charges'              => (object) [
+					'total_count' => 0,
+					'data'        => [],
+				],
+				'next_action'          => (object) [
+					'type'                      => 'verify_with_microdeposits',
+					'verify_with_microdeposits' => (object) [ 'microdeposit_type' => 'descriptor_code' ],
+				],
+			],
+			self::MOCK_CARD_PAYMENT_INTENT_TEMPLATE
+		);
+
+		$_POST = [
+			'payment_method'           => 'stripe_us_bank_account',
+			'wc-stripe-payment-method' => $payment_method_id,
+		];
+
+		$this->mock_gateway->intent_controller
+			->expects( $this->once() )
+			->method( 'create_and_confirm_payment_intent' )
+			->willReturn( $mock_intent );
+
+		$this->mock_gateway
+			->method( 'get_stripe_customer_id' )
+			->willReturn( 'cus_mock' );
+
+		// Only the lookup of the bank account and its attachment to the customer are answered. Any other
+		// request is left to the test suite's handling of unmocked requests.
+		$payment_method_url = 'https://api.stripe.com/v1/payment_methods/' . $payment_method_id;
+		$stripe_response    = static function ( $preempt, $args, $url ) use ( $payment_method_id, $payment_method_url ) {
+			$request = ( $args['method'] ?? '' ) . ' ' . $url;
+			if ( ! in_array( $request, [ "GET $payment_method_url", "POST $payment_method_url/attach" ], true ) ) {
+				return $preempt;
+			}
+
+			return [
+				'response' => [
+					'code'    => 200,
+					'message' => 'OK',
+				],
+				'body'     => wp_json_encode(
+					[
+						'id'   => $payment_method_id,
+						'type' => WC_Stripe_Payment_Methods::ACH,
+					]
+				),
+			];
+		};
+		add_filter( 'pre_http_request', $stripe_response, 10, 3 );
+
+		try {
+			$response = $this->mock_gateway->process_payment( $order_id );
+		} finally {
+			remove_filter( 'pre_http_request', $stripe_response );
+			$_POST = [];
+		}
+
+		// Whole minutes: when a hold is extended WooCommerce keeps the first reservation's `timestamp`, so the
+		// difference can run a second or two over.
+		$hold_minutes = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT TIMESTAMPDIFF( MINUTE, `timestamp`, `expires` ) FROM {$wpdb->wc_reserved_stock} WHERE `order_id` = %d",
+				$order_id
+			)
+		);
+
+		$this->assertSame( 'success', $response['result'] );
+		$this->assertSame( OrderStatus::PENDING, wc_get_order( $order_id )->get_status() );
+		$this->assertSame( 10 * 24 * 60, (int) $hold_minutes );
+	}
+
+	/**
 	 * A 3DS card payment must not be routed into the wallet/voucher client flow when the intent's
 	 * `payment_method_types` also lists wallet/voucher methods, as happens under Optimized Checkout
 	 * Suite where the intent lists every PMC-enabled method rather than the customer's selection.
@@ -2535,6 +2634,70 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$this->assertSame( $should_save ? 'success' : 'failure', $result['result'] );
 		$this->assertCount( $should_save ? 1 : 0, WC_Payment_Tokens::get_customer_tokens( $user_id ) );
+	}
+
+	/**
+	 * The setup intent ID is posted by the browser, so it can name an intent that was never
+	 * confirmed, and the payment method lookup can fail. Neither may reach the token creation.
+	 *
+	 * @dataProvider provide_unusable_setup_intent_payment_methods
+	 * @param string|null $intent_payment_method   Payment method ID on the setup intent.
+	 * @param mixed       $payment_method_response Response to the payment method lookup.
+	 * @param int         $expected_request_count  Number of Stripe requests expected.
+	 */
+	public function test_add_payment_method_fails_without_a_supported_payment_method( $intent_payment_method, $payment_method_response, $expected_request_count ) {
+		$user_id = self::factory()->user->create();
+		update_user_option( $user_id, '_stripe_customer_id', 'cus_mock' );
+		wp_set_current_user( $user_id );
+
+		$setup_intent_mock                   = self::MOCK_CARD_SETUP_INTENT_TEMPLATE;
+		$setup_intent_mock['id']             = 'seti_mock';
+		$setup_intent_mock['customer']       = 'cus_mock';
+		$setup_intent_mock['payment_method'] = $intent_payment_method;
+
+		$this->mock_gateway->expects( $this->exactly( $expected_request_count ) )
+			->method( 'stripe_request' )
+			->willReturnCallback(
+				function ( $path ) use ( $setup_intent_mock, $payment_method_response ) {
+					if ( 'setup_intents/seti_mock' === $path ) {
+						return $this->array_to_object( $setup_intent_mock );
+					}
+
+					$this->assertSame( 'payment_methods/pm_mock', $path );
+					return $payment_method_response;
+				}
+			);
+
+		$_POST['wc-stripe-setup-intent'] = 'seti_mock';
+		try {
+			$result = $this->mock_gateway->add_payment_method();
+		} finally {
+			$_POST = [];
+		}
+
+		$this->assertSame( [ 'result' => 'failure' ], $result );
+		$this->assertCount( 0, WC_Payment_Tokens::get_customer_tokens( $user_id ) );
+	}
+
+	/**
+	 * Provides setup intents whose payment method cannot be saved.
+	 *
+	 * @return array<string, array{string|null, mixed, int}>
+	 */
+	public function provide_unusable_setup_intent_payment_methods(): array {
+		$stripe_error       = (object) [ 'error' => (object) [ 'message' => 'No such payment_method' ] ];
+		$unsupported_method = (object) [
+			'id'   => 'pm_mock',
+			'type' => 'not_a_method',
+		];
+
+		return [
+			'intent without a payment method' => [ null, null, 1 ],
+			'lookup returns a Stripe error'   => [ 'pm_mock', $stripe_error, 2 ],
+			'lookup returns a WP_Error'       => [ 'pm_mock', new WP_Error( 'stripe_api_outage', 'Unavailable' ), 2 ],
+			'lookup returns nothing'          => [ 'pm_mock', null, 2 ],
+			'type the gateway does not offer' => [ 'pm_mock', $unsupported_method, 2 ],
+		];
 	}
 
 	/**
