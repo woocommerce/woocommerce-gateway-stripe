@@ -186,4 +186,274 @@ class WC_Stripe_Logger_Test extends WP_UnitTestCase {
 			'debug'   => [ 'debug' ],
 		];
 	}
+	public function test_redaction_handles_object_properties_and_cycles_without_mutation() {
+		$data        = new class() {
+			protected $email = 'private@example.com';
+			public $child;
+		};
+		$data->child = $data;
+		$redacted    = WC_Stripe_Logger::redact_sensitive_data( $data );
+		$this->assertSame( '[REDACTED]', $redacted["\0*\0email"] );
+		$this->assertStringNotContainsString( 'private@example.com', print_r( $redacted, true ) );
+		$this->assertSame( $data, $data->child );
+		$this->assertSame( 'private@example.com', ( (array) $data )["\0*\0email"] );
+
+		$array          = [ 'email' => 'private@example.com' ];
+		$array['child'] = &$array;
+		$this->assertStringNotContainsString( 'private@example.com', print_r( WC_Stripe_Logger::redact_sensitive_data( $array ), true ) );
+		$this->assertSame( 'private@example.com', $array['email'] );
+	}
+
+	public function test_redaction_masks_non_public_card_properties_without_mutation() {
+		$card = new class() {
+			protected $number = '4242424242424242';
+			private $cvc      = '123';
+			public $brand     = 'visa';
+			public $cvc_check = 'pass';
+		};
+
+		$original                                        = (array) $card;
+		$expected                                        = $original;
+		$expected["\0*\0number"]                         = '[REDACTED]';
+		$expected[ "\0" . get_class( $card ) . "\0cvc" ] = '[REDACTED]';
+
+		$this->assertSame( [ 'card' => $expected ], WC_Stripe_Logger::redact_sensitive_data( [ 'card' => $card ] ) );
+		$this->assertSame( $original, (array) $card );
+	}
+
+	/**
+	 * @dataProvider provide_credential_masks
+	 */
+	public function test_credential_mask_compatibility( string $value, string $expected ) {
+		$this->assertSame( $expected, WC_Stripe_Logger::redact_string( $value ) );
+
+		$context = [
+			'code'          => $value,
+			'state'         => $value,
+			'_wpnonce'      => $value,
+			'client_secret' => $value,
+			'email'         => 'private@example.com',
+		];
+		$normal  = WC_Stripe_Logger::redact_sensitive_data( $context );
+		$this->assertSame( $value, $normal['code'] );
+		$this->assertSame( $value, $normal['state'] );
+		$this->assertSame( $value, $normal['_wpnonce'] );
+		$this->assertSame( $expected, $normal['client_secret'] );
+		$this->assertSame( '[REDACTED]', $normal['email'] );
+	}
+
+	public function provide_credential_masks() {
+		return [
+			'nonce'  => [ '1234567890', '123...890' ],
+			'secret' => [ 'pi_example_secret_for_confirmation', 'pi_examp...mation' ],
+			'short'  => [ '123', '[REDACTED]' ],
+		];
+	}
+
+	/**
+	 * Personal and payment details are replaced in full, credentials stay partially masked,
+	 * and the redacted copy leaves the given data untouched.
+	 *
+	 * @dataProvider provide_redact_sensitive_data_cases
+	 */
+	public function test_redact_sensitive_data_replaces_personal_data( $data, $expected ) {
+		$original = wp_json_encode( $data );
+
+		$this->assertSame( $expected, WC_Stripe_Logger::redact_sensitive_data( $data ) );
+		$this->assertSame( $original, wp_json_encode( $data ) );
+	}
+
+	public function provide_redact_sensitive_data_cases() {
+		return [
+			'form credentials'   => [
+				'client_secret=pi_example_secret_for_confirmation&amount=1000&secret_key=123',
+				'client_secret=pi_examp...mation&amount=1000&secret_key=[REDACTED]',
+			],
+			'form personal data' => [
+				'email=jenny%40example.com&amount=1000&phone=%2B15555550123&client_secret=pi_example_secret_for_confirmation',
+				'email=[REDACTED]&amount=1000&phone=[REDACTED]&client_secret=pi_examp...mation',
+			],
+			'form nested fields' => [
+				'billing_details%5Baddress%5D%5Bline1%5D=510+Townsend+St&metadata[customer_email]=jenny%40example.com',
+				'billing_details%5Baddress%5D%5Bline1%5D=[REDACTED]&metadata[customer_email]=[REDACTED]',
+			],
+			'form card fields'   => [
+				'payment_method_data%5Bcard%5D%5Bnumber%5D=4242424242424242&card[cvc]=123&card[brand]=visa&card[cvc_check]=pass&number=42',
+				'payment_method_data%5Bcard%5D%5Bnumber%5D=[REDACTED]&card[cvc]=[REDACTED]&card[brand]=visa&card[cvc_check]=pass&number=42',
+			],
+			'form repeated keys' => [
+				'email=jenny%40example.com&email=other%40example.com&currency=usd',
+				'email=[REDACTED]&email=[REDACTED]&currency=usd',
+			],
+			'form empty fields'  => [
+				'email=&card%5Bcvc%5D=&code=card_declined&state=failed',
+				'email=&card%5Bcvc%5D=&code=card_declined&state=failed',
+			],
+			'form unrelated'     => [
+				'not_email=jenny%40example.com&metadata[order_ref]=INV%2F42&amount=1000',
+				'not_email=jenny%40example.com&metadata[order_ref]=INV%2F42&amount=1000',
+			],
+			'form encoded keys'  => [
+				'%65mail=jenny%40example.com&%6Eame=Jenny+Rosen',
+				'%65mail=[REDACTED]&%6Eame=[REDACTED]',
+			],
+			'URL personal data'  => [
+				'https://example.com/?amount=1000&email=jenny%40example.com#return',
+				'https://example.com/?amount=1000&email=[REDACTED]#return',
+			],
+			'URL first field'    => [
+				'https://example.com/?client_secret=pi_example_secret_for_confirmation#return',
+				'https://example.com/?client_secret=pi_examp...mation#return',
+			],
+			'URL later field'    => [
+				'https://example.com/?amount=1000&client_secret=pi_example_secret_for_confirmation',
+				'https://example.com/?amount=1000&client_secret=pi_examp...mation',
+			],
+			'empty credential'   => [
+				'client_secret=&amount=1000',
+				'client_secret=&amount=1000',
+			],
+			'different key'      => [
+				'not_client_secret=example&amount=1000',
+				'not_client_secret=example&amount=1000',
+			],
+			'verified owner'     => [
+				(object) [
+					'id'    => 'src_example',
+					'owner' => (object) [
+						'verified_email'   => 'jenny.rosen@example.com',
+						'verified_phone'   => '+15555550123',
+						'verified_address' => (object) [
+							'line1'       => '510 Townsend St',
+							'postal_code' => '94103',
+						],
+					],
+				],
+				[
+					'id'    => 'src_example',
+					'owner' => [
+						'verified_email'   => '[REDACTED]',
+						'verified_phone'   => '[REDACTED]',
+						'verified_address' => '[REDACTED]',
+					],
+				],
+			],
+			'unverified owner'   => [
+				[
+					'id'    => 'src_example',
+					'owner' => [
+						'verified_email'   => null,
+						'verified_phone'   => null,
+						'verified_address' => null,
+					],
+				],
+				[
+					'id'    => 'src_example',
+					'owner' => [
+						'verified_email'   => null,
+						'verified_phone'   => null,
+						'verified_address' => null,
+					],
+				],
+			],
+			'scalar value'       => [
+				[
+					'id'    => 'cus_example',
+					'email' => 'jenny.rosen@example.com',
+				],
+				[
+					'id'    => 'cus_example',
+					'email' => '[REDACTED]',
+				],
+			],
+			'structured value'   => [
+				[ 'billing_details' => [ 'address' => [ 'city' => 'San Francisco' ] ] ],
+				[ 'billing_details' => '[REDACTED]' ],
+			],
+			'nested objects'     => [
+				(object) [
+					'number' => 42,
+					'card'   => (object) [
+						'number'    => '4242424242424242',
+						'cvc'       => '123',
+						'cvc_check' => 'pass',
+						'brand'     => 'visa',
+						'last4'     => '4242',
+						'exp_month' => 12,
+					],
+				],
+				[
+					'number' => 42,
+					'card'   => [
+						'number'    => '[REDACTED]',
+						'cvc'       => '[REDACTED]',
+						'cvc_check' => 'pass',
+						'brand'     => 'visa',
+						'last4'     => '[REDACTED]',
+						'exp_month' => '[REDACTED]',
+					],
+				],
+			],
+			'list of objects'    => [
+				[ 'data' => [ (object) [ 'name' => 'Jenny Rosen' ], (object) [ 'name' => null ] ] ],
+				[ 'data' => [ [ 'name' => '[REDACTED]' ], [ 'name' => null ] ] ],
+			],
+			'empty values'       => [
+				[
+					'card'     => [
+						'number' => null,
+						'cvc'    => '',
+					],
+					'phone'    => '',
+					'shipping' => null,
+					'address'  => [],
+				],
+				[
+					'card'     => [
+						'number' => null,
+						'cvc'    => '',
+					],
+					'phone'    => '',
+					'shipping' => null,
+					'address'  => [],
+				],
+			],
+			'credential and PII' => [
+				[
+					'client_secret' => 'pi_example_secret_for_confirmation',
+					'description'   => 'Name: Jenny Rosen, Guest',
+				],
+				[
+					'client_secret' => 'pi_examp...mation',
+					'description'   => '[REDACTED]',
+				],
+			],
+			'other known fields' => [
+				[
+					'id'                   => 'pm_example',
+					'tax_id'               => '000.000.000-00',
+					'dob'                  => [
+						'day'   => 1,
+						'month' => 2,
+						'year'  => 1990,
+					],
+					'cashtag'              => '$jennyrosen',
+					'verified_name'        => 'Jenny Rosen',
+					'dynamic_last4'        => '4242',
+					'shipping_address_zip' => '94103',
+					'query'                => "name:'Jenny Rosen' AND email:'jenny.rosen@example.com'",
+				],
+				[
+					'id'                   => 'pm_example',
+					'tax_id'               => '[REDACTED]',
+					'dob'                  => '[REDACTED]',
+					'cashtag'              => '[REDACTED]',
+					'verified_name'        => '[REDACTED]',
+					'dynamic_last4'        => '[REDACTED]',
+					'shipping_address_zip' => '[REDACTED]',
+					'query'                => '[REDACTED]',
+				],
+			],
+		];
+	}
 }
