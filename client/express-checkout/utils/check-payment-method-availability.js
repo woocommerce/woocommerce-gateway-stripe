@@ -177,17 +177,37 @@ export const checkPaymentMethodIsAvailable = async (
 		return false;
 	}
 
-	return checkAvailabilityWithTotals(
+	const amount = Number(
+		transformPriceWithMinorUnits(
+			cart.cartTotals.total_price,
+			cart.cartTotals.currency_minor_unit
+		)
+	);
+	const currency = cart.cartTotals.currency_code;
+	const availability = checkAvailabilityWithTotals(
 		paymentMethod,
 		api,
-		Number(
-			transformPriceWithMinorUnits(
-				cart.cartTotals.total_price,
-				cart.cartTotals.currency_minor_unit
-			)
-		),
-		cart.cartTotals.currency_code
+		amount,
+		currency
 	);
+
+	// Blocks waits for each express wallet in turn, so start the other
+	// group's probe now; otherwise its timeout only begins after this one's.
+	const [ otherGroupMethod ] = getPaymentMethodsToProbe(
+		paymentMethod === EXPRESS_PAYMENT_METHOD_SETTING_AMAZON_PAY
+			? EXPRESS_PAYMENT_METHOD_SETTING_GOOGLE_PAY
+			: EXPRESS_PAYMENT_METHOD_SETTING_AMAZON_PAY
+	);
+	if ( otherGroupMethod ) {
+		checkAvailabilityWithTotals(
+			otherGroupMethod,
+			api,
+			amount,
+			currency
+		).catch( () => false );
+	}
+
+	return availability;
 };
 
 const checkAvailabilityWithTotals = async (
