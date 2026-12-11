@@ -204,6 +204,23 @@ class WC_Stripe_Logger_Test extends WP_UnitTestCase {
 		$this->assertSame( 'private@example.com', $array['email'] );
 	}
 
+	public function test_redaction_masks_non_public_card_properties_without_mutation() {
+		$card = new class() {
+			protected $number = '4242424242424242';
+			private $cvc      = '123';
+			public $brand     = 'visa';
+			public $cvc_check = 'pass';
+		};
+
+		$original                                        = (array) $card;
+		$expected                                        = $original;
+		$expected["\0*\0number"]                         = '[REDACTED]';
+		$expected[ "\0" . get_class( $card ) . "\0cvc" ] = '[REDACTED]';
+
+		$this->assertSame( [ 'card' => $expected ], WC_Stripe_Logger::redact_sensitive_data( [ 'card' => $card ] ) );
+		$this->assertSame( $original, (array) $card );
+	}
+
 	/**
 	 * @dataProvider provide_credential_masks
 	 */

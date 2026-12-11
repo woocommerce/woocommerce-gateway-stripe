@@ -288,9 +288,10 @@ class WC_Stripe_Logger {
 					$redacted[ $key ] = self::redact_sensitive_data( $value, $depth + 1 );
 					// Scope these names to card data so unrelated numeric diagnostics remain useful.
 					if ( is_array( $redacted[ $key ] ) && is_string( $field ) && preg_match( '/(?:^card|\[card\])$/', $field ) ) {
-						foreach ( [ 'number', 'cvc' ] as $card_field ) {
-							if ( ! empty( $redacted[ $key ][ $card_field ] ) ) {
-								$redacted[ $key ][ $card_field ] = '[REDACTED]';
+						foreach ( $redacted[ $key ] as $card_key => $card_value ) {
+							$card_field = is_string( $card_key ) ? preg_replace( '/^.*\x00/', '', $card_key ) : $card_key;
+							if ( in_array( $card_field, [ 'number', 'cvc' ], true ) && ! empty( $card_value ) ) {
+								$redacted[ $key ][ $card_key ] = '[REDACTED]';
 							}
 						}
 					}
