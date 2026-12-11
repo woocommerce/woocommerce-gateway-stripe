@@ -646,6 +646,38 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * WooCommerce's own note only gives the length of the hold, so an extended one is explained.
+	 *
+	 * @param string $store_hold_minutes The store's "Hold stock (minutes)" setting.
+	 * @param int    $expected_notes     How many notes about the extended hold the order ends up with.
+	 * @dataProvider provide_stock_hold_extension_note_cases
+	 */
+	public function test_extended_stock_hold_is_explained_in_an_order_note( string $store_hold_minutes, int $expected_notes ): void {
+		update_option( 'woocommerce_hold_stock_minutes', $store_hold_minutes );
+		$order = $this->create_pending_order_for_last_unit();
+
+		wc_reserve_stock_for_order( $order );
+		$this->helper->maybe_extend_stock_hold_for_ach_microdeposit_verification( $order, $this->get_intent_awaiting_microdeposits(), WC_Stripe_Payment_Methods::ACH );
+
+		$order_notes = wp_list_pluck( wc_get_order_notes( [ 'order_id' => $order->get_id() ] ), 'content' );
+
+		$this->assertCount( $expected_notes, preg_grep( '/stock hold for this order was extended to 14400 minutes/', $order_notes ) );
+	}
+
+	/**
+	 * Data provider for `test_extended_stock_hold_is_explained_in_an_order_note`.
+	 *
+	 * @return array
+	 */
+	public function provide_stock_hold_extension_note_cases(): array {
+		return [
+			'hold is extended'                     => [ '60', 1 ],
+			'store already holds stock for longer' => [ '43200', 0 ],
+			'store does not hold stock'            => [ '', 0 ],
+		];
+	}
+
+	/**
 	 * The next checkout still gets the store's own hold.
 	 */
 	public function test_stock_hold_extension_does_not_apply_to_other_orders(): void {
@@ -688,6 +720,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		$this->assertSame( $expected_attempts, $attempts );
 		$this->assertNull( $this->get_stock_hold_minutes( $order ) );
 		$this->assertCount( 1, preg_grep( '/stock hold for this order could not be extended/', $order_notes ) );
+		$this->assertCount( 0, preg_grep( '/stock hold for this order was extended/', $order_notes ) );
 	}
 
 	/**

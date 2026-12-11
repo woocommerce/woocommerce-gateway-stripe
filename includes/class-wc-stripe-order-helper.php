@@ -1352,7 +1352,8 @@ class WC_Stripe_Order_Helper {
 			return;
 		}
 
-		$extend_hold = static function ( $store_hold_minutes ) use ( $verification_hold_minutes ) {
+		$hold_was_extended = false;
+		$extend_hold       = static function ( $store_hold_minutes ) use ( $verification_hold_minutes, &$hold_was_extended ) {
 			// Judged as the integer WooCommerce casts the filtered value to. Zero means the store does not hold stock.
 			if ( ! is_numeric( $store_hold_minutes ) || (int) $store_hold_minutes <= 0 ) {
 				return $store_hold_minutes;
@@ -1363,6 +1364,8 @@ class WC_Stripe_Order_Helper {
 				return $store_hold_minutes;
 			}
 
+			$hold_was_extended = true;
+
 			return $verification_hold_minutes;
 		};
 
@@ -1370,6 +1373,22 @@ class WC_Stripe_Order_Helper {
 
 		try {
 			$this->reserve_stock_for_order_with_retry( $order );
+
+			// WooCommerce notes the length of the hold on the order, but not the reason for it.
+			if ( $hold_was_extended ) {
+				$order->add_order_note(
+					sprintf(
+						/* translators: %d is a number of minutes. */
+						_n(
+							'The stock hold for this order was extended to %d minute while the customer verifies their bank account for ACH Direct Debit, which can take up to 10 days.',
+							'The stock hold for this order was extended to %d minutes while the customer verifies their bank account for ACH Direct Debit, which can take up to 10 days.',
+							$verification_hold_minutes,
+							'woocommerce-gateway-stripe'
+						),
+						$verification_hold_minutes
+					)
+				);
+			}
 		} catch ( Throwable $error ) {
 			// The intent is already confirmed, so the checkout must not fail over the hold.
 			// Logged as an error so it is recorded on stores that have not turned logging on.
