@@ -387,7 +387,7 @@ class WC_Stripe_Logger_Test extends WP_UnitTestCase {
 		$stripe_settings['logging'] = 'yes';
 		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
 		$home_filter = static function () {
-			return 'https://user:password@store.example:8443/wordpress/';
+			return 'https://user:password@store.example:8443/wordpress/?wc-ajax=checkout&home-secret=discard';
 		};
 		add_filter( 'home_url', $home_filter );
 		$_SERVER['HTTP_HOST']    = 'attacker.example';
@@ -401,6 +401,45 @@ class WC_Stripe_Logger_Test extends WP_UnitTestCase {
 		$this->assertSame( 'http://ref.example:8080/path', $context['referrer_url'] );
 		$this->assertStringNotContainsString( 'attacker.example', $context['request_url'] );
 		$this->assertStringNotContainsString( 'secret', $context['request_url'] . $context['referrer_url'] );
+	}
+
+	/**
+	 * @dataProvider provide_route_query_scenarios
+	 * @param string $query          Raw route query parameters.
+	 * @param string $expected_query Safe query string retained in logs.
+	 */
+	public function test_request_urls_preserve_only_known_route_parameters( string $query, string $expected_query ): void {
+		$home_filter = static function () {
+			return 'https://user:password@store.example:8443/wordpress/?wc-ajax=checkout&home-secret=discard';
+		};
+		add_filter( 'home_url', $home_filter );
+		$_SERVER['REQUEST_URI']  = '/wordpress/order%2Fdetail?' . $query . '#request-fragment';
+		$_SERVER['HTTP_REFERER'] = 'http://user:password@ref.example:8080/previous%2Fpage?' . $query . '#referrer-fragment';
+
+		$context = $this->log_and_capture_context();
+		remove_filter( 'home_url', $home_filter );
+
+		$this->assertSame( 'https://store.example:8443/wordpress/order%2Fdetail' . $expected_query, $context['request_url'] );
+		$this->assertSame( 'http://ref.example:8080/previous%2Fpage' . $expected_query, $context['referrer_url'] );
+	}
+
+	public function provide_route_query_scenarios(): array {
+		return [
+			'checkout ajax'           => [ 'wc-ajax=checkout', '?wc-ajax=checkout' ],
+			'order review ajax'       => [ 'wc-ajax=update_order_review', '?wc-ajax=update_order_review' ],
+			'create session ajax'     => [ 'wc-ajax=wc_stripe_create_checkout_session', '?wc-ajax=wc_stripe_create_checkout_session' ],
+			'update session ajax'     => [ 'wc-ajax=wc_stripe_update_checkout_session', '?wc-ajax=wc_stripe_update_checkout_session' ],
+			'create intent ajax'      => [ 'wc-ajax=wc_stripe_create_payment_intent', '?wc-ajax=wc_stripe_create_payment_intent' ],
+			'update intent ajax'      => [ 'wc-ajax=wc_stripe_update_payment_intent', '?wc-ajax=wc_stripe_update_payment_intent' ],
+			'verify intent ajax'      => [ 'wc-ajax=wc_stripe_verify_intent', '?wc-ajax=wc_stripe_verify_intent' ],
+			'wc api'                  => [ 'wc-api=wc_stripe', '?wc-api=wc_stripe' ],
+			'encoded rest route'      => [ 'rest_route=%2Fwc%2Fstore%2Fv1%2Fcheckout', '?rest_route=/wc/store/v1/checkout' ],
+			'known routes and secret' => [ 'wc-ajax=checkout&token=secret&wc-api=wc_stripe', '?wc-ajax=checkout&wc-api=wc_stripe' ],
+			'unknown route values'    => [ 'wc-ajax=other&wc-api=other&rest_route=%2Fwc%2Fstore%2Fv1%2Fcart', '' ],
+			'array values'            => [ 'wc-ajax%5B%5D=checkout&wc-api%5B%5D=wc_stripe&rest_route%5B%5D=%2Fwc%2Fstore%2Fv1%2Fcheckout', '' ],
+			'encoded injection value' => [ 'wc-ajax=checkout%26token%3Dsecret', '' ],
+			'no route query'          => [ '', '' ],
+		];
 	}
 
 	/**

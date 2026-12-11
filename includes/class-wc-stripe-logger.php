@@ -284,7 +284,7 @@ class WC_Stripe_Logger {
 
 		$home_url    = home_url( '/' );
 		$origin      = is_string( $home_url ) ? self::sanitize_log_url( $home_url, false ) : '';
-		$current_url = '' !== $origin && '' !== $uri_path ? self::sanitize_log_url( $origin . $uri_path ) : '';
+		$current_url = '' !== $origin && '' !== $uri_path ? self::sanitize_log_url( $origin . $request_uri ) : '';
 		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitize_log_url() validates and escapes URL components.
 		$referrer     = isset( $_SERVER['HTTP_REFERER'] ) && is_string( $_SERVER['HTTP_REFERER'] ) ? wp_unslash( $_SERVER['HTTP_REFERER'] ) : '';
 		$referrer_url = '' !== $referrer ? self::sanitize_log_url( $referrer ) : '';
@@ -316,8 +316,33 @@ class WC_Stripe_Logger {
 		if ( $include_path && isset( $parts['path'] ) ) {
 			$safe_url .= $parts['path'];
 		}
+		if ( $include_path && isset( $parts['query'] ) ) {
+			wp_parse_str( $parts['query'], $query_parameters );
+			$allowed_parameters = [
+				'wc-ajax'    => [
+					'checkout',
+					'update_order_review',
+					'wc_stripe_create_checkout_session',
+					'wc_stripe_update_checkout_session',
+					'wc_stripe_create_payment_intent',
+					'wc_stripe_update_payment_intent',
+					'wc_stripe_verify_intent',
+				],
+				'wc-api'     => [ 'wc_stripe' ],
+				'rest_route' => [ '/wc/store/v1/checkout' ],
+			];
+			$safe_parameters    = [];
+			foreach ( $allowed_parameters as $key => $allowed_values ) {
+				if ( isset( $query_parameters[ $key ] ) && is_string( $query_parameters[ $key ] ) && in_array( $query_parameters[ $key ], $allowed_values, true ) ) {
+					$safe_parameters[ $key ] = $query_parameters[ $key ];
+				}
+			}
+			if ( ! empty( $safe_parameters ) ) {
+				$safe_url = add_query_arg( $safe_parameters, $safe_url );
+			}
+		}
 
-		// Rebuilding from parsed components prevents credentials, query data, and fragments from reaching logs.
+		// Rebuilding drops credentials and fragments, while only recognized route parameters survive.
 		return esc_url_raw( $safe_url, [ 'http', 'https' ] );
 	}
 
