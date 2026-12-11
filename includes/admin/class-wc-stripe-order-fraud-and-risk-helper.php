@@ -90,6 +90,28 @@ abstract class WC_Stripe_Order_Fraud_And_Risk_Helper {
 	}
 
 	/**
+	 * A charge can gain fraud data after its webhook snapshot, so reload it before reading the order's flags.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order $order The order.
+	 * @return bool Whether the flags were refreshed.
+	 */
+	public static function refresh_order_fraud_and_risk_flags( WC_Order $order ): bool {
+		$charge_id = $order->get_transaction_id();
+		if ( ! is_string( $charge_id ) || '' === $charge_id ) {
+			return false;
+		}
+
+		$charge = WC_Stripe_API::retrieve( 'charges/' . rawurlencode( $charge_id ) );
+		if ( ! is_object( $charge ) || is_wp_error( $charge ) || ( $charge->id ?? null ) !== $charge_id ) {
+			return false;
+		}
+
+		self::set_order_transaction_fraud_flags( $order, $charge );
+		return true;
+	}
+
+	/**
 	 * Return an order fraud and risk flags.
 	 *
 	 * @since x.x.x
