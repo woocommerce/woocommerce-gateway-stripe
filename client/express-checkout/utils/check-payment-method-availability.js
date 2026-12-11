@@ -72,16 +72,16 @@ class ProbeErrorBoundary extends Component {
  * @param {Object} api             The WCStripeAPI instance used to load Stripe.
  * @param {Object} elementsOptions Options for the Stripe Elements group.
  * @param {Object} paymentMethods  The Express Checkout Element wallet options.
- * @return {{result: Promise<Object|null>, outcome: Promise<Object|null>}} The probe's settlements.
+ * @return {{result: Promise<Object|null>, finalResult: Promise<Object|null>}} The probe's settlements.
  */
 const probePaymentMethods = ( api, elementsOptions, paymentMethods ) => {
 	let resolveResult;
-	let resolveOutcome;
+	let resolveFinalResult;
 	const result = new Promise( ( resolve ) => {
 		resolveResult = resolve;
 	} );
-	const outcome = new Promise( ( resolve ) => {
-		resolveOutcome = resolve;
+	const finalResult = new Promise( ( resolve ) => {
+		resolveFinalResult = resolve;
 	} );
 
 	const containerEl = document.createElement( 'div' );
@@ -99,7 +99,7 @@ const probePaymentMethods = ( api, elementsOptions, paymentMethods ) => {
 		clearTimeout( abandonTimeout );
 		// No-op for callers already released by the timeout.
 		resolveResult( availablePaymentMethods );
-		resolveOutcome( availablePaymentMethods );
+		resolveFinalResult( availablePaymentMethods );
 
 		// Defer root cleanup because React may emit readiness or errors during commit.
 		setTimeout( () => {
@@ -146,7 +146,7 @@ const probePaymentMethods = ( api, elementsOptions, paymentMethods ) => {
 		failProbe();
 	}
 
-	return { result, outcome };
+	return { result, finalResult };
 };
 
 /**
@@ -249,12 +249,12 @@ const checkAvailabilityWithTotals = async (
 	}
 	const key = JSON.stringify( [ cacheOptions, paymentMethods ] );
 	if ( ! probes.has( key ) ) {
-		const { result, outcome } = probePaymentMethods(
+		const { result, finalResult } = probePaymentMethods(
 			api,
 			elementsOptions,
 			paymentMethods
 		);
-		outcome.then( ( availablePaymentMethods ) => {
+		finalResult.then( ( availablePaymentMethods ) => {
 			// An evicted or replaced probe must not touch its key's newer entry.
 			if ( probes.get( key ) !== result ) {
 				return;
