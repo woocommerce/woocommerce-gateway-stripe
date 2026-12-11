@@ -38,7 +38,7 @@ jobs:
               name: 'Checkout'
 
             - name: Setup PHP
-              uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # v2.37.2
+              uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2.40.0
               with:
                 php-version: 7.4
                 tools: composer
@@ -49,7 +49,7 @@ jobs:
               uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
               with:
                 path: ./vendor
-                key: ${{ runner.os }}-vendor-${{ hashFiles('composer.lock') }}
+                key: ${{ runner.os }}-vendor-${{ hashFiles('composer.json', 'composer.lock') }}
 
             - name: Install composer dependencies
               if: ${{ steps.composer-cache.outputs.cache-hit == false }}

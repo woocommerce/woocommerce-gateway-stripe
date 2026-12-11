@@ -29,7 +29,7 @@ class Migrate_Payment_Request_Data_To_Express_Checkout_Data_Test extends WP_Unit
 					->getMock();
 		$this->migration    = $this->getMockBuilder( Migrate_Payment_Request_Data_To_Express_Checkout_Data::class )
 					->disableOriginalConstructor()
-					->setMethods( [ 'get_gateway' ] )
+					->onlyMethods( [ 'get_gateway' ] )
 					->getMock();
 	}
 
@@ -59,5 +59,46 @@ class Migrate_Payment_Request_Data_To_Express_Checkout_Data_Test extends WP_Unit
 							}
 						);
 		$this->migration->method( 'get_gateway' )->willReturn( $this->gateway_mock );
+	}
+
+	/** @dataProvider provide_stored_express_checkout */
+	public function test_preserves_other_stored_settings( string $express_checkout ): void {
+		$before = [
+			'payment_request'                  => 'no',
+			'payment_request_button_type'      => 'buy',
+			'payment_request_button_theme'     => 'light',
+			'payment_request_button_size'      => 'large',
+			'payment_request_button_locations' => [],
+			'express_checkout'                 => $express_checkout,
+			'saved_cards'                      => 'no',
+			'merchant_extension_setting'       => 'keep',
+		];
+		delete_option( 'woocommerce_stripe_settings' );
+		add_option( 'woocommerce_stripe_settings', $before );
+		$gateway = woocommerce_gateway_stripe()->get_main_stripe_gateway();
+		$gateway->init_settings();
+		$this->assertSame( $before, get_option( 'woocommerce_stripe_settings' ) );
+
+		$expected = $before;
+		if ( '' === $express_checkout ) {
+			$expected['express_checkout']                  = 'no';
+			$expected['express_checkout_button_type']      = 'buy';
+			$expected['express_checkout_button_theme']     = 'light';
+			$expected['express_checkout_button_size']      = 'large';
+			$expected['express_checkout_button_locations'] = [];
+		}
+		$migration = new Migrate_Payment_Request_Data_To_Express_Checkout_Data();
+		$migration->maybe_migrate();
+		$this->assertSame( $expected, get_option( 'woocommerce_stripe_settings' ) );
+		$migration->maybe_migrate();
+		$this->assertSame( $expected, get_option( 'woocommerce_stripe_settings' ) );
+	}
+
+	public function provide_stored_express_checkout(): array {
+		return [
+			'empty target is migrated' => [ '' ],
+			'opt-out is preserved'     => [ 'no' ],
+			'opt-in is preserved'      => [ 'yes' ],
+		];
 	}
 }

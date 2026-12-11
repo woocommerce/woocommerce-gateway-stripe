@@ -159,6 +159,245 @@ describe( 'WCStripeAPI', () => {
 		} );
 	} );
 
+	describe( 'express checkout Store API requests', () => {
+		let apiFetch;
+		let api;
+		let request;
+		let storeApi;
+
+		const mockResponse = ( body = {}, headers = {}, status = 200 ) => {
+			const response = {
+				status,
+				headers: { get: ( name ) => headers[ name ] ?? null },
+				json: () => Promise.resolve( body ),
+			};
+			response.clone = () => response;
+			return response;
+		};
+
+		const sentHeaders = ( callIndex ) =>
+			apiFetch.mock.calls[ callIndex ][ 0 ].headers;
+
+		beforeEach( () => {
+			// Refreshed nonces live at module scope, so load fresh copies per test.
+			jest.resetModules();
+			jest.doMock( '@wordpress/api-fetch' );
+			apiFetch = require( '@wordpress/api-fetch' ).default;
+			storeApi = require( 'wcstripe/express-checkout/store-api' );
+			const IsolatedWCStripeAPI = require( '..' ).default;
+
+			global.wc_stripe_express_checkout_params = {
+				ajax_url: '/?wc-ajax=%%endpoint%%',
+				nonce: {
+					wc_store_api: 'printed_store_api_nonce',
+					wc_store_api_express_checkout: 'printed_ece_nonce',
+				},
+			};
+
+			request = jest.fn().mockResolvedValue( {
+				success: true,
+				data: {
+					clear_cart: 'fresh_clear',
+					wc_store_api: 'bundle_store_api_nonce',
+					wc_store_api_timestamp: 1700000000,
+					wc_store_api_express_checkout: 'bundle_ece_nonce',
+				},
+			} );
+			api = new IsolatedWCStripeAPI( {}, request );
+		} );
+
+		afterEach( () => {
+			jest.dontMock( '@wordpress/api-fetch' );
+			delete global.wc_stripe_express_checkout_params;
+		} );
+
+		it( 'resolves with the parsed response body', async () => {
+			apiFetch.mockResolvedValue( mockResponse( { items_count: 1 } ) );
+
+			await expect(
+				api.postToStoreApi( '/wc/store/v1/cart/add-item', { id: 1 } )
+			).resolves.toEqual( { items_count: 1 } );
+
+			expect( apiFetch ).toHaveBeenCalledWith(
+				expect.objectContaining( {
+					method: 'POST',
+					path: '/wc/store/v1/cart/add-item',
+					data: { id: 1 },
+				} )
+			);
+			expect( sentHeaders( 0 ) ).toEqual( {
+				Nonce: 'printed_store_api_nonce',
+			} );
+			// Check that we didn't fetch a new nonce, as the extra call uses up
+			// the 1 second time we have to render the express checkout modal.
+			expect( request ).not.toHaveBeenCalled();
+		} );
+
+		it( 'resolves with null for an empty response', async () => {
+			apiFetch.mockResolvedValue( mockResponse( undefined, {}, 204 ) );
+
+			await expect(
+				api.postToStoreApi( '/wc/store/v1/cart/remove-item', {} )
+			).resolves.toBeNull();
+		} );
+
+		// Callers surface `error.message` to the shopper, so a failure has to
+		// reject with the error body and not with the raw response.
+		it( 'rejects with the parsed error body', async () => {
+			apiFetch.mockRejectedValue(
+				mockResponse(
+					{
+						code: 'woocommerce_rest_cart_error',
+						message: 'Sold out',
+					},
+					{},
+					400
+				)
+			);
+
+			await expect(
+				api.postToStoreApi( '/wc/store/v1/cart/add-item', {} )
+			).rejects.toEqual( {
+				code: 'woocommerce_rest_cart_error',
+				message: 'Sold out',
+			} );
+		} );
+
+		// E.g. a proxy's HTML error page, or a PHP notice printed ahead of the
+		// JSON of an otherwise successful response.
+		it.each( [
+			[ 'an error', 502, 'mockRejectedValue' ],
+			[ 'a successful', 200, 'mockResolvedValue' ],
+		] )(
+			'rejects with a readable error when the body of %s response is not JSON',
+			async ( _label, status, settle ) => {
+				apiFetch[ settle ]( {
+					status,
+					headers: { get: () => null },
+					json: () => Promise.reject( new SyntaxError( 'bad json' ) ),
+				} );
+
+				await expect(
+					api.postToStoreApi( '/wc/store/v1/checkout', {} )
+				).rejects.toEqual( {
+					code: 'invalid_json',
+					message: 'The response is not a valid JSON response.',
+				} );
+			}
+		);
+
+		it( 'rejects with the original error when the request never got a response', async () => {
+			const offline = { code: 'fetch_error', message: 'Offline' };
+			apiFetch.mockRejectedValue( offline );
+
+			await expect(
+				api.postToStoreApi( '/wc/store/v1/checkout', {} )
+			).rejects.toBe( offline );
+		} );
+
+		// A tab left open past the nonce lifetime: the bundle memoized at the
+		// first interaction is as expired as the printed nonces.
+		it( 'recovers from a rejected nonce by refetching the bundle and retrying', async () => {
+			storeApi.setStoreApiNonceRefresher( () =>
+				api.expressCheckoutRefreshNonces()
+			);
+			request.mockResolvedValueOnce( {
+				success: true,
+				data: {
+					wc_store_api: 'expired_store_api_nonce',
+					wc_store_api_express_checkout: 'expired_ece_nonce',
+				},
+			} );
+			await api.expressCheckoutFetchNonces();
+			apiFetch
+				.mockRejectedValueOnce(
+					mockResponse(
+						{ code: 'woocommerce_rest_invalid_nonce' },
+						{ Nonce: 'rejection_nonce' },
+						403
+					)
+				)
+				.mockResolvedValueOnce( mockResponse( { order_id: 7 } ) );
+
+			await expect(
+				api.expressCheckoutECECreateOrder( { payment_method: 'x' } )
+			).resolves.toEqual( { order_id: 7 } );
+
+			expect( request ).toHaveBeenCalledTimes( 2 );
+			expect( sentHeaders( 1 ) ).toEqual( {
+				Nonce: 'bundle_store_api_nonce',
+				'X-WCSTRIPE-EXPRESS-CHECKOUT': 'true',
+				'X-WCSTRIPE-EXPRESS-CHECKOUT-NONCE': 'bundle_ece_nonce',
+			} );
+		} );
+
+		// The superseded bundle carries an express checkout nonce too, so the
+		// stale-nonce tracking can't catch it overwriting the newer one.
+		it( 'ignores the nonces of a bundle fetch that settles after a newer refresh', async () => {
+			let resolveFirstFetch;
+			request
+				.mockReturnValueOnce(
+					new Promise( ( resolve ) => {
+						resolveFirstFetch = resolve;
+					} )
+				)
+				.mockResolvedValueOnce( {
+					success: true,
+					data: {
+						wc_store_api: 'newer_store_api_nonce',
+						wc_store_api_express_checkout: 'newer_ece_nonce',
+					},
+				} );
+
+			const firstFetch = api.expressCheckoutFetchNonces();
+			const secondFetch = await api.expressCheckoutRefreshNonces();
+			resolveFirstFetch( {
+				success: true,
+				data: {
+					wc_store_api: 'older_store_api_nonce',
+					wc_store_api_express_checkout: 'older_ece_nonce',
+				},
+			} );
+
+			// Still resolves for the callers that were waiting on it.
+			await expect( firstFetch ).resolves.toEqual( {
+				wc_store_api: 'older_store_api_nonce',
+				wc_store_api_express_checkout: 'older_ece_nonce',
+			} );
+
+			expect( secondFetch ).toEqual( {
+				wc_store_api: 'newer_store_api_nonce',
+				wc_store_api_express_checkout: 'newer_ece_nonce',
+			} );
+
+			apiFetch.mockResolvedValueOnce( mockResponse( { order_id: 7 } ) );
+			await api.expressCheckoutECECreateOrder( { payment_method: 'x' } );
+
+			expect( sentHeaders( 0 ) ).toEqual( {
+				Nonce: 'newer_store_api_nonce',
+				'X-WCSTRIPE-EXPRESS-CHECKOUT': 'true',
+				'X-WCSTRIPE-EXPRESS-CHECKOUT-NONCE': 'newer_ece_nonce',
+			} );
+		} );
+
+		it( 'keeps the memo of a newer refresh when a superseded fetch fails', async () => {
+			let rejectFirstFetch;
+			request.mockReturnValueOnce(
+				new Promise( ( resolve, reject ) => {
+					rejectFirstFetch = reject;
+				} )
+			);
+
+			const firstFetch = api.expressCheckoutFetchNonces();
+			await api.expressCheckoutRefreshNonces();
+			rejectFirstFetch( new Error( 'network' ) );
+			await expect( firstFetch ).rejects.toThrow( 'network' );
+
+			await api.expressCheckoutFetchNonces();
+			expect( request ).toHaveBeenCalledTimes( 2 );
+		} );
+	} );
+
 	describe( 'checkoutSessionsUpdateSession', () => {
 		const options = {
 			ajax_url: '/?wc-ajax=%%endpoint%%',
@@ -203,6 +442,171 @@ describe( 'WCStripeAPI', () => {
 		} );
 	} );
 
+	describe( 'expressCheckoutECEPayForOrder', () => {
+		const orderDetails = ( overrides = {} ) => ( {
+			orderKey: 'wc_order_test_key',
+			billingEmail: 'jane.doe@example.com',
+			billingPhone: '+14155550123',
+			needsShipping: true,
+			shippingAddress: { first_name: 'Jane', phone: '' },
+			...overrides,
+		} );
+
+		const payForOrder = ( details, paymentData ) => {
+			const api = new WCStripeAPI( { key: 'pk_test_123', locale: 'en' } );
+			const postSpy = jest
+				.spyOn( api, 'postToStoreApi' )
+				.mockResolvedValue( {} );
+			api.expressCheckoutECEPayForOrder( 660, details, paymentData );
+			return postSpy.mock.calls[ 0 ];
+		};
+
+		// The Store API order-pay route replaces the order's saved billing address
+		// with this payload before validating it, so an empty phone from a wallet
+		// sheet that never asked for one would wipe the order's saved phone.
+		it( "falls back to the order's saved billing phone when the wallet returned none", () => {
+			const [ , payload ] = payForOrder( orderDetails(), {
+				billing_address: { first_name: 'Jane', phone: '' },
+			} );
+
+			expect( payload.billing_address.phone ).toBe( '+14155550123' );
+		} );
+
+		it( 'keeps the wallet-provided phone over the saved one', () => {
+			const [ , payload ] = payForOrder( orderDetails(), {
+				billing_address: { first_name: 'Jane', phone: '+19998887777' },
+			} );
+
+			expect( payload.billing_address.phone ).toBe( '+19998887777' );
+		} );
+
+		it( 'leaves the phone empty when the order has none saved either', () => {
+			const [ , payload ] = payForOrder(
+				orderDetails( { billingPhone: '' } ),
+				{ billing_address: { first_name: 'Jane', phone: '' } }
+			);
+
+			expect( payload.billing_address.phone ).toBe( '' );
+		} );
+
+		// The pay-for-order sheet never collects shipping, so the wallet's
+		// synthesized shipping address is empty and must not overwrite the
+		// order's saved one. Its phone is then backfilled from billing, since
+		// the route validates it with the same requiredness — mirroring
+		// cart/checkout, which send one wallet phone for both.
+		it( "replaces the shipping address with the order's saved one, backfilling its phone", () => {
+			const [ , payload ] = payForOrder( orderDetails(), {
+				billing_address: { first_name: 'Jane', phone: '' },
+				shipping_address: { first_name: 'Wallet' },
+			} );
+
+			expect( payload.shipping_address ).toEqual( {
+				first_name: 'Jane',
+				phone: '+14155550123',
+			} );
+		} );
+
+		it( 'keeps the saved shipping phone when the order has one', () => {
+			const [ , payload ] = payForOrder(
+				orderDetails( {
+					shippingAddress: {
+						first_name: 'Jane',
+						phone: '+12223334444',
+					},
+				} ),
+				{
+					billing_address: { first_name: 'Jane', phone: '' },
+				}
+			);
+
+			expect( payload.shipping_address.phone ).toBe( '+12223334444' );
+		} );
+
+		it( 'backfills the shipping phone from a wallet-provided billing phone', () => {
+			const [ , payload ] = payForOrder(
+				orderDetails( { billingPhone: '' } ),
+				{
+					billing_address: {
+						first_name: 'Jane',
+						phone: '+19998887777',
+					},
+				}
+			);
+
+			expect( payload.shipping_address.phone ).toBe( '+19998887777' );
+		} );
+
+		// A virtual/downloadable order carries an all-empty shipping address
+		// and the order-pay route skips shipping validation for it, so
+		// backfilling a phone would send a lone-phone "address" for no reason.
+		it( 'passes the shipping address through untouched when the order needs no shipping', () => {
+			const emptyShippingAddress = {
+				first_name: '',
+				last_name: '',
+				address_1: '',
+				city: '',
+				country: '',
+				postcode: '',
+				phone: '',
+			};
+			const [ , payload ] = payForOrder(
+				orderDetails( {
+					needsShipping: false,
+					shippingAddress: emptyShippingAddress,
+				} ),
+				{ billing_address: { first_name: 'Jane', phone: '' } }
+			);
+
+			expect( payload.shipping_address ).toEqual( emptyShippingAddress );
+		} );
+
+		// A shippable order with no saved shipping address localizes an
+		// all-empty address, and the route persists submitted addresses even
+		// when validation then fails the payment — so no phone may be
+		// fabricated onto it.
+		it( 'passes an all-empty shipping address through untouched even when the order needs shipping', () => {
+			const emptyShippingAddress = {
+				first_name: '',
+				last_name: '',
+				address_1: '',
+				city: '',
+				country: '',
+				postcode: '',
+				phone: '',
+			};
+			const [ , payload ] = payForOrder(
+				orderDetails( { shippingAddress: emptyShippingAddress } ),
+				{ billing_address: { first_name: 'Jane', phone: '' } }
+			);
+
+			expect( payload.shipping_address ).toEqual( emptyShippingAddress );
+		} );
+
+		it( 'leaves absent addresses untouched instead of fabricating phone-only ones', () => {
+			const [ , payload ] = payForOrder(
+				orderDetails( { shippingAddress: undefined } ),
+				{}
+			);
+
+			expect( payload.billing_address ).toBeUndefined();
+			expect( payload.shipping_address ).toBeUndefined();
+		} );
+
+		it( "does not mutate the caller's payment data", () => {
+			const paymentData = {
+				billing_address: { first_name: 'Jane', phone: '' },
+				shipping_address: { first_name: 'Wallet' },
+			};
+
+			payForOrder( orderDetails(), paymentData );
+
+			expect( paymentData ).toEqual( {
+				billing_address: { first_name: 'Jane', phone: '' },
+				shipping_address: { first_name: 'Wallet' },
+			} );
+		} );
+	} );
+
 	describe( 'createIntent', () => {
 		it( 'includes the order key in the PaymentIntent AJAX request', async () => {
 			const request = jest.fn().mockResolvedValue( {
@@ -236,6 +640,111 @@ describe( 'WCStripeAPI', () => {
 					_ajax_nonce: 'nonce_123',
 				}
 			);
+		} );
+	} );
+
+	describe( 'confirmIntent', () => {
+		const returnUrl = `${ window.location.origin }/checkout/order-received/123/?key=wc_order_abc&order_id=123&wc_payment_method=stripe&_wpnonce=n1`;
+
+		const setUp = () => {
+			const stripe = {
+				confirmPayment: jest.fn().mockResolvedValue( {
+					paymentIntent: { id: 'pi_test' },
+				} ),
+				confirmSetup: jest.fn().mockResolvedValue( {
+					setupIntent: { id: 'seti_test' },
+				} ),
+			};
+			const request = jest.fn().mockResolvedValue( {
+				success: true,
+				data: { return_url: 'https://example.com/thank-you' },
+			} );
+			const api = new WCStripeAPI(
+				{ ajax_url: '/?wc-ajax=%%endpoint%%' },
+				request
+			);
+			jest.spyOn( api, 'getStripe' ).mockReturnValue( stripe );
+
+			return { api, stripe };
+		};
+
+		it.each( [
+			[
+				'payment intent with a return URL',
+				'#wc-stripe-confirm-pi:123:pi_test_secret_abc:nonce1',
+				returnUrl,
+				'confirmPayment',
+				{ return_url: returnUrl },
+			],
+			[
+				'setup intent with a return URL',
+				'#wc-stripe-confirm-si:123:seti_test_secret_abc:nonce1',
+				returnUrl,
+				'confirmSetup',
+				{ return_url: returnUrl },
+			],
+			[
+				'full page URL with a return URL',
+				'https://example.com/checkout/#wc-stripe-confirm-pi:123:pi_test_secret_abc:nonce1',
+				returnUrl,
+				'confirmPayment',
+				{ return_url: returnUrl },
+			],
+			[
+				'payment intent without a return URL',
+				'#wc-stripe-confirm-pi:123:pi_test_secret_abc:nonce1',
+				undefined,
+				'confirmPayment',
+				undefined,
+			],
+			[
+				'payment intent with a return URL on another origin',
+				'#wc-stripe-confirm-pi:123:pi_test_secret_abc:nonce1',
+				'https://attacker.example/phish',
+				'confirmPayment',
+				undefined,
+			],
+		] )(
+			'confirms a %s',
+			async (
+				_,
+				redirectUrl,
+				givenReturnUrl,
+				confirmMethod,
+				confirmParams
+			) => {
+				const { api, stripe } = setUp();
+
+				const { request } = api.confirmIntent(
+					redirectUrl,
+					null,
+					givenReturnUrl
+				);
+
+				await expect( request ).resolves.toBe(
+					'https://example.com/thank-you'
+				);
+				expect( stripe[ confirmMethod ] ).toHaveBeenCalledTimes( 1 );
+				const [ args ] = stripe[ confirmMethod ].mock.calls[ 0 ];
+				expect( args.clientSecret ).toBe(
+					redirectUrl.split( ':' ).slice( -2 )[ 0 ]
+				);
+				expect( args.redirect ).toBe( 'if_required' );
+				expect( args.confirmParams ).toEqual( confirmParams );
+			}
+		);
+
+		it( 'returns true when there is no intent to confirm', () => {
+			const { api, stripe } = setUp();
+
+			expect(
+				api.confirmIntent(
+					'https://example.com/thank-you',
+					null,
+					returnUrl
+				)
+			).toBe( true );
+			expect( stripe.confirmPayment ).not.toHaveBeenCalled();
 		} );
 	} );
 } );

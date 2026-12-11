@@ -93,12 +93,6 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 						'enum'              => array_keys( $form_fields['optimized_checkout_layout']['options'] ?? [] ),
 						'validate_callback' => 'rest_validate_request_arg',
 					],
-					'amazon_pay_button_size'                => [
-						'description'       => __( 'Express checkout button sizes.', 'woocommerce-gateway-stripe' ),
-						'type'              => 'string',
-						'enum'              => array_keys( $form_fields['amazon_pay_button_size']['options'] ?? [] ),
-						'validate_callback' => 'rest_validate_request_arg',
-					],
 					'amazon_pay_button_locations'           => [
 						'description'       => __( 'Express checkout locations that should be enabled.', 'woocommerce-gateway-stripe' ),
 						'type'              => 'array',
@@ -108,12 +102,6 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 						],
 						'validate_callback' => 'rest_validate_request_arg',
 					],
-					'link_button_size'                      => [
-						'description'       => __( 'Link by Stripe button size.', 'woocommerce-gateway-stripe' ),
-						'type'              => 'string',
-						'enum'              => array_keys( $form_fields['link_button_size']['options'] ?? [] ),
-						'validate_callback' => 'rest_validate_request_arg',
-					],
 					'link_button_locations'                 => [
 						'description'       => __( 'Link by Stripe button locations that should be enabled.', 'woocommerce-gateway-stripe' ),
 						'type'              => 'array',
@@ -121,6 +109,39 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 							'type' => 'string',
 							'enum' => array_keys( $form_fields['link_button_locations']['options'] ?? [] ),
 						],
+						'validate_callback' => 'rest_validate_request_arg',
+					],
+					'is_apple_pay_enabled'                  => [
+						'description'       => __( 'Apple Pay enabled. Honored when uses_wallet_fields is true or the combined enable field is absent. With sync enabled, also requires enabled_payment_method_ids and is_upe_enabled.', 'woocommerce-gateway-stripe' ),
+						'type'              => 'boolean',
+						'validate_callback' => 'rest_validate_request_arg',
+					],
+					'apple_pay_button_locations'            => [
+						'description'       => __( 'Apple Pay locations. Honored when uses_wallet_fields is true or the combined locations field is absent.', 'woocommerce-gateway-stripe' ),
+						'type'              => 'array',
+						'items'             => [
+							'type' => 'string',
+							'enum' => array_keys( $form_fields['express_checkout_button_locations']['options'] ?? [] ),
+						],
+						'validate_callback' => 'rest_validate_request_arg',
+					],
+					'is_google_pay_enabled'                 => [
+						'description'       => __( 'Google Pay enabled. Honored when uses_wallet_fields is true or the combined enable field is absent. With sync enabled, also requires enabled_payment_method_ids and is_upe_enabled.', 'woocommerce-gateway-stripe' ),
+						'type'              => 'boolean',
+						'validate_callback' => 'rest_validate_request_arg',
+					],
+					'google_pay_button_locations'           => [
+						'description'       => __( 'Google Pay locations. Honored when uses_wallet_fields is true or the combined locations field is absent.', 'woocommerce-gateway-stripe' ),
+						'type'              => 'array',
+						'items'             => [
+							'type' => 'string',
+							'enum' => array_keys( $form_fields['express_checkout_button_locations']['options'] ?? [] ),
+						],
+						'validate_callback' => 'rest_validate_request_arg',
+					],
+					'uses_wallet_fields'                    => [
+						'description'       => __( 'Use individual wallet settings instead of combined compatibility fields.', 'woocommerce-gateway-stripe' ),
+						'type'              => 'boolean',
 						'validate_callback' => 'rest_validate_request_arg',
 					],
 					'is_express_checkout_enabled'           => [
@@ -140,10 +161,48 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 						'enum'              => array_keys( $form_fields['express_checkout_button_theme']['options'] ),
 						'validate_callback' => 'rest_validate_request_arg',
 					],
+					'apple_pay_button_type'                 => [
+						'description'       => __( 'Apple Pay button label.', 'woocommerce-gateway-stripe' ),
+						'type'              => 'string',
+						'enum'              => array_keys( $form_fields['express_checkout_button_type']['options'] ),
+						'validate_callback' => 'rest_validate_request_arg',
+					],
+					'apple_pay_button_theme'                => [
+						'description'       => __( 'Apple Pay button theme.', 'woocommerce-gateway-stripe' ),
+						'type'              => 'string',
+						'enum'              => array_keys( $form_fields['express_checkout_button_theme']['options'] ),
+						'validate_callback' => 'rest_validate_request_arg',
+					],
+					'google_pay_button_type'                => [
+						'description'       => __( 'Google Pay button label.', 'woocommerce-gateway-stripe' ),
+						'type'              => 'string',
+						'enum'              => array_keys( $form_fields['express_checkout_button_type']['options'] ),
+						'validate_callback' => 'rest_validate_request_arg',
+					],
+					'google_pay_button_theme'               => [
+						'description'       => __( 'Google Pay button theme.', 'woocommerce-gateway-stripe' ),
+						'type'              => 'string',
+						'enum'              => array_keys( $form_fields['express_checkout_button_theme']['options'] ),
+						'validate_callback' => 'rest_validate_request_arg',
+					],
 					'express_checkout_button_size'          => [
 						'description'       => __( 'Express checkout button sizes.', 'woocommerce-gateway-stripe' ),
 						'type'              => 'string',
 						// it can happen that `$form_fields['express_checkout_button_size']` is empty (in tests) - fixing temporarily.
+						'enum'              => array_keys( isset( $form_fields['express_checkout_button_size']['options'] ) ? $form_fields['express_checkout_button_size']['options'] : [] ),
+						'validate_callback' => 'rest_validate_request_arg',
+					],
+					// Deprecated aliases for `express_checkout_button_size`, kept so
+					// pre-unification clients can still update the (now shared) size.
+					'link_button_size'                      => [
+						'description'       => __( 'Deprecated alias of express_checkout_button_size.', 'woocommerce-gateway-stripe' ),
+						'type'              => 'string',
+						'enum'              => array_keys( isset( $form_fields['express_checkout_button_size']['options'] ) ? $form_fields['express_checkout_button_size']['options'] : [] ),
+						'validate_callback' => 'rest_validate_request_arg',
+					],
+					'amazon_pay_button_size'                => [
+						'description'       => __( 'Deprecated alias of express_checkout_button_size.', 'woocommerce-gateway-stripe' ),
+						'type'              => 'string',
 						'enum'              => array_keys( isset( $form_fields['express_checkout_button_size']['options'] ) ? $form_fields['express_checkout_button_size']['options'] : [] ),
 						'validate_callback' => 'rest_validate_request_arg',
 					],
@@ -248,6 +307,11 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 		$available_payment_method_ids = $this->gateway->get_upe_available_payment_methods();
 		$ordered_payment_method_ids   = WC_Stripe_Helper::get_upe_ordered_payment_method_ids( $this->gateway );
 
+		// Derives the per-method button locations from the unified map, keeping the flat-array response contract.
+		$express_checkout_helper = new WC_Stripe_Express_Checkout_Helper();
+		$button_type             = $this->gateway->get_validated_option( 'express_checkout_button_type' );
+		$button_theme            = $this->gateway->get_validated_option( 'express_checkout_button_theme' );
+
 		return new WP_REST_Response(
 			[
 				/* Settings > General */
@@ -264,15 +328,24 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 					)
 				), // exclude Amazon Pay and Link from this list as they are express methods only.
 				/* Settings > Express checkouts */
-				'amazon_pay_button_size'                => $this->gateway->get_validated_option( 'amazon_pay_button_size' ),
-				'amazon_pay_button_locations'           => $this->gateway->get_validated_option( 'amazon_pay_button_locations' ),
-				'link_button_size'                      => $this->gateway->get_validated_option( 'link_button_size' ),
-				'link_button_locations'                 => $this->gateway->get_validated_option( 'link_button_locations' ),
+				'amazon_pay_button_locations'           => $express_checkout_helper->get_button_locations( 'amazon_pay' ),
+				'link_button_locations'                 => $express_checkout_helper->get_button_locations( 'link' ),
 				'is_express_checkout_enabled'           => $this->gateway->is_express_checkout_enabled(),
-				'express_checkout_button_type'          => $this->gateway->get_validated_option( 'express_checkout_button_type' ),
-				'express_checkout_button_theme'         => $this->gateway->get_validated_option( 'express_checkout_button_theme' ),
+				'is_apple_pay_enabled'                  => $this->gateway->is_apple_pay_enabled(),
+				'is_google_pay_enabled'                 => $this->gateway->is_google_pay_enabled(),
+				'apple_pay_button_locations'            => $express_checkout_helper->get_button_locations( 'apple_pay' ),
+				'google_pay_button_locations'           => $express_checkout_helper->get_button_locations( 'google_pay' ),
+				'express_checkout_button_type'          => $button_type,
+				'express_checkout_button_theme'         => $button_theme,
+				'apple_pay_button_type'                 => $express_checkout_helper->get_wallet_button_setting( 'apple_pay', 'type' ) ?? $button_type,
+				'apple_pay_button_theme'                => $express_checkout_helper->get_wallet_button_setting( 'apple_pay', 'theme' ) ?? $button_theme,
+				'google_pay_button_type'                => $express_checkout_helper->get_wallet_button_setting( 'google_pay', 'type' ) ?? $button_type,
+				'google_pay_button_theme'               => $express_checkout_helper->get_wallet_button_setting( 'google_pay', 'theme' ) ?? $button_theme,
 				'express_checkout_button_size'          => $this->gateway->get_validated_option( 'express_checkout_button_size' ),
-				'express_checkout_button_locations'     => $this->gateway->get_validated_option( 'express_checkout_button_locations' ),
+				// Deprecated aliases: per-method sizes collapsed into the shared size.
+				'link_button_size'                      => $this->gateway->get_validated_option( 'express_checkout_button_size' ),
+				'amazon_pay_button_size'                => $this->gateway->get_validated_option( 'express_checkout_button_size' ),
+				'express_checkout_button_locations'     => $express_checkout_helper->get_button_locations( 'apple_pay_google_pay' ),
 
 				/* Settings > Payments & transactions */
 				'is_manual_capture_enabled'             => ! $this->gateway->is_automatic_capture_enabled(),
@@ -303,7 +376,6 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 	public function update_settings( WP_REST_Request $request ) {
 		/* Settings > General */
 		$this->update_is_stripe_enabled( $request );
-		$this->update_is_test_mode_enabled( $request );
 
 		/* Settings > Payments accepted on checkout + Express checkouts */
 		$payment_method_ids_to_enable  = $this->get_payment_method_ids_to_enable( $request );
@@ -311,11 +383,21 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 		$update_payment_methods_result = $this->update_enabled_payment_methods( $payment_method_ids_to_enable, $is_upe_enabled );
 		if ( ! WC_Stripe_Payment_Method_Configurations::is_enabled() ) {
 			// We need to update a separate setting for legacy checkout.
-			$this->update_is_express_checkout_enabled_for_legacy_checkout( $request );
+			if ( $this->uses_wallet_fields( $request, 'is_express_checkout_enabled' ) ) {
+				$this->update_wallet_enabled_settings( $request );
+			} else {
+				$this->update_is_express_checkout_enabled_for_legacy_checkout( $request );
+			}
 		}
+		// Ensure we update the test mode flag after the payment methods are updated.
+		// The current UI shows payment methods and test mode in different UI pages,
+		// but the client code bundles all updates in a single API call.
+		// This code therefore ensures that we apply mode-specific payment method updates before we switch the mode,
+		// as the client code presumably loaded the payment method details using the current, pre-change mode.
+		$this->update_is_test_mode_enabled( $request );
+
 		$this->update_express_checkout_settings( $request );
-		$this->update_amazon_pay_settings( $request );
-		$this->update_link_settings( $request );
+		$this->update_express_checkout_button_locations( $request );
 
 		/* Settings > Payments & transactions */
 		$this->update_is_manual_capture_enabled( $request );
@@ -352,18 +434,15 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 			return null;
 		}
 
-		$is_upe_enabled              = $request->get_param( 'is_upe_enabled' );
-		$is_express_checkout_enabled = $request->get_param( 'is_express_checkout_enabled' );
+		$is_upe_enabled = $request->get_param( 'is_upe_enabled' );
 
-		// Card is required for Apple Pay and Google Pay.
-		if ( $is_upe_enabled &&
-			$is_express_checkout_enabled &&
-			in_array( WC_Stripe_Payment_Methods::CARD, $payment_method_ids_to_enable, true )
-		) {
-			$payment_method_ids_to_enable = array_merge(
-				$payment_method_ids_to_enable,
-				[ WC_Stripe_Payment_Methods::APPLE_PAY, WC_Stripe_Payment_Methods::GOOGLE_PAY ]
-			);
+		// Card is required for both wallets, even when a partial request carries their current selection.
+		if ( $is_upe_enabled && in_array( WC_Stripe_Payment_Methods::CARD, $payment_method_ids_to_enable, true ) ) {
+			foreach ( $this->get_wallet_enable_targets( $request ) as $wallet => $enabled ) {
+				if ( $enabled ) {
+					$payment_method_ids_to_enable[] = $wallet;
+				}
+			}
 		}
 
 		// Amazon Pay cannot be enabled when taxes are based on the customer billing address.
@@ -377,6 +456,58 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 		}
 
 		return $payment_method_ids_to_enable;
+	}
+
+	private function uses_wallet_fields( WP_REST_Request $request, string $legacy_field ): bool {
+		// Older clients echo every GET field, so presence of a wallet value is not proof of an edit.
+		return true === $request->get_param( 'uses_wallet_fields' ) || null === $request->get_param( $legacy_field );
+	}
+
+	private function get_wallet_enable_targets( WP_REST_Request $request ): array {
+		$current = [
+			'apple_pay'  => $this->gateway->is_apple_pay_enabled(),
+			'google_pay' => $this->gateway->is_google_pay_enabled(),
+		];
+		if ( ! $this->uses_wallet_fields( $request, 'is_express_checkout_enabled' ) ) {
+			if ( ! $request->get_param( 'is_express_checkout_enabled' ) ) {
+				return [
+					'apple_pay'  => false,
+					'google_pay' => false,
+				];
+			}
+			return array_filter( $current ) ? $current : [
+				'apple_pay'  => true,
+				'google_pay' => true,
+			];
+		}
+		foreach ( $current as $wallet => $enabled ) {
+			$current[ $wallet ] = $request->get_param( 'is_' . $wallet . '_enabled' ) ?? $enabled;
+		}
+		return $current;
+	}
+
+	private function update_wallet_enabled_settings( WP_REST_Request $request ): void {
+		if ( null === $request->get_param( 'is_apple_pay_enabled' ) && null === $request->get_param( 'is_google_pay_enabled' ) ) {
+			return;
+		}
+		$current = [
+			'apple_pay'  => $this->gateway->is_apple_pay_enabled(),
+			'google_pay' => $this->gateway->is_google_pay_enabled(),
+		];
+		$targets = $this->get_wallet_enable_targets( $request );
+		if ( $targets === $current ) {
+			return;
+		}
+		$settings = WC_Stripe::get_instance()->get_settings();
+		$is_split = in_array( $settings['apple_pay_enabled'] ?? null, [ 'yes', 'no' ], true ) && in_array( $settings['google_pay_enabled'] ?? null, [ 'yes', 'no' ], true );
+		if ( $is_split || $targets['apple_pay'] !== $targets['google_pay'] ) {
+			foreach ( $targets as $wallet => $enabled ) {
+				$settings[ $wallet . '_enabled' ] = $enabled ? 'yes' : 'no';
+			}
+		}
+		$settings['express_checkout'] = array_filter( $targets ) ? 'yes' : 'no';
+		WC_Stripe::get_instance()->update_settings( $settings );
+		$this->gateway->init_settings();
 	}
 
 	/**
@@ -428,7 +559,7 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 	 *
 	 * @return void
 	 */
-	private function update_is_test_mode_enabled( WP_REST_Request $request ) {
+	private function update_is_test_mode_enabled( WP_REST_Request $request ): void {
 		$is_test_mode_enabled = $request->get_param( 'is_test_mode_enabled' );
 
 		if ( null === $is_test_mode_enabled ) {
@@ -445,7 +576,15 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 			return;
 		}
 
+		// If the new value matches the existing mode, we don't need to update.
+		if ( WC_Stripe_Mode::is_test() === (bool) $is_test_mode_enabled ) {
+			return;
+		}
+
 		$this->gateway->update_option( 'testmode', $is_test_mode_enabled ? 'yes' : 'no' );
+
+		// Ensure we clear the PMC in-memory cache after switching the mode.
+		WC_Stripe_Payment_Method_Configurations::clear_in_memory_payment_method_configuration_cache();
 	}
 
 	/**
@@ -585,41 +724,51 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 	}
 
 	/**
-	 * Updates appearance attributes of the Amazon Pay button.
+	 * Saves the express checkout button locations.
 	 *
-	 * @param WP_REST_Request $request Request object.
+	 * The UI edits one map, but each method keeps its own option so a rollback to a
+	 * version that reads the per-method options still sees the merchant's choices.
 	 *
+	 * @param WP_REST_Request $request Full data about the request.
 	 * @return void
 	 */
-	private function update_amazon_pay_settings( WP_REST_Request $request ) {
-		$attributes = [ 'amazon_pay_button_size', 'amazon_pay_button_locations' ];
-
-		foreach ( $attributes as $attribute ) {
-			if ( null === $request->get_param( $attribute ) ) {
+	private function update_express_checkout_button_locations( WP_REST_Request $request ): void {
+		$uses_wallet_fields = $this->uses_wallet_fields( $request, 'express_checkout_button_locations' );
+		if ( $uses_wallet_fields ) {
+			$this->update_wallet_locations( $request );
+		}
+		foreach ( WC_Stripe_Express_Checkout_Helper::get_button_location_option_keys() as $option_key ) {
+			if ( $uses_wallet_fields && 'express_checkout_button_locations' === $option_key ) {
 				continue;
 			}
-
-			$this->gateway->update_validated_option( $attribute, $request->get_param( $attribute ) );
+			$value = $request->get_param( $option_key );
+			if ( null === $value ) {
+				continue;
+			}
+			$this->gateway->update_validated_option( $option_key, array_values( (array) $value ) );
 		}
 	}
 
-	/**
-	 * Updates appearance attributes of the Link by Stripe button.
-	 *
-	 * @param WP_REST_Request $request Request object.
-	 *
-	 * @return void
-	 */
-	private function update_link_settings( WP_REST_Request $request ) {
-		$attributes = [ 'link_button_size', 'link_button_locations' ];
-
-		foreach ( $attributes as $attribute ) {
-			if ( null === $request->get_param( $attribute ) ) {
-				continue;
-			}
-
-			$this->gateway->update_validated_option( $attribute, $request->get_param( $attribute ) );
+	private function update_wallet_locations( WP_REST_Request $request ): void {
+		if ( null === $request->get_param( 'apple_pay_button_locations' ) && null === $request->get_param( 'google_pay_button_locations' ) ) {
+			return;
 		}
+		$helper  = new WC_Stripe_Express_Checkout_Helper();
+		$targets = [];
+		$changed = false;
+		foreach ( [ 'apple_pay', 'google_pay' ] as $wallet ) {
+			$current                                  = $helper->get_button_locations( $wallet );
+			$target                                   = $request->get_param( $wallet . '_button_locations' ) ?? $current;
+			$target                                   = array_values( array_unique( $target ) );
+			$targets[ $wallet . '_button_locations' ] = $target;
+			$changed                                  = $changed || array_diff( $target, $current ) || array_diff( $current, $target );
+		}
+		if ( ! $changed ) {
+			return;
+		}
+		$targets['express_checkout_button_locations'] = array_values( array_unique( array_merge( $targets['apple_pay_button_locations'], $targets['google_pay_button_locations'] ) ) );
+		WC_Stripe::get_instance()->update_settings( array_merge( WC_Stripe::get_instance()->get_settings(), $targets ) );
+		$this->gateway->init_settings();
 	}
 
 	/**
@@ -630,20 +779,50 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 	 * @return void
 	 */
 	private function update_express_checkout_settings( WP_REST_Request $request ) {
-		$attributes = [
-			'express_checkout_button_type'      => 'express_checkout_button_type',
-			'express_checkout_button_size'      => 'express_checkout_button_size',
-			'express_checkout_button_theme'     => 'express_checkout_button_theme',
-			'express_checkout_button_locations' => 'express_checkout_button_locations',
-		];
+		$helper = new WC_Stripe_Express_Checkout_Helper();
 
-		foreach ( $attributes as $request_key => $attribute ) {
-			if ( null === $request->get_param( $request_key ) ) {
-				continue;
+		foreach ( [ 'type', 'theme' ] as $attribute ) {
+			$settings           = WC_Stripe::get_instance()->get_settings();
+			$legacy_key         = 'express_checkout_button_' . $attribute;
+			$legacy_value       = $this->gateway->get_validated_option( $legacy_key );
+			$uses_wallet_fields = $this->uses_wallet_fields( $request, $legacy_key );
+			if ( $uses_wallet_fields ) {
+				foreach ( [ 'apple_pay', 'google_pay' ] as $wallet ) {
+					$key     = $wallet . '_button_' . $attribute;
+					$value   = $request->get_param( $key );
+					$current = $helper->get_wallet_button_setting( $wallet, $attribute ) ?? $legacy_value;
+					// Full-object saves echo inherited values; only an actual edit should create an override.
+					if ( null !== $value && $value !== $current ) {
+						$settings[ $key ] = $value;
+					}
+				}
+			} elseif ( $request->get_param( $legacy_key ) !== $legacy_value ) {
+				// An older client deliberately changing the shared value must still change both wallets.
+				unset( $settings[ 'apple_pay_button_' . $attribute ], $settings[ 'google_pay_button_' . $attribute ] );
 			}
 
-			$value = $request->get_param( $request_key );
-			$this->gateway->update_validated_option( $attribute, $value );
+			if ( WC_Stripe::get_instance()->get_settings() !== $settings ) {
+				WC_Stripe::get_instance()->update_settings( $settings );
+				$this->gateway->init_settings();
+			}
+			if ( ! $uses_wallet_fields ) {
+				$this->gateway->update_validated_option( $legacy_key, $request->get_param( $legacy_key ) );
+			}
+		}
+
+		// Deprecated aliases: pre-unification clients may still send a per-method
+		// size. They update the shared size, but the shared parameter wins.
+		$size = $request->get_param( 'express_checkout_button_size' )
+			?? $request->get_param( 'link_button_size' )
+			?? $request->get_param( 'amazon_pay_button_size' );
+		if ( null === $size ) {
+			return;
+		}
+
+		// The per-method size options are no longer read, but they are kept in step with
+		// the shared size so a rollback to a version that reads them shows the same size.
+		foreach ( [ 'express_checkout_button_size', 'link_button_size', 'amazon_pay_button_size' ] as $option_key ) {
+			$this->gateway->update_validated_option( $option_key, $size );
 		}
 	}
 
@@ -655,10 +834,14 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 	 * @return void
 	 */
 	private function update_oc_settings( WP_REST_Request $request ) {
-		$attributes = [
+		$attributes            = [
 			'is_oc_enabled' => 'optimized_checkout_element',
 			'is_ap_enabled' => 'adaptive_pricing',
 			'oc_layout'     => 'optimized_checkout_layout',
+		];
+		$tracks_event_prefixes = [
+			'is_oc_enabled' => 'wcstripe_oc',
+			'is_ap_enabled' => 'wcstripe_ap',
 		];
 		foreach ( $attributes as $request_key => $attribute ) {
 			$value = $request->get_param( $request_key );
@@ -674,14 +857,13 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 			$current_value = $this->gateway->get_option( $attribute );
 
 			$this->gateway->update_validated_option( $attribute, $value );
+			// Saving OC/AP can synchronously replace webhook credentials; reload them before the next gateway save.
+			$this->gateway->init_settings();
 
-			if ( 'is_oc_enabled' === $request_key && $value !== $current_value ) {
+			if ( isset( $tracks_event_prefixes[ $request_key ] ) && $value !== $current_value && function_exists( 'wc_admin_record_tracks_event' ) ) {
 				wc_admin_record_tracks_event(
-					$value ? 'wcstripe_oc_enabled' : 'wcstripe_oc_disabled',
-					[
-						'test_mode' => WC_Stripe_Mode::is_test() ? 1 : 0,
-						'source'    => 'settings_rest_api',
-					]
+					$tracks_event_prefixes[ $request_key ] . ( 'yes' === $value ? '_enabled' : '_disabled' ),
+					WC_Stripe_Tracks::add_default_event_properties( [ 'source' => 'settings_rest_api' ] )
 				);
 			}
 		}
@@ -770,47 +952,5 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 		WC_Stripe_Helper::move_stripe_gateways_to_top_in_woocommerce_gateway_order();
 
 		return new WP_REST_Response( [ 'result' => 'Stripe moved to first position' ], 200 );
-	}
-
-	/**
-	 * Record tracks events for each payment method that was enabled or disabled.
-	 *
-	 * @param array $enabled_methods An array of payment method ids that were enabled.
-	 * @param array $disabled_methods An array of payment method ids that were disabled.
-	 *
-	 * @return void
-	 */
-	private function record_payment_method_settings_event( $enabled_methods, $disabled_methods ) {
-		if ( ! function_exists( 'wc_admin_record_tracks_event' ) ) {
-			return;
-		}
-
-		$is_test_mode = WC_Stripe_Mode::is_test();
-
-		// Track the events for both arrays.
-		array_map(
-			function ( $id ) use ( $is_test_mode ) {
-				wc_admin_record_tracks_event(
-					'wcstripe_payment_method_settings_enabled',
-					[
-						'is_test_mode'   => $is_test_mode,
-						'payment_method' => $id,
-					]
-				);
-			},
-			$enabled_methods
-		);
-		array_map(
-			function ( $id ) use ( $is_test_mode ) {
-				wc_admin_record_tracks_event(
-					'wcstripe_payment_method_settings_disabled',
-					[
-						'is_test_mode'   => $is_test_mode,
-						'payment_method' => $id,
-					]
-				);
-			},
-			$disabled_methods
-		);
 	}
 }
