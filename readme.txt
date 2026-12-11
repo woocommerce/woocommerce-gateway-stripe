@@ -37,7 +37,7 @@ The following items note specific versions that include important changes, featu
 
 * 11.1.0
    - Sofort is no longer offered at checkout, since Stripe discontinued it on March 31, 2025; existing Sofort orders can still be refunded and Sofort-initiated subscriptions keep renewing
-   - Log entries now start with a request ID and sequence; request and referrer URLs omit query strings, fragments, and credentials
+   - Log entries now start with a request ID and sequence; modern file and database handlers include request/referrer URLs, omitting credentials and fragments and retaining only recognized checkout/webhook route query values; the legacy file handler omits URL context
 * 11.0.0
    - Express checkout merges the wc_stripe_express_checkout_normalize_address filter result over the address it sent; removing a field no longer clears it, return an empty string instead
 * 10.9.1
