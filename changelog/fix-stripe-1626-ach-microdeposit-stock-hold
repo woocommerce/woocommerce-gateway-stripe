@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Keep stock reserved for ACH Direct Debit orders while waiting for microdeposit verification
