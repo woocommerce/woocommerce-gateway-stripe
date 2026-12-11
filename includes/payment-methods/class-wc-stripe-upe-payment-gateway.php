@@ -2138,6 +2138,13 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		// same cart would go on to pay through the open Session on a new order.
 		try {
 			if ( ! $is_already_paid ) {
+				// A Session's own intent must stay payable on reentry. For a replacement, cancel before
+				// checking for payment so an intent that just succeeded still reaches the paid-order guard.
+				$stored_session_id = WC_Stripe_Order_Helper::get_instance()->get_stripe_checkout_session_id( $order );
+				if ( $checkout_session_id !== $stored_session_id && ! $this->cancel_pending_payment_intent( $order ) ) {
+					return $this->get_checkout_failure_response( __( "We're not able to process this payment. Please try again later.", 'woocommerce-gateway-stripe' ) );
+				}
+
 				$paid_intent     = $this->get_earlier_intent_that_paid_order( $order );
 				$is_already_paid = null !== $paid_intent;
 			}
@@ -2369,9 +2376,8 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	 * next submission, when an earlier payment succeeded on Stripe but the shopper's return never
 	 * reached the store. Linking the session then would take a second payment for the same order.
 	 *
-	 * This only reads from Stripe; it does not change the order. An earlier intent still awaiting
-	 * the shopper (for example an open 3D Secure challenge) is not handled here: it does not block
-	 * the session, and can still complete after it.
+	 * This only reads from Stripe; it does not change the order. The caller cancels an earlier
+	 * intent still awaiting the shopper before linking a replacement Session.
 	 *
 	 * @since 11.3.0
 	 *
@@ -2497,6 +2503,11 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 				if ( $payment_needed ) {
 					// Throw an exception if the minimum order amount isn't met.
 					$order_helper->validate_minimum_order_amount( $order );
+
+					if ( $order instanceof WC_Order && ! $this->cancel_pending_payment_intent( $order ) ) {
+						$order_helper->unlock_order_payment( $order );
+						return $this->get_checkout_failure_response( __( "We're not able to process this payment. Please try again later.", 'woocommerce-gateway-stripe' ) );
+					}
 
 					// Create a payment intent, or update an existing one associated with the order.
 					$payment_intent = $this->process_payment_intent_for_order( $order, $payment_information );
@@ -2663,6 +2674,10 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			$payment_needed = $this->is_payment_needed( $order->get_id() );
 
 			if ( $payment_needed ) {
+				if ( $order instanceof WC_Order && ! $this->cancel_pending_payment_intent( $order ) ) {
+					return $this->get_checkout_failure_response( __( "We're not able to process this payment. Please try again later.", 'woocommerce-gateway-stripe' ) );
+				}
+
 				$payment_intent = $this->process_payment_intent_for_order( $order, $payment_information );
 			} else {
 				// TODO: add confirmation token support, if possible.
@@ -4178,6 +4193,49 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		}
 
 		return $address_data;
+	}
+
+	/**
+	 * A pending intent remains payable in another tab even after its order is retried.
+	 * Keep its association until Stripe confirms cancellation so a raced payment can still reconcile.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order $order The order being retried.
+	 * @return bool Whether the new payment attempt may proceed.
+	 */
+	private function cancel_pending_payment_intent( WC_Order $order ): bool {
+		$intent_id = WC_Stripe_Order_Helper::get_instance()->get_stripe_intent_id( $order );
+		if ( ! is_string( $intent_id ) || '' === $intent_id ) {
+			return true;
+		}
+
+		try {
+			$intent = $this->stripe_request( 'payment_intents/' . $intent_id );
+			if ( ! is_object( $intent ) || ! empty( $intent->error ) || ( $intent->id ?? '' ) !== $intent_id || ! is_string( $intent->status ?? null ) ) {
+				throw new WC_Stripe_Exception( 'Unable to retrieve the stored PaymentIntent.' );
+			}
+
+			if ( ! in_array( $intent->status, WC_Stripe_Intent_Status::REQUIRES_CONFIRMATION_OR_ACTION_STATUSES, true ) ) {
+				return in_array( $intent->status, array_merge( WC_Stripe_Intent_Status::SUCCESSFUL_STATUSES, [ WC_Stripe_Intent_Status::CANCELED, WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD ] ), true );
+			}
+
+			$canceled_intent = $this->stripe_request( 'payment_intents/' . $intent_id . '/cancel', [] );
+			if ( ! is_object( $canceled_intent ) || ! empty( $canceled_intent->error ) || ( $canceled_intent->id ?? '' ) !== $intent_id || WC_Stripe_Intent_Status::CANCELED !== ( $canceled_intent->status ?? '' ) ) {
+				throw new WC_Stripe_Exception( 'Unable to cancel the stored PaymentIntent.' );
+			}
+
+			return true;
+		} catch ( Exception $e ) {
+			WC_Stripe_Logger::warning(
+				'New payment attempt blocked because the stored PaymentIntent could not be retired.',
+				[
+					'order_id'  => $order->get_id(),
+					'intent_id' => $intent_id,
+				]
+			);
+			// The original payment may have succeeded during cancellation; do not fail its order.
+			return false;
+		}
 	}
 
 	/**
