@@ -39,6 +39,7 @@ The following items note specific versions that include important changes, featu
    - Orders placed on hold due to a dispute no longer send a failed order email - can be re-enabled via the wc_stripe_send_failed_order_email_for_dispute filter
    - Orders that are already in a failed status no longer send a failed order email when the order status is updated and stays failed
    - The wc_stripe_express_checkout_normalize_address filter also runs when express checkout looks up shipping rates, which includes only the shipping address, redacted by the wallet, so it may not contain street lines and may contain a truncated postcode
+   - Stock can be held for up to 10 days while an ACH Direct Debit order waits for microdeposit verification - the hold time can be changed via the wc_stripe_ach_microdeposit_stock_hold_minutes filter
 * 11.2.0
    - Express checkout buttons now use the same size across payment methods and locations
 * 11.1.0

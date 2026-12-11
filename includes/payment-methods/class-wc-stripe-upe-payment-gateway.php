@@ -2580,6 +2580,11 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 				$order_helper->update_stripe_upe_waiting_for_redirect( $order, true );
 				$order->save();
 
+				// Microdeposit verification can take up to 10 days, which can outlast the store's stock hold.
+				if ( $order instanceof WC_Order ) {
+					$order_helper->maybe_extend_stock_hold_for_ach_microdeposit_verification( $order, $payment_intent, $selected_payment_type );
+				}
+
 				$redirect = $this->get_redirect_url( $this->get_return_url( $order ), $payment_intent, $payment_information, $order, $payment_needed );
 			} else {
 				// On a BLIK retry the latest charge is the earlier failed one; the webhook reports this attempt.
@@ -4996,10 +5001,23 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 				throw new WC_Stripe_Exception( 'The setup intent does not belong to the Stripe customer of the user.' );
 			}
 
-			$payment_method_id     = $setup_intent->payment_method;
+			// The intent ID comes from the browser, so it can name an intent that was never confirmed.
+			$payment_method_id = $setup_intent->payment_method ?? null;
+			if ( ! is_string( $payment_method_id ) || '' === $payment_method_id ) {
+				throw new WC_Stripe_Exception( 'The setup intent has no payment method.' );
+			}
+
 			$payment_method_object = $this->stripe_request( 'payment_methods/' . $payment_method_id );
 
-			$payment_method = $this->payment_methods[ $payment_method_object->type ];
+			// A failed lookup returns null, a WP_Error or a Stripe error object, none of which carry a type.
+			$payment_method = null;
+			if ( is_object( $payment_method_object ) && isset( $payment_method_object->type ) && is_string( $payment_method_object->type ) ) {
+				$payment_method = $this->payment_methods[ $payment_method_object->type ] ?? null;
+			}
+
+			if ( ! $payment_method ) {
+				throw new WC_Stripe_Exception( 'The payment method of the setup intent could not be retrieved or is not supported.' );
+			}
 
 			$customer = new WC_Stripe_Customer( $user->ID );
 			$customer->clear_cache();
