@@ -248,6 +248,26 @@ class WC_Stripe_Logger_Test extends WP_UnitTestCase {
 
 	public function provide_redact_sensitive_data_cases() {
 		return [
+			'form credentials'   => [
+				'client_secret=pi_example_secret_for_confirmation&amount=1000&secret_key=123',
+				'client_secret=pi_examp...mation&amount=1000&secret_key=[REDACTED]',
+			],
+			'URL first field'    => [
+				'https://example.com/?client_secret=pi_example_secret_for_confirmation#return',
+				'https://example.com/?client_secret=pi_examp...mation#return',
+			],
+			'URL later field'    => [
+				'https://example.com/?amount=1000&client_secret=pi_example_secret_for_confirmation',
+				'https://example.com/?amount=1000&client_secret=pi_examp...mation',
+			],
+			'empty credential'   => [
+				'client_secret=&amount=1000',
+				'client_secret=&amount=1000',
+			],
+			'different key'      => [
+				'not_client_secret=example&amount=1000',
+				'not_client_secret=example&amount=1000',
+			],
 			'verified owner'     => [
 				(object) [
 					'id'    => 'src_example',

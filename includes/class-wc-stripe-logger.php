@@ -293,7 +293,7 @@ class WC_Stripe_Logger {
 			// Handle a form-urlencoded string (like an URI or form payload).
 			foreach ( $sensitive_keys as $key ) {
 				$data = preg_replace_callback(
-					'/([?&]' . preg_quote( $key, '/' ) . '=)([^&#]*)/i',
+					'/((?:^|[?&])' . preg_quote( $key, '/' ) . '=)([^&#]*)/i',
 					function ( $matches ) {
 						$value = $matches[2];
 						if ( strlen( $value ) > 0 ) {
