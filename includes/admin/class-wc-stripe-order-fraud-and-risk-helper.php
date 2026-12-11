@@ -121,7 +121,15 @@ abstract class WC_Stripe_Order_Fraud_And_Risk_Helper {
 	public static function get_order_transaction_fraud_and_risk_flags( $order ) {
 		if ( $order->meta_exists( self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME ) ) {
 			$fraud_flags_as_json = $order->get_meta( self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME, true );
-			return json_decode( $fraud_flags_as_json );
+			$fraud_flags         = json_decode( $fraud_flags_as_json );
+			$transaction_id      = $order->get_transaction_id();
+
+			// Failed-charge webhooks can store flags without populating WooCommerce's transaction ID.
+			if ( is_string( $transaction_id ) && '' !== $transaction_id && isset( $fraud_flags->charge_id ) && $fraud_flags->charge_id !== $transaction_id ) {
+				return null;
+			}
+
+			return $fraud_flags;
 		}
 
 		return null;
