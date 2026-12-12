@@ -13,26 +13,79 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 	private const TTL       = MINUTE_IN_SECONDS;
 
 	/**
+	 * The list of lock names to clean up.
+	 *
+	 * @var string[]
+	 */
+	private array $locks_to_clean_up = [];
+
+	/**
+	 * Reset the list of locks to clean up.
+	 */
+	public function setUp(): void {
+		parent::setUp();
+		$this->locks_to_clean_up = [];
+	}
+
+	/**
+	 * Remove any locks that were acquired during the test.
+	 */
+	public function tearDown(): void {
+		foreach ( $this->locks_to_clean_up as $lock_name ) {
+			WC_Stripe_Option_Lock::force_release( $lock_name );
+		}
+		$this->locks_to_clean_up = [];
+		parent::tearDown();
+	}
+
+	/**
 	 * A free lock is acquired and the owner value lands in the options table.
 	 */
 	public function test_acquire_takes_a_free_lock(): void {
 		$owner = WC_Stripe_Option_Lock::acquire( self::LOCK_NAME, self::TTL );
 
+		$this->locks_to_clean_up[] = self::LOCK_NAME;
+
 		$this->assertIsString( $owner );
-		$this->assertMatchesRegularExpression( '/^\d+:[0-9a-f-]{36}$/', $owner );
+		$this->assertMatchesRegularExpression( '/^\d+:[0-9a-f-]{36}:v2$/', $owner );
 		$this->assertSame( $owner, $this->read_lock() );
 	}
 
 	/**
-	 * A lock held by another request is respected or reclaimed depending on its age, including
-	 * the bare-timestamp values written by releases that predate the owner token.
+	 * Verify the owner value includes the lock expiration timestamp.
+	 */
+	public function test_acquire_stores_the_expiration_timestamp(): void {
+		$before = time();
+		$owner  = WC_Stripe_Option_Lock::acquire( self::LOCK_NAME, self::TTL );
+		$after  = time();
+
+		$this->locks_to_clean_up[] = self::LOCK_NAME;
+
+		$this->assertIsString( $owner );
+		$expires_at = (int) strtok( $owner, ':' );
+		$this->assertGreaterThanOrEqual( $before + self::TTL, $expires_at );
+		$this->assertLessThanOrEqual( $after + self::TTL, $expires_at );
+		$this->assertFalse( WC_Stripe_Option_Lock::is_lock_owner_expired( $owner ) );
+	}
+
+	/**
+	 * An existing lock is respected or reclaimed depending on whether it expired.
+	 * Invalid lock formats are left as-is.
 	 *
-	 * @param string $seeded_value     The value another request stored in the lock row.
-	 * @param bool   $expect_acquired  Whether the caller should get the lock.
+	 * @param int|null $offset          The offset from the current time to use for the seeded value.
+	 * @param string   $lock_suffix     The suffix to use for the seeded value.
+	 * @param bool     $expect_acquired Whether the caller should get the lock.
 	 * @dataProvider provide_held_lock_values
 	 */
-	public function test_acquire_respects_or_reclaims_a_held_lock( string $seeded_value, bool $expect_acquired ): void {
-		$this->seed_lock( $seeded_value );
+	public function test_acquire_respects_or_reclaims_a_held_lock( ?int $offset, string $lock_suffix, bool $expect_acquired ): void {
+		$current_time = time();
+		if ( null === $offset ) {
+			$seeded_value = $lock_suffix;
+		} else {
+			$seeded_value = (string) ( $current_time + $offset ) . $lock_suffix;
+		}
+
+		$this->seed_lock( $seeded_value, self::LOCK_NAME );
 
 		$owner = WC_Stripe_Option_Lock::acquire( self::LOCK_NAME, self::TTL );
 
@@ -46,20 +99,23 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Data provider for `test_acquire_respects_or_reclaims_a_held_lock`.
+	 * Data provider for {@see test_acquire_respects_or_reclaims_a_held_lock()}.
 	 *
 	 * @return array
 	 */
 	public function provide_held_lock_values(): array {
-		$fresh = time() - 5;
-		$stale = time() - self::TTL - 5;
+		$fresh = -5;
+		$stale = -( self::TTL + 5 );
 
 		return [
-			'fresh lock with token'  => [ $fresh . ':other-request', false ],
-			'stale lock with token'  => [ $stale . ':crashed-request', true ],
-			'fresh legacy timestamp' => [ (string) $fresh, false ],
-			'stale legacy timestamp' => [ (string) $stale, true ],
-			'unparseable value'      => [ 'garbage', true ],
+			'unexpired v2 lock'            => [ self::TTL, ':other-request:v2', false ],
+			'expired v2 lock'              => [ $fresh, ':crashed-request:v2', true ],
+			'fresh legacy lock with token' => [ $fresh, ':other-request', false ],
+			'stale legacy lock with token' => [ $stale, ':crashed-request', true ],
+			'fresh legacy timestamp'       => [ $fresh, '', false ],
+			'stale legacy timestamp'       => [ $stale, '', true ],
+			'unknown format version'       => [ $stale, ':other-request:v3', false ],
+			'unparseable value'            => [ null, 'garbage', false ],
 		];
 	}
 
@@ -67,13 +123,16 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 	 * A lock read through the options API before it was written, or while it held a stale owner,
 	 * must show the new owner after acquisition even though the row is written directly.
 	 *
-	 * @param string|null $seeded_value A stale lock value to seed, or null for a free lock.
+	 * @param int|null $offset      The offset from the current time to use for the seeded value.
+	 * @param string   $lock_suffix The suffix to use for the seeded value.
 	 * @dataProvider provide_cached_option_states
 	 */
-	public function test_acquire_refreshes_the_options_cache( ?string $seeded_value ): void {
-		if ( null !== $seeded_value ) {
-			$this->seed_lock( $seeded_value );
+	public function test_acquire_refreshes_the_options_cache( ?int $offset, string $lock_suffix = '' ): void {
+		if ( null !== $offset ) {
+			$seeded_value = (string) ( time() + $offset ) . $lock_suffix;
+			$this->seed_lock( $seeded_value, self::LOCK_NAME );
 		}
+
 		// Prime the options cache: a miss lands in `notoptions`, a hit caches the stale value.
 		$this->assertSame( $seeded_value ?? false, get_option( self::LOCK_NAME ) );
 
@@ -84,14 +143,16 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Data provider for `test_acquire_refreshes_the_options_cache`.
+	 * Data provider for {@see test_acquire_refreshes_the_options_cache()}.
 	 *
 	 * @return array
 	 */
 	public function provide_cached_option_states(): array {
 		return [
-			'cached miss on a free lock' => [ null ],
-			'cached stale owner'         => [ ( time() - self::TTL - 5 ) . ':crashed-request' ],
+			'cached miss on a free lock'    => [ null, '' ],
+			'cached stale owner'            => [ -5, ':crashed-request:v2' ],
+			'cached stale legacy owner'     => [ -( self::TTL + 5 ), ':crashed-request' ],
+			'cached stale legacy timestamp' => [ -( self::TTL + 5 ), '' ],
 		];
 	}
 
@@ -102,8 +163,8 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 	public function test_acquire_loses_a_contested_stale_reclaim(): void {
 		global $wpdb;
 
-		$rival_owner = time() . ':rival-request';
-		$this->seed_lock( ( time() - self::TTL - 5 ) . ':crashed-request' );
+		$rival_owner = ( time() + self::TTL ) . ':rival-request:v2';
+		$this->seed_lock( ( time() - 5 ) . ':crashed-request:v2', self::LOCK_NAME );
 
 		// The rival reclaims the stale lock after this request has read it but before its swap runs.
 		$rival_reclaims = static function ( $query ) use ( &$rival_reclaims, $wpdb, $rival_owner ) {
@@ -143,10 +204,10 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 	 * A holder that lost its lock to a reclaim must not remove the new owner's lock.
 	 */
 	public function test_release_ignores_a_lock_owned_by_another_request(): void {
-		$rival_owner = time() . ':rival-request';
-		$this->seed_lock( $rival_owner );
+		$rival_owner = ( time() + self::TTL ) . ':rival-request:v2';
+		$this->seed_lock( $rival_owner, self::LOCK_NAME );
 
-		WC_Stripe_Option_Lock::release( self::LOCK_NAME, ( time() - 10 ) . ':stale-owner' );
+		WC_Stripe_Option_Lock::release( self::LOCK_NAME, ( time() + self::TTL - 10 ) . ':stale-owner:v2' );
 
 		$this->assertSame( $rival_owner, $this->read_lock() );
 	}
@@ -155,7 +216,7 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 	 * Forced release removes the lock whoever holds it.
 	 */
 	public function test_force_release_removes_any_lock(): void {
-		$this->seed_lock( time() . ':other-request' );
+		$this->seed_lock( ( time() + self::TTL ) . ':other-request:v2', self::LOCK_NAME );
 
 		WC_Stripe_Option_Lock::force_release( self::LOCK_NAME );
 
@@ -163,48 +224,107 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Writes a lock row directly so the options cache is not involved.
+	 * Only a v2 owner value says when it expires; anything else is reported as unknown so
+	 * callers do not treat an unreadable lock as either free or held.
 	 *
-	 * @param string $value The value another request stored.
+	 * @param int|null    $offset      The offset from the current time to use for the seeded value.
+	 * @param string|null $lock_suffix The suffix to use for the seeded value.
+	 * @param bool|null   $expected    The expected result.
+	 * @dataProvider provide_lock_owner_values
 	 */
-	private function seed_lock( string $value ): void {
+	public function test_is_lock_owner_expired( ?int $offset, ?string $lock_suffix, ?bool $expected ): void {
+		if ( null === $offset ) {
+			$owner = $lock_suffix;
+		} else {
+			$owner = (string) ( time() + $offset );
+			if ( null !== $lock_suffix ) {
+				$owner .= $lock_suffix;
+			}
+		}
+		$this->assertSame( $expected, WC_Stripe_Option_Lock::is_lock_owner_expired( $owner ) );
+	}
+
+	/**
+	 * Data provider for {@see test_is_lock_owner_expired()}.
+	 *
+	 * @return array<string, array{0: string|null, 1: bool|null}>
+	 */
+	public function provide_lock_owner_values(): array {
+		return [
+			'no owner'                => [ null, null, null ],
+			'empty value'             => [ null, '', null ],
+			'unexpired v2 owner'      => [ MINUTE_IN_SECONDS, ':token:v2', false ],
+			'expired v2 owner'        => [ - MINUTE_IN_SECONDS, ':token:v2', true ],
+			'legacy owner with token' => [ - DAY_IN_SECONDS, ':token', null ],
+			'legacy bare timestamp'   => [ - DAY_IN_SECONDS, '', null ],
+			'unknown format version'  => [ MINUTE_IN_SECONDS, ':token:v3', null ],
+			'non-numeric expiration'  => [ null, 'soon:token:v2', null ],
+			'negative expiration'     => [ null, '-5:token:v2', null ],
+			'zero expiration'         => [ null, '0:token:v2', null ],
+			'missing expiration'      => [ null, ':token:v2', null ],
+			'unparseable value'       => [ null, 'garbage', null ],
+		];
+	}
+
+	/**
+	 * Ensure we read directly from the table, even when the options cache has been primed.
+	 */
+	public function test_get_lock_owner_reads_the_stored_value_past_the_options_cache(): void {
+		$this->assertNull( WC_Stripe_Option_Lock::get_lock_owner( self::LOCK_NAME ) );
+
+		// Prime `notoptions` with a miss, then write the row behind the cache's back.
+		$this->assertFalse( get_option( self::LOCK_NAME ) );
+		$owner = ( time() + self::TTL ) . ':other-request:v2';
+		$this->seed_lock( $owner, self::LOCK_NAME );
+
+		$this->assertSame( $owner, WC_Stripe_Option_Lock::get_lock_owner( self::LOCK_NAME ) );
+	}
+
+	/**
+	 * Writes a lock row directly so the options cache is not involved.
+	 * Also ensures that the lock will be cleaned up after the test.
+	 *
+	 * @param string $value     The value another request stored.
+	 * @param string $lock_name The name of the lock to seed.
+	 */
+	private function seed_lock( string $value, string $lock_name ): void {
 		global $wpdb;
 
 		$wpdb->insert(
 			$wpdb->options,
 			[
-				'option_name'  => self::LOCK_NAME,
+				'option_name'  => $lock_name,
 				'option_value' => $value,
 				'autoload'     => 'off',
 			]
 		);
+		$this->locks_to_clean_up[] = $lock_name;
 	}
 
 	/**
-	 * The cleanup removes lock rows older than a day under the known lock names, and keeps live
-	 * locks and options that only look similar.
+	 * The cleanup removes legacy lock rows older than a day and v2 lock rows that expired more than
+	 * a few minutes ago under the known lock names, and keeps live locks, rows in a format a lock
+	 * family never wrote, and options that only look similar.
 	 *
-	 * @param string $name           The option name.
-	 * @param int    $age            Seconds since the lock was taken.
-	 * @param bool   $bare_timestamp Whether the value is a bare timestamp (older deploys).
-	 * @param bool   $expect_deleted Whether the cleanup removes the row.
+	 * @param string   $name           The option name.
+	 * @param int|null $offset         The offset from the current time to use for the option value/timestamp.
+	 * @param string   $lock_suffix    The suffix to use for the seeded value.
+	 * @param bool     $expect_deleted Whether the cleanup removes the row.
 	 *
 	 * @dataProvider provide_cleanup_rows
 	 *
 	 * @return void
 	 */
-	public function test_delete_stale_locks_removes_only_abandoned_lock_rows( string $name, int $age, bool $bare_timestamp, bool $expect_deleted ): void {
+	public function test_delete_stale_locks_removes_only_abandoned_lock_rows( string $name, ?int $offset, string $lock_suffix, bool $expect_deleted ): void {
 		global $wpdb;
 
-		$locked_at = time() - $age;
-		$wpdb->insert(
-			$wpdb->options,
-			[
-				'option_name'  => $name,
-				'option_value' => $bare_timestamp ? (string) $locked_at : $locked_at . ':' . wp_generate_uuid4(),
-				'autoload'     => 'off',
-			]
-		);
+		if ( null === $offset ) {
+			$value = $lock_suffix;
+		} else {
+			$value = (string) ( time() + $offset ) . $lock_suffix;
+		}
+
+		$this->seed_lock( $value, $name );
 
 		WC_Stripe_Option_Lock::delete_stale_locks( 50 );
 
@@ -213,24 +333,74 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Data provider for test_delete_stale_locks_removes_only_abandoned_lock_rows.
+	 * Data provider for {@see test_delete_stale_locks_removes_only_abandoned_lock_rows()}.
 	 *
-	 * @return array<string, array{0: string, 1: int, 2: bool, 3: bool}>
+	 * @return array<string, array{0: string, 1: string, 2: bool}>
 	 */
 	public function provide_cleanup_rows(): array {
+		$legacy_abandoned = [ -2 * DAY_IN_SECONDS, ':owner' ];
+		$legacy_live      = [ -30, ':owner' ];
+		$v2_abandoned     = [ -10 * MINUTE_IN_SECONDS, ':owner:v2' ];
+		$v2_just_expired  = [ -MINUTE_IN_SECONDS, ':owner:v2' ];
+		$v2_live          = [ MINUTE_IN_SECONDS, ':owner:v2' ];
+
 		return [
-			'abandoned session lock'          => [ 'wc_stripe_checkout_session_lock_abc', 2 * DAY_IN_SECONDS, false, true ],
-			'live session lock'               => [ 'wc_stripe_checkout_session_lock_def', 30, false, false ],
-			'abandoned bare-timestamp lock'   => [ 'wc_stripe_user_customer_lock_42', 2 * DAY_IN_SECONDS, true, true ],
-			'abandoned payment method lock'   => [ 'wc_stripe_payment_method_lock_' . md5( 'pm_123' ), 2 * DAY_IN_SECONDS, false, true ],
-			'live payment method lock'        => [ 'wc_stripe_payment_method_lock_' . md5( 'pm_456' ), 30, false, false ],
-			'abandoned intent lock'           => [ 'wc_stripe_intent_lock_pi_123', 2 * DAY_IN_SECONDS, false, true ],
-			'live intent lock'                => [ 'wc_stripe_intent_lock_pi_456', 30, false, false ],
-			'abandoned fixed-name lock'       => [ 'wc_stripe_agentic_sync_lock', 2 * DAY_IN_SECONDS, false, true ],
-			'fixed-name look-alike kept'      => [ 'wc_stripe_agentic_sync_lock_backup', 2 * DAY_IN_SECONDS, false, false ],
-			'old option outside the prefixes' => [ 'wc_stripe_other_lock_1', 2 * DAY_IN_SECONDS, false, false ],
-			'underscore is not a wildcard'    => [ 'wc_stripe_checkout_sessionXlock_1', 2 * DAY_IN_SECONDS, false, false ],
+			// Families that predate the v2 format may hold either format.
+			'abandoned legacy charge lock'            => [ 'wc_stripe_checkout_charge_lock_abc', $legacy_abandoned[0], $legacy_abandoned[1], true ],
+			'live legacy charge lock'                 => [ 'wc_stripe_checkout_charge_lock_def', $legacy_live[0], $legacy_live[1], false ],
+			'abandoned v2 charge lock'                => [ 'wc_stripe_checkout_charge_lock_abc', $v2_abandoned[0], $v2_abandoned[1], true ],
+			'v2 charge lock inside the grace window'  => [ 'wc_stripe_checkout_charge_lock_def', $v2_just_expired[0], $v2_just_expired[1], false ],
+			'live v2 charge lock'                     => [ 'wc_stripe_checkout_charge_lock_ghi', $v2_live[0], $v2_live[1], false ],
+			'abandoned legacy session lock'           => [ 'wc_stripe_checkout_session_lock_abc', $legacy_abandoned[0], $legacy_abandoned[1], true ],
+			'live legacy session lock'                => [ 'wc_stripe_checkout_session_lock_def', $legacy_live[0], $legacy_live[1], false ],
+			'abandoned bare-timestamp lock'           => [ 'wc_stripe_user_customer_lock_42', $legacy_abandoned[0], $legacy_abandoned[1], true ],
+			'abandoned legacy fixed-name lock'        => [ 'wc_stripe_agentic_sync_lock', $legacy_abandoned[0], $legacy_abandoned[1], true ],
+			'abandoned v2 session lock'               => [ 'wc_stripe_checkout_session_lock_ghi', $v2_abandoned[0], $v2_abandoned[1], true ],
+			'v2 session lock inside the grace window' => [ 'wc_stripe_checkout_session_lock_jkl', $v2_just_expired[0], $v2_just_expired[1], false ],
+			'live v2 session lock'                    => [ 'wc_stripe_checkout_session_lock_mno', $v2_live[0], $v2_live[1], false ],
+			'abandoned v2 fixed-name lock'            => [ 'wc_stripe_agentic_sync_lock', $v2_abandoned[0], $v2_abandoned[1], true ],
+			'abandoned legacy order payment lock'     => [ 'wc_stripe_order_payment_lock_123', $legacy_abandoned[0], $legacy_abandoned[1], true ],
+			'live legacy order payment lock'          => [ 'wc_stripe_order_payment_lock_456', $legacy_live[0], $legacy_live[1], false ],
+			'abandoned v2 order payment lock'         => [ 'wc_stripe_order_payment_lock_123', $v2_abandoned[0], $v2_abandoned[1], true ],
+			'live v2 order payment lock'              => [ 'wc_stripe_order_payment_lock_456', $v2_live[0], $v2_live[1], false ],
+			'abandoned legacy payment method lock'    => [ 'wc_stripe_payment_method_lock_' . md5( 'pm_123' ), $legacy_abandoned[0], $legacy_abandoned[1], true ],
+			'live legacy payment method lock'         => [ 'wc_stripe_payment_method_lock_' . md5( 'pm_456' ), $legacy_live[0], $legacy_live[1], false ],
+			'abandoned v2 payment method lock'        => [ 'wc_stripe_payment_method_lock_' . md5( 'pm_321' ), $v2_abandoned[0], $v2_abandoned[1], true ],
+			'live v2 payment method lock'             => [ 'wc_stripe_payment_method_lock_' . md5( 'pm_654' ), $v2_live[0], $v2_live[1], false ],
+			'abandoned legacy intent lock'            => [ 'wc_stripe_intent_lock_pi_123', $legacy_abandoned[0], $legacy_abandoned[1], true ],
+			'live legacy intent lock'                 => [ 'wc_stripe_intent_lock_pi_456', $legacy_live[0], $legacy_live[1], false ],
+			'abandoned v2 intent lock'                => [ 'wc_stripe_intent_lock_pi_321', $v2_abandoned[0], $v2_abandoned[1], true ],
+			'live v2 intent lock'                     => [ 'wc_stripe_intent_lock_pi_654', $v2_live[0], $v2_live[1], false ],
+			// Options outside the known lock names.
+			'fixed-name look-alike kept'              => [ 'wc_stripe_agentic_sync_lock_backup', $legacy_abandoned[0], $legacy_abandoned[1], false ],
+			'v2 fixed-name look-alike kept'           => [ 'wc_stripe_agentic_sync_lock_backup', $v2_abandoned[0], $v2_abandoned[1], false ],
+			'old option outside the prefixes'         => [ 'wc_stripe_other_lock_1', $legacy_abandoned[0], $legacy_abandoned[1], false ],
+			'v2 option outside the prefixes'          => [ 'wc_stripe_other_lock_1', $v2_abandoned[0], $v2_abandoned[1], false ],
+			'underscore is not a wildcard'            => [ 'wc_stripe_checkout_sessionXlock_1', $legacy_abandoned[0], $legacy_abandoned[1], false ],
 		];
+	}
+
+	/**
+	 * Ensure that deletion limit applies across both lock formats.
+	 *
+	 * @return void
+	 */
+	public function test_delete_stale_locks_shares_the_limit_across_formats(): void {
+		global $wpdb;
+
+		$start_time = time();
+		$values     = [
+			'legacy_a' => (string) ( $start_time - 2 * DAY_IN_SECONDS ) . ':owner',
+			'legacy_b' => (string) ( $start_time - 2 * DAY_IN_SECONDS ) . ':owner',
+			'v2_a'     => (string) ( $start_time - 10 * MINUTE_IN_SECONDS ) . ':owner:v2',
+			'v2_b'     => (string) ( $start_time - 10 * MINUTE_IN_SECONDS ) . ':owner:v2',
+		];
+		foreach ( $values as $suffix => $value ) {
+			$this->seed_lock( $value, 'wc_stripe_checkout_session_lock_' . $suffix );
+		}
+
+		$this->assertSame( 3, WC_Stripe_Option_Lock::delete_stale_locks( 3 ) );
+		$this->assertSame( 1, WC_Stripe_Option_Lock::delete_stale_locks( 3 ) );
 	}
 
 	/**
@@ -265,15 +435,9 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 	public function test_delete_stale_locks_respects_the_limit(): void {
 		global $wpdb;
 
-		foreach ( [ 'a', 'b', 'c' ] as $suffix ) {
-			$wpdb->insert(
-				$wpdb->options,
-				[
-					'option_name'  => 'wc_stripe_checkout_session_lock_' . $suffix,
-					'option_value' => ( time() - 2 * DAY_IN_SECONDS ) . ':owner',
-					'autoload'     => 'off',
-				]
-			);
+		$suffixes = [ 'a', 'b', 'c' ];
+		foreach ( $suffixes as $suffix ) {
+			$this->seed_lock( (string) ( time() - 2 * DAY_IN_SECONDS ) . ':owner:v2', 'wc_stripe_checkout_session_lock_' . $suffix );
 		}
 
 		$this->assertSame( 2, WC_Stripe_Option_Lock::delete_stale_locks( 2 ) );
@@ -291,23 +455,28 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 		as_unschedule_all_actions( WC_Stripe_Option_Lock::CLEANUP_ACTION, [], 'woocommerce-gateway-stripe' );
 
 		// Seed a full batch of abandoned locks so one run deletes the batch limit and may leave rows behind.
-		$stale  = time() - 2 * DAY_IN_SECONDS;
+		$stale  = (string) ( time() - 2 * DAY_IN_SECONDS );
 		$rows   = [];
 		$params = [];
 		for ( $i = 0; $i < 500; $i++ ) {
-			$rows[]   = '(%s, %s, %s)';
-			$params[] = 'wc_stripe_checkout_session_lock_' . $i;
-			$params[] = $stale . ':owner';
-			$params[] = 'off';
+			$lock_name = 'wc_stripe_checkout_session_lock_' . $i;
+			$rows[]    = '(%s, %s, %s)';
+			$params[]  = $lock_name;
+			$params[]  = $stale . ':owner';
+			$params[]  = 'off';
+
+			$this->locks_to_clean_up[] = $lock_name;
 		}
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
 		$wpdb->query( $wpdb->prepare( "INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES " . implode( ',', $rows ), $params ) );
 
 		WC_Stripe_Option_Lock::cleanup_stale_locks();
 
-		$this->assertTrue( as_has_scheduled_action( WC_Stripe_Option_Lock::CLEANUP_ACTION, [], 'woocommerce-gateway-stripe' ) );
-
-		as_unschedule_all_actions( WC_Stripe_Option_Lock::CLEANUP_ACTION, [], 'woocommerce-gateway-stripe' );
+		try {
+			$this->assertTrue( as_has_scheduled_action( WC_Stripe_Option_Lock::CLEANUP_ACTION, [], 'woocommerce-gateway-stripe' ) );
+		} finally {
+			as_unschedule_all_actions( WC_Stripe_Option_Lock::CLEANUP_ACTION, [], 'woocommerce-gateway-stripe' );
+		}
 	}
 
 	/**
@@ -320,14 +489,7 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 
 		as_unschedule_all_actions( WC_Stripe_Option_Lock::CLEANUP_ACTION, [], 'woocommerce-gateway-stripe' );
 
-		$wpdb->insert(
-			$wpdb->options,
-			[
-				'option_name'  => 'wc_stripe_checkout_session_lock_single',
-				'option_value' => ( time() - 2 * DAY_IN_SECONDS ) . ':owner',
-				'autoload'     => 'off',
-			]
-		);
+		$this->seed_lock( ( time() - 2 * DAY_IN_SECONDS ) . ':owner', 'wc_stripe_checkout_session_lock_single' );
 
 		WC_Stripe_Option_Lock::cleanup_stale_locks();
 
