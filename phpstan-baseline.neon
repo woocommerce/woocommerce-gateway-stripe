@@ -3205,12 +3205,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
 
 		-
-			message: '#^Method WC_Stripe_Express_Checkout_Helper\:\:get_product\(\) should return WC_Product\|false but returns WC_Product\|false\|null\.$#'
-			identifier: return.type
-			count: 2
-			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
-
-		-
 			message: '#^Parameter \#1 \$context of method WC_Cart\:\:get_total\(\) expects string, false given\.$#'
 			identifier: argument.type
 			count: 1
@@ -3345,7 +3339,7 @@ parameters:
 		-
 			message: '#^Access to an undefined property object\:\:\$payment_method\.$#'
 			identifier: property.notFound
-			count: 3
+			count: 2
 			path: includes/payment-methods/class-wc-stripe-upe-payment-gateway.php
 
 		-
@@ -3363,7 +3357,7 @@ parameters:
 		-
 			message: '#^Access to an undefined property object\:\:\$type\.$#'
 			identifier: property.notFound
-			count: 2
+			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-gateway.php
 
 		-
