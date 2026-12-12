@@ -9526,17 +9526,32 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
-	 * A completed checkout session without presentment details is fetched from Stripe once per order,
+	 * Data provider for finished checkout session statuses, which can never gain presentment details.
+	 *
+	 * @return array<string, array{string}>
+	 */
+	public function provide_finished_checkout_session_statuses(): array {
+		return [
+			'complete' => [ 'complete' ],
+			'expired'  => [ 'expired' ],
+		];
+	}
+
+	/**
+	 * A finished checkout session without presentment details is fetched from Stripe once per order,
 	 * not again each time the cached session expires.
 	 *
+	 * @dataProvider provide_finished_checkout_session_statuses
+	 *
+	 * @param string $status The checkout session status.
 	 * @return void
 	 */
-	public function test_add_converted_currency_information_fetches_completed_session_without_presentment_details_once(): void {
+	public function test_add_converted_currency_information_fetches_finished_session_without_presentment_details_once( string $status ): void {
 		$order = WC_Helper_Order::create_order();
 		$order->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );
 		$order->save();
 
-		$checkout_session_id = 'cs_test_no_presentment_complete';
+		$checkout_session_id = 'cs_test_no_presentment_' . $status;
 		$order_helper        = WC_Stripe_Order_Helper::get_instance();
 		$order_helper->update_stripe_checkout_session_id( $order, $checkout_session_id );
 		$order->save();
@@ -9550,7 +9565,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 				$this->array_to_object(
 					[
 						'id'       => $checkout_session_id,
-						'status'   => 'complete',
+						'status'   => $status,
 						'currency' => 'usd',
 					]
 				)
@@ -9564,9 +9579,56 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$reloaded_order = wc_get_order( $order->get_id() );
 
 		$this->assertSame( $formatted_total, $this->mock_gateway->add_converted_currency_information( $formatted_total, $reloaded_order ) );
-		$this->assertTrue( $order_helper->is_stripe_presentment_details_unavailable( $reloaded_order ) );
+		$this->assertTrue( $order_helper->is_stripe_presentment_details_checked( $reloaded_order ) );
 		$this->assertEmpty( $order_helper->get_stripe_presentment_currency( $reloaded_order ) );
 		$this->assertEmpty( $order_helper->get_stripe_presentment_amount( $reloaded_order ) );
+	}
+
+	/**
+	 * A finished checkout session read from the cache is checked without a Stripe request, and the order is
+	 * flagged so the lookup is skipped after the cached copy expires.
+	 *
+	 * @dataProvider provide_finished_checkout_session_statuses
+	 *
+	 * @param string $status The checkout session status.
+	 * @return void
+	 */
+	public function test_add_converted_currency_information_flags_cached_finished_session_without_stripe_request( string $status ): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );
+		$order->save();
+
+		$checkout_session_id = 'cs_test_cached_no_presentment_' . $status;
+		$order_helper        = WC_Stripe_Order_Helper::get_instance();
+		$order_helper->update_stripe_checkout_session_id( $order, $checkout_session_id );
+		$order->save();
+		WC_Stripe_Database_Cache::set(
+			'checkout_session_' . $checkout_session_id,
+			$this->array_to_object(
+				[
+					'id'       => $checkout_session_id,
+					'status'   => $status,
+					'currency' => 'usd',
+				]
+			)
+		);
+
+		$this->mock_gateway
+			->expects( $this->never() )
+			->method( 'stripe_request' );
+
+		try {
+			$formatted_total = '$20.00';
+			$this->assertSame( $formatted_total, $this->mock_gateway->add_converted_currency_information( $formatted_total, $order ) );
+
+			WC_Stripe_Database_Cache::delete( 'checkout_session_' . $checkout_session_id );
+			$reloaded_order = wc_get_order( $order->get_id() );
+
+			$this->assertTrue( $order_helper->is_stripe_presentment_details_checked( $reloaded_order ) );
+			$this->assertSame( $formatted_total, $this->mock_gateway->add_converted_currency_information( $formatted_total, $reloaded_order ) );
+		} finally {
+			WC_Stripe_Database_Cache::delete( 'checkout_session_' . $checkout_session_id );
+		}
 	}
 
 	/**
@@ -9575,9 +9637,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 *
 	 * @return void
 	 */
-	public function test_add_converted_currency_information_looks_up_replacement_session_after_unavailable_flag(): void {
-		add_filter( 'woocommerce_is_order_received_page', '__return_true' );
-
+	public function test_add_converted_currency_information_looks_up_replacement_session_after_checked_session(): void {
 		$order = WC_Helper_Order::create_order();
 		$order->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );
 		$order->save();
@@ -9615,7 +9675,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$formatted_total = '$10.00';
 		$this->assertSame( $formatted_total, $this->mock_gateway->add_converted_currency_information( $formatted_total, $order ) );
-		$this->assertTrue( $order_helper->is_stripe_presentment_details_unavailable( $order ) );
+		$this->assertTrue( $order_helper->is_stripe_presentment_details_checked( $order ) );
 
 		$order_helper->update_stripe_checkout_session_id( $order, $replacement_session_id );
 		$order->save();
@@ -9628,7 +9688,6 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		WC_Stripe_Database_Cache::delete( 'checkout_session_' . $first_session_id );
 		WC_Stripe_Database_Cache::delete( 'checkout_session_' . $replacement_session_id );
-		remove_filter( 'woocommerce_is_order_received_page', '__return_true' );
 	}
 
 	/**
@@ -9661,14 +9720,14 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
-	 * Only a completed session marks the order, so open sessions and failed lookups are retried.
+	 * Only a completed or expired session marks the order, so open sessions and failed lookups are retried.
 	 *
 	 * @dataProvider provide_presentment_lookups_that_are_retried
 	 *
 	 * @param array<string, mixed>|null $response The Stripe response, or null when the request throws.
 	 * @return void
 	 */
-	public function test_add_converted_currency_information_retries_presentment_lookup_when_session_is_not_complete( ?array $response ): void {
+	public function test_add_converted_currency_information_retries_presentment_lookup_when_session_is_not_finished( ?array $response ): void {
 		$order = WC_Helper_Order::create_order();
 		$order->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );
 		$order->save();
@@ -9695,7 +9754,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$reloaded_order = wc_get_order( $order->get_id() );
 
 		$this->assertSame( $formatted_total, $this->mock_gateway->add_converted_currency_information( $formatted_total, $reloaded_order ) );
-		$this->assertFalse( $order_helper->is_stripe_presentment_details_unavailable( $reloaded_order ) );
+		$this->assertFalse( $order_helper->is_stripe_presentment_details_checked( $reloaded_order ) );
 
 		WC_Stripe_Database_Cache::delete( 'checkout_session_' . $checkout_session_id );
 	}

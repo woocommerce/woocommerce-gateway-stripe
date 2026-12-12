@@ -6223,7 +6223,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 
 		if ( ! $order_helper->get_stripe_checkout_session_id( $order )
 			|| ( $order_helper->get_stripe_presentment_currency( $order ) && $order_helper->get_stripe_presentment_amount( $order ) )
-			|| $order_helper->is_stripe_presentment_details_unavailable( $order ) ) {
+			|| $order_helper->is_stripe_presentment_details_checked( $order ) ) {
 			return;
 		}
 
@@ -6239,12 +6239,12 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 				$checkout_session->presentment_details->presentment_currency
 			)
 		) {
-			// A completed session without presentment details (e.g. the shopper paid in the store currency) will never
-			// gain them. This runs for every row of the admin Orders list, so without the flag each order would fetch
-			// the session from Stripe again whenever the cached copy expires. Open sessions and failed lookups are not
-			// flagged, so they are still checked later.
-			if ( 'complete' === ( $checkout_session->status ?? null ) ) {
-				$order_helper->set_stripe_presentment_details_unavailable( $order );
+			// A completed or expired session without presentment details (e.g. the shopper paid in the store currency, or
+			// abandoned the checkout) will never gain them. This runs for every row of the admin Orders list, so without the
+			// flag each order would fetch the session from Stripe again whenever the cached copy expires. Open sessions and
+			// failed lookups are not flagged, so they are still checked later.
+			if ( in_array( $checkout_session->status ?? null, [ 'complete', 'expired' ], true ) ) {
+				$order_helper->set_stripe_presentment_details_checked( $order );
 				$order->save_meta_data();
 			}
 			return;
