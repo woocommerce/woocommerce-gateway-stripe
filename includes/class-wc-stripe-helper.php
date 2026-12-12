@@ -100,6 +100,25 @@ class WC_Stripe_Helper {
 	}
 
 	/**
+	 * Blocks verifies dependencies even on requests without WooCommerce's script registration.
+	 *
+	 * @return string
+	 */
+	public static function register_blockui_script(): string {
+		$handle = 'wc-jquery-blockui';
+
+		if ( ! wp_script_is( $handle, 'registered' ) ) {
+			$suffix = defined( 'SCRIPT_DEBUG' ) && SCRIPT_DEBUG ? '' : '.min';
+			$path   = 'assets/js/jquery-blockui/jquery.blockUI' . $suffix . '.js';
+			$src    = apply_filters( 'woocommerce_get_asset_url', WC()->plugin_url() . '/' . $path, $path );
+
+			wp_register_script( $handle, $src, [ 'jquery' ], WC_VERSION, [ 'strategy' => 'defer' ] );
+		}
+
+		return $handle;
+	}
+
+	/**
 	 * Validates a value against the expected Stripe object ID shape: `{prefix}_{token}`,
 	 * word characters only, at most 255 characters (Stripe's documented ceiling).
 	 *
