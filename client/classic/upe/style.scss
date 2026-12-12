@@ -126,8 +126,12 @@ body:has( > .wp-site-blocks ) form.woocommerce-checkout #wc-stripe_acss_debit-up
 /*
  * Hide the classic save-card checkbox when Stripe Link handles save consent.
  * Toggled via document.body class from handleDisplayOfSavingCheckbox().
+ * The class is on the body element to survive re-rendering of payment boxes,
+ * but the selector must specify the `stripe` payment method box to ensure we
+ * don't hide the control for other gateways and we specifically target the
+ * Optimized Checkout element.
  */
-body.wc-stripe-hide-save-checkbox .woocommerce-SavedPaymentMethods-saveNew {
+body.wc-stripe-hide-save-checkbox #payment .payment_box.payment_method_stripe .woocommerce-SavedPaymentMethods-saveNew {
 	display: none !important;
 }
 
@@ -139,7 +143,7 @@ body.wc-stripe-hide-save-checkbox .woocommerce-SavedPaymentMethods-saveNew {
  * save_payment_method_checkbox() emit; :only-child keeps the fieldset visible
  * when third-party content is added inside it.
  */
-body.wc-stripe-hide-save-checkbox #payment .payment_box[class*='payment_method_stripe'] > fieldset:has( > .woocommerce-SavedPaymentMethods-saveNew:only-child ),
+body.wc-stripe-hide-save-checkbox #payment .payment_box.payment_method_stripe > fieldset:has( > .woocommerce-SavedPaymentMethods-saveNew:only-child ),
 #payment .payment_box[class*='payment_method_stripe'] > fieldset:has( > .woocommerce-SavedPaymentMethods-saveNew:only-child[style*='display: none'] ) {
 	display: none;
 }
