@@ -54,6 +54,13 @@ class WC_Stripe_API {
 	private static $instance;
 
 	/**
+	 * The text used to replace the response body of requests that should not be logged.
+	 *
+	 * @var string
+	 */
+	private const REDACTED_RESPONSE_BODY_PLACEHOLDER = '[REDACTED]';
+
+	/**
 	 * Get instance of WC_Stripe_API.
 	 *
 	 * @return WC_Stripe_API
@@ -341,12 +348,16 @@ class WC_Stripe_API {
 		$response_body = json_decode( $response_body_raw );
 
 		if ( WC_Stripe_Logger::can_log( 'debug' ) ) {
+			$response_body_to_log = self::should_log_response_body( $api, $method )
+				? WC_Stripe_Connect::redact_sensitive_data( $response_body )
+				: self::REDACTED_RESPONSE_BODY_PLACEHOLDER;
+
 			WC_Stripe_Logger::debug(
 				"Stripe API response: {$method} {$api}",
 				[
 					'stripe_api_key'    => $masked_secret_key,
 					'stripe_request_id' => self::get_stripe_request_id( $response ),
-					'response'          => WC_Stripe_Connect::redact_sensitive_data( $response_body ),
+					'response'          => $response_body_to_log,
 				]
 			);
 		}
@@ -469,17 +480,46 @@ class WC_Stripe_API {
 		$response_body = json_decode( $response_body_raw );
 
 		if ( WC_Stripe_Logger::can_log( 'debug' ) ) {
+			$response_body_to_log = self::should_log_response_body( $api, 'GET' )
+				? WC_Stripe_Connect::redact_sensitive_data( $response_body )
+				: self::REDACTED_RESPONSE_BODY_PLACEHOLDER;
+
 			WC_Stripe_Logger::debug(
 				"Stripe API response: GET {$api}",
 				[
 					'stripe_api_key'    => $masked_secret_key,
 					'stripe_request_id' => self::get_stripe_request_id( $response ),
-					'response'          => WC_Stripe_Connect::redact_sensitive_data( $response_body ),
+					'response'          => $response_body_to_log,
 				]
 			);
 		}
 
 		return $response_body;
+	}
+
+	/**
+	 * Determines whether a Stripe API request response body should be logged.
+	 *
+	 * @since 11.1.0
+	 *
+	 * @param string $api    The request URL path.
+	 * @param string $method The request HTTP method.
+	 *
+	 * @return bool Whether response body should be logged.
+	 */
+	private static function should_log_response_body( string $api, string $method ) {
+		if ( 'GET' !== $method ) {
+			return true;
+		}
+
+		/**
+		 * The response bodies of GET requests to /balance  and /payouts should not be logged because they can be large and may contain sensitive data.
+		 */
+		if ( str_starts_with( $api, 'balance' ) || str_starts_with( $api, 'payouts' ) ) {
+			return false;
+		}
+
+		return true;
 	}
 
 	/**
