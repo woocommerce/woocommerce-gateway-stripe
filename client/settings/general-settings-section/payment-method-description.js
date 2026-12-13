@@ -1,7 +1,10 @@
 import React from 'react';
 import styled from '@emotion/styled';
+import { usePMCSyncControl } from '../pmc-sync';
 import PaymentMethodMissingCurrencyPill from '../../components/payment-method-missing-currency-pill';
 import RecurringPaymentIcon from '../../components/recurring-payment-icon';
+import PaymentMethodUnavailablePill from 'wcstripe/components/payment-method-unavailable-pill';
+import { __ } from '@wordpress/i18n';
 import PaymentMethodCapabilityStatusPill from 'wcstripe/components/payment-method-capability-status-pill';
 import PaymentMethodUnavailableDueConflictPill from 'wcstripe/components/payment-method-unavailable-due-conflict-pill';
 import usePaymentMethodUnavailableReason from 'wcstripe/utils/use-payment-method-unavailable-reason';
@@ -50,6 +53,11 @@ const PaymentMethodDescription = ( {
 	supportsRecurring,
 	...restProps
 } ) => {
+	const {
+		difference,
+		description: comparison,
+		editing,
+	} = usePMCSyncControl( id );
 	const unavailableReason = usePaymentMethodUnavailableReason( id );
 	const showMissingCurrencyPill =
 		PAYMENT_METHOD_UNAVAILABLE_REASONS.UNSUPPORTED_CURRENCY ===
@@ -65,6 +73,16 @@ const PaymentMethodDescription = ( {
 			<div>
 				<LabelWrapper>
 					<Label>{ label }</Label>
+					{ difference && (
+						<PaymentMethodUnavailablePill
+							title={ __(
+								'Differs from Stripe',
+								'woocommerce-gateway-stripe'
+							) }
+						>
+							{ comparison }
+						</PaymentMethodUnavailablePill>
+					) }
 					{ supportsRecurring && <RecurringPaymentIcon /> }
 					{ showMissingCurrencyPill && (
 						<PaymentMethodMissingCurrencyPill
@@ -83,6 +101,9 @@ const PaymentMethodDescription = ( {
 						/>
 					) }
 				</LabelWrapper>
+				{ editing && difference && (
+					<Description>{ comparison }</Description>
+				) }
 				<Description>{ description }</Description>
 			</div>
 		</Wrapper>
