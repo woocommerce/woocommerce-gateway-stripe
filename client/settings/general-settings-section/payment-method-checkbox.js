@@ -2,16 +2,10 @@ import React from 'react';
 import styled from '@emotion/styled';
 import { Icon, info } from '@wordpress/icons';
 import { usePMCSyncControl } from '../pmc-sync';
-import { CheckboxControl, VisuallyHidden } from '@wordpress/components';
+import { ToggleControl, VisuallyHidden } from '@wordpress/components';
 import { __, sprintf } from '@wordpress/i18n';
 import { useEnabledPaymentMethodIds, useManualCapture } from 'wcstripe/data';
 import Tooltip from 'wcstripe/components/tooltip';
-
-const StyledCheckbox = styled( CheckboxControl )`
-	.components-base-control__field {
-		margin-bottom: 0;
-	}
-`;
 
 const AlertIcon = styled( Icon )`
 	fill: #f0b849;
@@ -85,7 +79,8 @@ const PaymentMethodCheckbox = ( {
 					</IconWrapper>
 				</Tooltip>
 			) : (
-				<StyledCheckbox
+				<ToggleControl
+					__nextHasNoMarginBottom
 					label={ <VisuallyHidden>{ label }</VisuallyHidden> }
 					{ ...control }
 				/>

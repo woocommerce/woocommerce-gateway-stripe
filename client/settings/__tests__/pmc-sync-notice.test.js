@@ -10,7 +10,7 @@ import {
 	useManualCapture,
 } from '../../data';
 import { useAccount } from '../../data/account';
-import { CheckboxControl } from '@wordpress/components';
+import { ToggleControl } from '@wordpress/components';
 import { useDispatch } from '@wordpress/data';
 import apiFetch from '@wordpress/api-fetch';
 
@@ -56,7 +56,7 @@ const Wallets = () => {
 		false,
 		jest.fn()
 	);
-	return <CheckboxControl label="Apple Pay / Google Pay" { ...control } />;
+	return <ToggleControl label="Apple Pay / Google Pay" { ...control } />;
 };
 const PMCSyncNotice = ( {
 	onResolved,

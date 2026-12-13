@@ -15,7 +15,7 @@ import AmazonPayIcon from '../../payment-method-icons/amazon-pay';
 import PaymentMethodMissingCurrencyPill from '../../components/payment-method-missing-currency-pill';
 import PaymentMethodUnavailablePill from 'wcstripe/components/payment-method-unavailable-pill';
 import { __ } from '@wordpress/i18n';
-import { Card, CheckboxControl } from '@wordpress/components';
+import { Card, ToggleControl, VisuallyHidden } from '@wordpress/components';
 import { addQueryArgs } from '@wordpress/url';
 import {
 	PAYMENT_METHOD_LINK,
@@ -139,11 +139,16 @@ const PaymentRequestSection = () => {
 				<ul className="express-checkouts-list">
 					<li className="express-checkout has-icon-border">
 						<div className="express-checkout__checkbox">
-							<CheckboxControl
-								label={ __(
-									'Apple Pay / Google Pay Input',
-									'woocommerce-gateway-stripe'
-								) }
+							<ToggleControl
+								__nextHasNoMarginBottom
+								label={
+									<VisuallyHidden>
+										{ __(
+											'Apple Pay / Google Pay Input',
+											'woocommerce-gateway-stripe'
+										) }
+									</VisuallyHidden>
+								}
 								{ ...wallets.control }
 							/>
 						</div>
@@ -230,11 +235,16 @@ const PaymentRequestSection = () => {
 					</li>
 					<li className="express-checkout has-icon-border">
 						<div className="express-checkout__checkbox loadable-checkbox label-hidden">
-							<CheckboxControl
-								label={ __(
-									'Link by Stripe Input',
-									'woocommerce-gateway-stripe'
-								) }
+							<ToggleControl
+								__nextHasNoMarginBottom
+								label={
+									<VisuallyHidden>
+										{ __(
+											'Link by Stripe Input',
+											'woocommerce-gateway-stripe'
+										) }
+									</VisuallyHidden>
+								}
 								{ ...link.control }
 							/>
 						</div>
@@ -316,11 +326,16 @@ const PaymentRequestSection = () => {
 					{ ( isAmazonPayAvailable || amazon.difference ) && (
 						<li className="express-checkout has-icon-border">
 							<div className="express-checkout__checkbox">
-								<CheckboxControl
-									label={ __(
-										'Amazon Pay Input',
-										'woocommerce-gateway-stripe'
-									) }
+								<ToggleControl
+									__nextHasNoMarginBottom
+									label={
+										<VisuallyHidden>
+											{ __(
+												'Amazon Pay Input',
+												'woocommerce-gateway-stripe'
+											) }
+										</VisuallyHidden>
+									}
 									{ ...amazon.control }
 								/>
 							</div>
