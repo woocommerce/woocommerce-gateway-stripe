@@ -2771,6 +2771,34 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 		$this->assertSame( 'no', WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
 	}
 
+	/**
+	 * A slow fetch must not let a superseded owner enable synchronization.
+	 */
+	public function test_resolution_rejects_lost_lock(): void {
+		$this->configure_sync_settings();
+		$configuration = $this->sync_configuration();
+		$api           = $this->createMock( WC_Stripe_API::class );
+		$api->method( 'get_payment_method_configurations' )->willReturn( (object) [ 'data' => [ $configuration ] ] );
+		WC_Stripe_API::set_instance( $api );
+		$review = WC_Stripe_Payment_Method_Configurations::get_sync_review();
+		$api    = $this->createMock( WC_Stripe_API::class );
+		$api->method( 'get_payment_method_configurations' )->willReturnCallback(
+			function () use ( $configuration ) {
+				update_option( 'wc_stripe_pmc_sync_review_lock', time() . ':replacement', false );
+				return (object) [ 'data' => [ $configuration ] ];
+			}
+		);
+		WC_Stripe_API::set_instance( $api );
+		try {
+			$result = WC_Stripe_Payment_Method_Configurations::resolve_sync_review( 'custom', $review['revision'], [ 'klarna' => true ] );
+			$this->assertWPError( $result );
+			$this->assertSame( 'pmc_changed', $result->get_error_code() );
+			$this->assertSame( 'no', WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
+		} finally {
+			delete_option( 'wc_stripe_pmc_sync_review_lock' );
+		}
+	}
+
 	public function test_matching_refresh_caches_without_resuming(): void {
 		$this->configure_sync_settings( 'no', [ 'card', 'klarna' ] );
 		$configuration = $this->sync_configuration();
@@ -2786,6 +2814,18 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 		$this->assertSame( 'no', WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
 		$this->assertSame( $configuration->id, WC_Stripe_Database_Cache::get( WC_Stripe_Payment_Method_Configurations::CONFIGURATION_CACHE_KEY )->id );
 	}
+	/**
+	 * A valid slow request outlives the old thirty-second lease.
+	 */
+	public function test_settings_lock_covers_slow_stripe_request(): void {
+		update_option( 'wc_stripe_pmc_sync_review_lock', ( time() - 75 ) . ':slow-request', false );
+		try {
+			$this->assertNull( WC_Stripe_Payment_Method_Configurations::acquire_sync_settings_lock() );
+		} finally {
+			delete_option( 'wc_stripe_pmc_sync_review_lock' );
+		}
+	}
+
 	/**
 	 * REST must reject strings before schema sanitization turns them into booleans.
 	 */

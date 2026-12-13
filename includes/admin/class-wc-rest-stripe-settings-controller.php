@@ -306,9 +306,24 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 	 *
 	 * @param WP_REST_Request $request Full data about the request.
 	 *
-	 * @return WP_REST_Response
+	 * @return WP_REST_Response|WP_Error
 	 */
 	public function update_settings( WP_REST_Request $request ) {
+		return WC_Stripe_Payment_Method_Configurations::with_sync_settings_lock(
+			function () use ( $request ) {
+				return $this->save_settings( $request );
+			}
+		);
+	}
+
+	/**
+	 * The enclosing lock keeps ordinary saves from overwriting a review resolution.
+	 *
+	 * @since x.x.x
+	 * @param WP_REST_Request $request Full data about the request.
+	 * @return WP_REST_Response
+	 */
+	private function save_settings( WP_REST_Request $request ) {
 		// Each update_* call below persists the whole option, so start from what is in the
 		// database rather than the copy this instance loaded before any earlier write.
 		$this->gateway->init_settings();

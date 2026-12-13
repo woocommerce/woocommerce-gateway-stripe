@@ -285,6 +285,21 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public function set_account_keys( WP_REST_Request $request ) {
+		return WC_Stripe_Payment_Method_Configurations::with_sync_settings_lock(
+			function () use ( $request ) {
+				return $this->save_account_keys( $request );
+			}
+		);
+	}
+
+	/**
+	 * The enclosing lock protects the settings snapshot and webhook decommissioning together.
+	 *
+	 * @since x.x.x
+	 * @param WP_REST_Request $request Full data about the request.
+	 * @return WP_REST_Response
+	 */
+	private function save_account_keys( WP_REST_Request $request ) {
 		$settings       = WC_Stripe_Helper::get_stripe_settings();
 		$allowed_params = [ 'publishable_key', 'secret_key', 'webhook_secret', 'test_publishable_key', 'test_secret_key', 'test_webhook_secret' ];
 
@@ -335,23 +350,13 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 			|| ( $current_account_keys['test_secret_key'] ?? '' ) !== ( $settings['test_secret_key'] ?? '' );
 		$keys_changed      = $live_keys_changed || $test_keys_changed;
 		if ( WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() ) {
-			// A concurrent review resolution rewrites the whole settings option from its own
-			// captured copy; interleaving with this write could restore the replaced credentials.
-			$lock_owner = WC_Stripe_Payment_Method_Configurations::acquire_sync_settings_lock();
-			if ( null === $lock_owner ) {
-				return new WP_Error( 'wc_stripe_settings_busy', __( 'Another payment settings update is in progress. Please try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 409 ] );
+			// Only replacing a connected mode's own credentials can change which account that mode
+			// syncs with; adding keys for a previously unconfigured mode keeps the confirmed state.
+			if ( ( $live_keys_changed && WC_Stripe_Helper::is_connected( 'live' ) ) || ( $test_keys_changed && WC_Stripe_Helper::is_connected( 'test' ) ) ) {
+				// Option-update hooks can read the PMC immediately, so disable sync before replacing credentials.
+				$settings['pmc_enabled'] = 'no';
 			}
-			try {
-				// Only replacing a connected mode's own credentials can change which account that mode
-				// syncs with; adding keys for a previously unconfigured mode keeps the confirmed state.
-				if ( ( $live_keys_changed && WC_Stripe_Helper::is_connected( 'live' ) ) || ( $test_keys_changed && WC_Stripe_Helper::is_connected( 'test' ) ) ) {
-					// Option-update hooks can read the PMC immediately, so disable sync before replacing credentials.
-					$settings['pmc_enabled'] = 'no';
-				}
-				WC_Stripe_Helper::update_main_stripe_settings( $settings );
-			} finally {
-				WC_Stripe_Payment_Method_Configurations::release_sync_settings_lock( $lock_owner );
-			}
+			WC_Stripe_Helper::update_main_stripe_settings( $settings );
 		} else {
 			WC_Stripe_Helper::update_main_stripe_settings( $settings );
 

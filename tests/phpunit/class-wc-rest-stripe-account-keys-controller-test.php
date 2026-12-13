@@ -300,6 +300,10 @@ class WC_REST_Stripe_Account_Keys_Controller_Test extends WC_Mock_Stripe_API_Uni
 				'pmc_enabled'     => 'yes',
 			]
 		);
+		$webhooks = $this->createMock( WC_Stripe_Webhook_Settings::class );
+		$webhooks->expects( $this->never() )->method( 'decommission_for_key_change' );
+		$previous_webhooks                          = WC_Stripe::get_instance()->webhook_settings;
+		WC_Stripe::get_instance()->webhook_settings = $webhooks;
 		update_option( 'wc_stripe_pmc_sync_review_lock', time() . ':another-request', false );
 		$request = new WP_REST_Request( 'POST', self::ROUTE );
 		$request->set_param( 'publishable_key', 'pk_live-key-updated' );
@@ -307,6 +311,7 @@ class WC_REST_Stripe_Account_Keys_Controller_Test extends WC_Mock_Stripe_API_Uni
 			$result = $this->controller->set_account_keys( $request );
 		} finally {
 			delete_option( 'wc_stripe_pmc_sync_review_lock' );
+			WC_Stripe::get_instance()->webhook_settings = $previous_webhooks;
 		}
 		$this->assertWPError( $result );
 		$this->assertSame( 'pk_live-key', WC_Stripe_Helper::get_stripe_settings()['publishable_key'] );

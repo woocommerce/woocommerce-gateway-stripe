@@ -1265,4 +1265,20 @@ class WC_REST_Stripe_Settings_Controller_Test extends WC_Mock_Stripe_API_Unit_Te
 	private function get_gateway() {
 		return self::$gateway;
 	}
+	/**
+	 * An ordinary save cannot overwrite the selections a pending reconciliation is applying.
+	 */
+	public function test_settings_save_waits_for_resolution(): void {
+		PMC_Test_Helper::enable_confirmation_flow();
+		$before = WC_Stripe_Helper::get_stripe_settings();
+		update_option( 'wc_stripe_pmc_sync_review_lock', time() . ':resolution', false );
+		try {
+			$result = $this->controller->update_settings( new WP_REST_Request( 'POST', self::SETTINGS_ROUTE ) );
+			$this->assertWPError( $result );
+			$this->assertSame( 'wc_stripe_settings_busy', $result->get_error_code() );
+			$this->assertSame( $before, WC_Stripe_Helper::get_stripe_settings() );
+		} finally {
+			delete_option( 'wc_stripe_pmc_sync_review_lock' );
+		}
+	}
 }

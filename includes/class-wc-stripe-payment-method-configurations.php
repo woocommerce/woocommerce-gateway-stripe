@@ -66,11 +66,11 @@ class WC_Stripe_Payment_Method_Configurations {
 	private const SYNC_SETTINGS_LOCK_OPTION = 'wc_stripe_pmc_sync_review_lock';
 
 	/**
-	 * How long a crashed writer may hold the lock before another request reclaims it.
+	 * Covers both the configuration fetch and update (each allows 70 seconds), plus local saves.
 	 *
 	 * @var int
 	 */
-	private const SYNC_SETTINGS_LOCK_TTL = 30;
+	private const SYNC_SETTINGS_LOCK_TTL = 5 * MINUTE_IN_SECONDS;
 
 	/**
 	 * Get the merchant payment method configuration in Stripe.
@@ -1249,7 +1249,7 @@ class WC_Stripe_Payment_Method_Configurations {
 			return new WP_Error( 'pmc_changed', __( 'Payment settings changed. Refresh the comparison and try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 409 ] );
 		}
 		try {
-			return self::commit_sync_review( $source, $revision, $choices );
+			return self::commit_sync_review( $source, $revision, $choices, $lock_owner );
 		} catch ( WC_Stripe_Exception $e ) {
 			// WC_Stripe_API::request() throws on empty responses; surface a REST error, not a 500.
 			WC_Stripe_Logger::error( 'Stripe transport error while resolving the PMC sync review', [ 'error' => $e->getMessage() ] );
@@ -1269,7 +1269,13 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * @return string|null The lock owner token, or null when another writer holds the lock.
 	 */
 	public static function acquire_sync_settings_lock(): ?string {
-		return WC_Stripe_Option_Lock::acquire( self::SYNC_SETTINGS_LOCK_OPTION, self::SYNC_SETTINGS_LOCK_TTL );
+		$owner = WC_Stripe_Option_Lock::acquire( self::SYNC_SETTINGS_LOCK_OPTION, self::SYNC_SETTINGS_LOCK_TTL );
+		if ( null !== $owner ) {
+			// Bootstrap may have read settings before the previous writer released its lock.
+			wp_cache_delete( WC_Stripe::SETTINGS_OPTION_NAME, 'options' );
+			wp_cache_delete( 'alloptions', 'options' );
+		}
+		return $owner;
 	}
 
 	/**
@@ -1284,6 +1290,44 @@ class WC_Stripe_Payment_Method_Configurations {
 	}
 
 	/**
+	 * Coordinate settings writers before they read settings or exchange credentials.
+	 *
+	 * @since x.x.x
+	 * @template T
+	 * @param callable(): T $write Settings operation.
+	 * @return T|WP_Error
+	 */
+	public static function with_sync_settings_lock( callable $write ) {
+		if ( ! WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() ) {
+			return $write();
+		}
+		$owner = self::acquire_sync_settings_lock();
+		if ( null === $owner ) {
+			return new WP_Error( 'wc_stripe_settings_busy', __( 'Another payment settings update is in progress. Please try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 409 ] );
+		}
+		try {
+			return $write();
+		} finally {
+			self::release_sync_settings_lock( $owner );
+		}
+	}
+
+	/**
+	 * A stalled request must not write after another request reclaimed its lease.
+	 *
+	 * @since x.x.x
+	 * @param string $owner Lock owner.
+	 * @param int    $remaining Seconds reserved for the next operation.
+	 * @return bool
+	 */
+	private static function owns_sync_settings_lock( string $owner, int $remaining = 0 ): bool {
+		// Bypass this request's option cache to observe another writer's takeover.
+		wp_cache_delete( self::SYNC_SETTINGS_LOCK_OPTION, 'options' );
+		return get_option( self::SYNC_SETTINGS_LOCK_OPTION ) === $owner
+			&& time() - (int) strtok( $owner, ':' ) + $remaining < self::SYNC_SETTINGS_LOCK_TTL;
+	}
+
+	/**
 	 * Builds the review, applies the chosen side, and verifies before enabling synchronization.
 	 *
 	 * @since x.x.x
@@ -1291,9 +1335,10 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * @param string $source Either woocommerce or stripe.
 	 * @param string $revision Revision returned by get_sync_review().
 	 * @param array|null $choices Final enabled states for each differing method when source is custom.
+	 * @param string $lock_owner Lock owner.
 	 * @return true|WP_Error
 	 */
-	private static function commit_sync_review( string $source, string $revision, ?array $choices ) {
+	private static function commit_sync_review( string $source, string $revision, ?array $choices, string $lock_owner ) {
 		$result = self::build_sync_review();
 		if ( is_wp_error( $result ) ) {
 			return $result;
@@ -1348,6 +1393,9 @@ class WC_Stripe_Payment_Method_Configurations {
 				$payload[ $id ] = [ 'display_preference' => [ 'preference' => $preference ] ];
 			}
 			if ( $payload ) {
+				if ( ! self::owns_sync_settings_lock( $lock_owner, 80 ) ) {
+					return new WP_Error( 'pmc_changed', __( 'Payment settings changed. Refresh the comparison and try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 409 ] );
+				}
 				$configuration = WC_Stripe_API::get_instance()->update_payment_method_configurations( $configuration->id, $payload );
 			}
 		}
@@ -1361,7 +1409,7 @@ class WC_Stripe_Payment_Method_Configurations {
 			return new WP_Error( 'pmc_verification_failed', __( 'Stripe could not apply all selected payment methods. Synchronization remains off. Refresh the comparison or use Stripe’s settings.', 'woocommerce-gateway-stripe' ) . ( $rejected ? ' ' . implode( ', ', $rejected ) : '' ), [ 'status' => 502 ] );
 		}
 		$settings = WC_Stripe::get_instance()->get_settings();
-		if ( self::connection_context() !== $context || self::local_selections( $settings ) !== $review['local'] || self::is_enabled() ) {
+		if ( ! self::owns_sync_settings_lock( $lock_owner ) || self::connection_context() !== $context || self::local_selections( $settings ) !== $review['local'] || self::is_enabled() ) {
 			return new WP_Error( 'pmc_changed', __( 'Payment settings changed. Refresh the comparison and try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 409 ] );
 		}
 		// The merged array always differs here (pmc_enabled flips to 'yes'), so a false return is

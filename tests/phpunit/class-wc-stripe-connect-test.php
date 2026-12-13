@@ -1632,4 +1632,23 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		$method->setAccessible( true );
 		$method->invoke( $this->connect, $result, $type, $mode );
 	}
+	/**
+	 * Contention must be detected before exchanging a one-use code or rotating a refresh token.
+	 */
+	public function test_oauth_contention_does_not_exchange_credentials(): void {
+		$api = $this->createMock( WC_Stripe_Connect_API::class );
+		$api->expects( $this->never() )->method( 'get_stripe_oauth_keys' );
+		$api->expects( $this->never() )->method( 'refresh_stripe_app_oauth_keys' );
+		$connect = new WC_Stripe_Connect( $api );
+		update_option( 'wc_stripe_pmc_sync_review_lock', time() . ':resolution', false );
+		try {
+			$result = $connect->connect_oauth( 'state', 'code' );
+			$this->assertWPError( $result );
+			$this->assertSame( 'wc_stripe_settings_busy', $result->get_error_code() );
+			$connect->refresh_connection();
+			$this->assertNotFalse( as_next_scheduled_action( 'wc_stripe_refresh_connection', [], WC_Stripe_Action_Scheduler_Service::GROUP_ID ) );
+		} finally {
+			delete_option( 'wc_stripe_pmc_sync_review_lock' );
+		}
+	}
 }

@@ -95,6 +95,25 @@ if ( ! class_exists( 'WC_Stripe_Connect' ) ) {
 		 * @return stdClass|WP_Error
 		 */
 		public function connect_oauth( $state, $code, $type = 'connect', $mode = 'live' ) {
+			// Claim the settings write before consuming the one-use OAuth state or exchanging tokens.
+			return WC_Stripe_Payment_Method_Configurations::with_sync_settings_lock(
+				function () use ( $state, $code, $type, $mode ) {
+					return $this->exchange_oauth_credentials( $state, $code, $type, $mode );
+				}
+			);
+		}
+
+		/**
+		 * The enclosing lock is acquired before the one-use OAuth state is consumed.
+		 *
+		 * @since x.x.x
+		 * @param string $state State token.
+		 * @param string $code OAuth code.
+		 * @param string $type Connection type.
+		 * @param string $mode Connection mode.
+		 * @return stdClass|WP_Error
+		 */
+		private function exchange_oauth_credentials( $state, $code, $type, $mode ) {
 			// The state parameter is used to protect against CSRF.
 			// It's a unique, randomly generated, opaque, and non-guessable string that is sent when starting the
 			// authentication request and validated when processing the response.
@@ -661,6 +680,24 @@ if ( ! class_exists( 'WC_Stripe_Connect' ) ) {
 		 * @since 8.6.0
 		 */
 		public function refresh_connection() {
+			$result = WC_Stripe_Payment_Method_Configurations::with_sync_settings_lock(
+				function () {
+					$this->refresh_connection_credentials();
+				}
+			);
+			if ( is_wp_error( $result ) ) {
+				// No token was exchanged, so a short retry can safely use the current refresh token.
+				as_schedule_single_action( time() + MINUTE_IN_SECONDS, 'wc_stripe_refresh_connection', [], WC_Stripe_Action_Scheduler_Service::GROUP_ID );
+			}
+		}
+
+		/**
+		 * The enclosing lock prevents rotating tokens until their settings write can proceed.
+		 *
+		 * @since x.x.x
+		 * @return void
+		 */
+		private function refresh_connection_credentials() {
 			if ( ! $this->is_connected_via_app_oauth() ) {
 				return;
 			}
