@@ -29,7 +29,7 @@ const local = {
 const review = {
 	differences: {
 		klarna: { local: false, stripe: true, overridable: true },
-		apple_pay_google_pay: { local: false, stripe: true, overridable: true },
+		google_pay: { local: false, stripe: true, overridable: true },
 	},
 	differs: true,
 	revision: 'revision',
@@ -51,12 +51,14 @@ const updateSettings = jest.fn();
 const updateSettingsValues = jest.fn();
 
 const Wallets = () => {
-	const { control } = usePMCSyncControl(
-		'apple_pay_google_pay',
-		false,
-		jest.fn()
+	const apple = usePMCSyncControl( 'apple_pay', false, jest.fn() );
+	const { control } = usePMCSyncControl( 'google_pay', false, jest.fn() );
+	return (
+		<>
+			<ToggleControl label="Apple Pay" { ...apple.control } />
+			<ToggleControl label="Google Pay" { ...control } />
+		</>
 	);
-	return <ToggleControl label="Apple Pay / Google Pay" { ...control } />;
 };
 const PMCSyncNotice = ( {
 	onResolved,
@@ -185,7 +187,7 @@ it( 'stages inline choices without changing saved settings and applies both sect
 	expect( screen.getByRole( 'checkbox', { name: 'Klarna' } ) ).toBeChecked();
 	expect( screen.getByRole( 'checkbox', { name: 'Card' } ) ).toBeDisabled();
 	expect(
-		screen.getByRole( 'checkbox', { name: 'Apple Pay / Google Pay' } )
+		screen.getByRole( 'checkbox', { name: 'Google Pay' } )
 	).not.toBeChecked();
 	expect( updateSettings ).not.toHaveBeenCalled();
 	expect(
@@ -199,7 +201,7 @@ it( 'stages inline choices without changing saved settings and applies both sect
 			data: {
 				source: 'custom',
 				revision: 'revision',
-				choices: { klarna: true, apple_pay_google_pay: false },
+				choices: { klarna: true, google_pay: false },
 			},
 		} )
 	);
@@ -241,13 +243,46 @@ it.each( [ false, true ] )(
 					data: {
 						source: 'custom',
 						revision: 'revision',
-						choices: { klarna: true, apple_pay_google_pay: false },
+						choices: { klarna: true, google_pay: false },
 					},
 				} )
 			)
 		);
 	}
 );
+
+it( 'applies independent Apple Pay and Google Pay choices', async () => {
+	apiFetch.mockResolvedValueOnce( {
+		...review,
+		differences: {
+			apple_pay: { local: false, stripe: true, overridable: true },
+			google_pay: { local: true, stripe: false, overridable: true },
+		},
+	} );
+	render( <PMCSyncNotice onResolved={ jest.fn() } showControls /> );
+	await screen.findByRole( 'button', { name: 'Review differences' } );
+	userEvent.click( screen.getByRole( 'checkbox', { name: 'Apple Pay' } ) );
+	expect(
+		screen.getByRole( 'checkbox', { name: 'Google Pay' } )
+	).toBeChecked();
+	userEvent.click( screen.getByRole( 'checkbox', { name: 'Google Pay' } ) );
+	expect(
+		screen.getByRole( 'checkbox', { name: 'Apple Pay' } )
+	).toBeChecked();
+	userEvent.click( screen.getByRole( 'button', { name: 'Apply choices' } ) );
+	await waitFor( () =>
+		expect( apiFetch ).toHaveBeenLastCalledWith(
+			expect.objectContaining( {
+				method: 'POST',
+				data: {
+					source: 'custom',
+					revision: 'revision',
+					choices: { apple_pay: true, google_pay: false },
+				},
+			} )
+		)
+	);
+} );
 
 it( 'cancels staged choices without saving or changing checkout', async () => {
 	render( <PMCSyncNotice onResolved={ jest.fn() } showControls /> );
@@ -263,11 +298,11 @@ it( 'cancels staged choices without saving or changing checkout', async () => {
 	expect( updateSettings ).not.toHaveBeenCalled();
 } );
 
-it( 'uses the Stripe value for a locked difference and counts the grouped wallets once', async () => {
+it( 'uses the Stripe value for a locked difference and counts only that wallet', async () => {
 	apiFetch.mockResolvedValueOnce( {
 		...review,
 		differences: {
-			apple_pay_google_pay: {
+			google_pay: {
 				local: false,
 				stripe: true,
 				overridable: false,
@@ -283,10 +318,10 @@ it( 'uses the Stripe value for a locked difference and counts the grouped wallet
 		screen.getByRole( 'button', { name: 'Review differences' } )
 	);
 	expect(
-		screen.getByRole( 'checkbox', { name: 'Apple Pay / Google Pay' } )
+		screen.getByRole( 'checkbox', { name: 'Google Pay' } )
 	).toBeChecked();
 	expect(
-		screen.getByRole( 'checkbox', { name: 'Apple Pay / Google Pay' } )
+		screen.getByRole( 'checkbox', { name: 'Google Pay' } )
 	).toBeDisabled();
 } );
 
@@ -322,7 +357,7 @@ it( 'blocks further payment-method edits and duplicate submissions during Apply'
 	userEvent.click( screen.getByRole( 'button', { name: 'Apply choices' } ) );
 	expect( screen.getByRole( 'checkbox', { name: 'Klarna' } ) ).toBeDisabled();
 	expect(
-		screen.getByRole( 'checkbox', { name: 'Apple Pay / Google Pay' } )
+		screen.getByRole( 'checkbox', { name: 'Google Pay' } )
 	).toBeDisabled();
 	expect(
 		screen.getByRole( 'button', { name: 'Apply choices' } )

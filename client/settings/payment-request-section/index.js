@@ -1,11 +1,13 @@
 import React from 'react';
 import interpolateComponents from '@automattic/interpolate-components';
 import { usePMCSyncControl } from '../pmc-sync';
-import PaymentRequestIcon from '../../payment-method-icons/payment-request';
+import ApplePayIcon from '../../payment-method-icons/apple-pay';
+import GooglePayIcon from '../../payment-method-icons/google-pay';
 import LinkIcon from '../../payment-method-icons/link';
 import CardBody from '../card-body';
 import {
-	useExpressCheckoutEnabledSettings,
+	useApplePayEnabledSettings,
+	useGooglePayEnabledSettings,
 	useAmazonPayEnabledSettings,
 	useEnabledPaymentMethodIds,
 	useGetAvailablePaymentMethodIds,
@@ -28,8 +30,10 @@ import usePaymentMethodUnavailableReason from 'wcstripe/utils/use-payment-method
 import PaymentMethodRequiresCardMethodPill from 'wcstripe/components/payment-method-requires-card-method-pill';
 
 const PaymentRequestSection = () => {
-	const [ isExpressCheckoutEnabled, updateIsExpressCheckoutEnabled ] =
-		useExpressCheckoutEnabledSettings();
+	const [ applePayEnabled, setApplePayEnabled ] =
+		useApplePayEnabledSettings();
+	const [ googlePayEnabled, setGooglePayEnabled ] =
+		useGooglePayEnabledSettings();
 
 	const [ isAmazonPayEnabled, updateIsAmazonPayEnabled ] =
 		useAmazonPayEnabledSettings();
@@ -86,9 +90,6 @@ const PaymentRequestSection = () => {
 	const isStripeLinkEnabled =
 		enabledMethodIds.includes( PAYMENT_METHOD_LINK );
 
-	const customizeAppearanceURL = addQueryArgs( window.location.href, {
-		area: 'express_checkout',
-	} );
 	const customizeAmazonPayAppearanceURL = addQueryArgs(
 		window.location.href,
 		{
@@ -107,18 +108,20 @@ const PaymentRequestSection = () => {
 		amazonPayUnavailableReason !== null &&
 		! enabledMethodIds.includes( PAYMENT_METHOD_AMAZON_PAY );
 
-	const isApplePayGooglePayDisabled =
-		applePayGooglePayUnavailableReason !== null &&
-		! isExpressCheckoutEnabled;
-
 	const isLinkDisabled =
 		linkUnavailableReason !== null && ! isStripeLinkEnabled;
 
-	const wallets = usePMCSyncControl(
-		'apple_pay_google_pay',
-		isExpressCheckoutEnabled,
-		updateIsExpressCheckoutEnabled,
-		isApplePayGooglePayDisabled
+	const apple = usePMCSyncControl(
+		'apple_pay',
+		applePayEnabled,
+		setApplePayEnabled,
+		applePayGooglePayUnavailableReason !== null && ! applePayEnabled
+	);
+	const google = usePMCSyncControl(
+		'google_pay',
+		googlePayEnabled,
+		setGooglePayEnabled,
+		applePayGooglePayUnavailableReason !== null && ! googlePayEnabled
 	);
 	const link = usePMCSyncControl(
 		'link',
@@ -137,102 +140,122 @@ const PaymentRequestSection = () => {
 		<Card className="express-checkouts">
 			<CardBody size={ 0 }>
 				<ul className="express-checkouts-list">
-					<li className="express-checkout has-icon-border">
-						<div className="express-checkout__checkbox">
-							<ToggleControl
-								__nextHasNoMarginBottom
-								label={
-									<VisuallyHidden>
-										{ __(
-											'Apple Pay / Google Pay Input',
-											'woocommerce-gateway-stripe'
-										) }
-									</VisuallyHidden>
-								}
-								{ ...wallets.control }
-							/>
-						</div>
-						<div className="express-checkout__icon">
-							<PaymentRequestIcon size="medium" />
-						</div>
-						<div className="express-checkout__label-container">
-							<div className="express-checkout__label">
-								{ __(
-									'Apple Pay / Google Pay',
-									'woocommerce-gateway-stripe'
-								) }
-								{ wallets.difference && (
-									<PaymentMethodUnavailablePill
-										title={ __(
-											'Differs from Stripe',
-											'woocommerce-gateway-stripe'
-										) }
-									>
-										{ wallets.description }
-									</PaymentMethodUnavailablePill>
-								) }
-								{ showRequiresCardMethodPillForApplePayGooglePay && (
-									<PaymentMethodRequiresCardMethodPill
-										id={
-											PAYMENT_METHOD_APPLE_PAY_GOOGLE_PAY
-										}
-										label={ __(
-											'Apple Pay / Google Pay',
-											'woocommerce-gateway-stripe'
-										) }
-									/>
-								) }
+					{ [
+						{
+							id: 'apple_pay',
+							label: __(
+								'Apple Pay',
+								'woocommerce-gateway-stripe'
+							),
+							sync: apple,
+							Icon: ApplePayIcon,
+							terms: __(
+								"By enabling Apple Pay, you agree to {{stripeLink}}Stripe{{/stripeLink}} and {{providerLink}}Apple{{/providerLink}}'s terms of use.",
+								'woocommerce-gateway-stripe'
+							),
+							termsUrl:
+								'https://developer.apple.com/apple-pay/acceptable-use-guidelines-for-websites/',
+						},
+						{
+							id: 'google_pay',
+							label: __(
+								'Google Pay',
+								'woocommerce-gateway-stripe'
+							),
+							sync: google,
+							Icon: GooglePayIcon,
+							terms: __(
+								"By enabling Google Pay, you agree to {{stripeLink}}Stripe{{/stripeLink}} and {{providerLink}}Google{{/providerLink}}'s terms of use.",
+								'woocommerce-gateway-stripe'
+							),
+							termsUrl:
+								'https://androidpay.developers.google.com/terms/sellertos',
+						},
+					].map( ( wallet ) => (
+						<li
+							key={ wallet.id }
+							className="express-checkout has-icon-border"
+						>
+							<div className="express-checkout__checkbox">
+								<ToggleControl
+									__nextHasNoMarginBottom
+									label={
+										<VisuallyHidden>
+											{ wallet.label }
+										</VisuallyHidden>
+									}
+									{ ...wallet.sync.control }
+								/>
 							</div>
-							<div className="express-checkout__description">
-								{ wallets.editing && wallets.difference && (
-									<p>{ wallets.description }</p>
-								) }
-								{
-									/* eslint-disable jsx-a11y/anchor-has-content */
-									interpolateComponents( {
-										mixedString: __(
-											'Boost sales by offering a fast, simple, and secure checkout experience.' +
-												'By enabling this feature, you agree to {{stripeLink}}Stripe{{/stripeLink}}, ' +
-												"{{appleLink}}Apple{{/appleLink}}, and {{googleLink}}Google{{/googleLink}}'s terms of use.",
-											'woocommerce-gateway-stripe'
-										),
+							<div className="express-checkout__icon">
+								<wallet.Icon size="medium" />
+							</div>
+							<div className="express-checkout__label-container">
+								<div className="express-checkout__label">
+									{ wallet.label }
+									{ wallet.sync.difference && (
+										<PaymentMethodUnavailablePill
+											title={ __(
+												'Differs from Stripe',
+												'woocommerce-gateway-stripe'
+											) }
+										>
+											{ wallet.sync.description }
+										</PaymentMethodUnavailablePill>
+									) }
+									{ showRequiresCardMethodPillForApplePayGooglePay && (
+										<PaymentMethodRequiresCardMethodPill
+											id={ wallet.id }
+											label={ wallet.label }
+										/>
+									) }
+								</div>
+								<div className="express-checkout__description">
+									{ wallet.sync.editing &&
+										wallet.sync.difference && (
+											<p>{ wallet.sync.description }</p>
+										) }
+									{ __(
+										'Boost sales by offering a fast, simple, and secure checkout experience.',
+										'woocommerce-gateway-stripe'
+									) }{ ' ' }
+									{ /* eslint-disable jsx-a11y/anchor-has-content */ }
+									{ interpolateComponents( {
+										mixedString: wallet.terms,
 										components: {
 											stripeLink: (
 												<a
 													target="_blank"
 													rel="noreferrer"
-													href="https://stripe.com/apple-pay/legal"
+													href="https://stripe.com/legal/ssa"
 												/>
 											),
-											appleLink: (
+											providerLink: (
 												<a
 													target="_blank"
 													rel="noreferrer"
-													href="https://developer.apple.com/apple-pay/acceptable-use-guidelines-for-websites/"
-												/>
-											),
-											googleLink: (
-												<a
-													target="_blank"
-													rel="noreferrer"
-													href="https://androidpay.developers.google.com/terms/sellertos"
+													href={ wallet.termsUrl }
 												/>
 											),
 										},
-									} )
-									/* eslint-enable jsx-a11y/anchor-has-content */
-								}
+									} ) }
+									{ /* eslint-enable jsx-a11y/anchor-has-content */ }
+								</div>
 							</div>
-						</div>
-						<div className="express-checkout__link">
-							<a href={ customizeAppearanceURL }>
-								{ __(
-									'Customize',
-									'woocommerce-gateway-stripe'
-								) }
-							</a>
-						</div>
-					</li>
+							<div className="express-checkout__link">
+								<a
+									href={ addQueryArgs( window.location.href, {
+										area: wallet.id,
+									} ) }
+								>
+									{ __(
+										'Customize',
+										'woocommerce-gateway-stripe'
+									) }
+								</a>
+							</div>
+						</li>
+					) ) }
 					<li className="express-checkout has-icon-border">
 						<div className="express-checkout__checkbox loadable-checkbox label-hidden">
 							<ToggleControl

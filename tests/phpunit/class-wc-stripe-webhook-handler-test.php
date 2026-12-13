@@ -4145,6 +4145,160 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * A failed or canceled refund must not undo the outcome of a dispute or release a dispute/review hold.
+	 *
+	 * @param string $order_status                Order status when the refund update arrives.
+	 * @param bool   $order_status_final          Whether a closed dispute has made the status final.
+	 * @param string $status_before_hold          Stored pre-hold status, or an empty string when there is none.
+	 * @param string $refund_status               Refund status in the notification.
+	 * @param string $failure_reason              Refund failure reason in the notification.
+	 * @param string $expected_status             Expected order status afterwards.
+	 * @param string $expected_status_before_hold Expected stored pre-hold status afterwards.
+	 * @return void
+	 *
+	 * @dataProvider provide_test_process_webhook_refund_updated_with_dispute_or_hold
+	 */
+	public function test_process_webhook_refund_updated_with_dispute_or_hold(
+		string $order_status,
+		bool $order_status_final,
+		string $status_before_hold,
+		string $refund_status,
+		string $failure_reason,
+		string $expected_status,
+		string $expected_status_before_hold
+	): void {
+		$refund_id = 'refund_123';
+		$charge_id = 'ch_123';
+
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( 'stripe' );
+		$order->set_transaction_id( $charge_id );
+		$order->set_status( $order_status );
+		if ( '' !== $status_before_hold ) {
+			$order->update_meta_data( '_stripe_status_before_hold', $status_before_hold );
+		}
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$order_helper->update_stripe_refund_id( $order, $refund_id );
+		if ( $order_status_final ) {
+			$order_helper->set_stripe_status_final( $order, true );
+		}
+		$order->save();
+
+		// WooCommerce already creates a full refund when the status becomes refunded.
+		if ( ! wc_get_order( $order->get_id() )->get_refunds() ) {
+			wc_create_refund(
+				[
+					'order_id' => $order->get_id(),
+					'amount'   => 10,
+				]
+			);
+		}
+
+		$notification = (object) [
+			'data' => (object) [
+				'object' => (object) [
+					'id'             => $refund_id,
+					'charge'         => $charge_id,
+					'amount'         => 1000,
+					'failure_reason' => $failure_reason,
+					'status'         => $refund_status,
+				],
+			],
+		];
+
+		$this->mock_webhook_handler
+			->expects( $this->once() )
+			->method( 'send_failed_refund_emails' );
+
+		$this->mock_webhook_handler->process_webhook_refund_updated( $notification );
+
+		$updated_order = wc_get_order( $order->get_id() );
+
+		$this->assertSame( $expected_status, $updated_order->get_status() );
+		$this->assertSame( $expected_status_before_hold, $updated_order->get_meta( '_stripe_status_before_hold' ) );
+		$this->assertSame( $refund_status, $updated_order->get_meta( '_stripe_refund_status' ) );
+		$this->assertSame( $failure_reason, $updated_order->get_meta( '_stripe_refund_failure_reason' ) );
+		$this->assertSame( 0.0, (float) $updated_order->get_total_refunded() );
+		$this->assert_order_has_note_matching(
+			'/Refund ' . $refund_status . ' for .* - Refund ID: ' . $refund_id . ' - Reason: /',
+			$order->get_id()
+		);
+	}
+
+	/**
+	 * Provider for `test_process_webhook_refund_updated_with_dispute_or_hold`.
+	 *
+	 * @return array
+	 */
+	public function provide_test_process_webhook_refund_updated_with_dispute_or_hold() {
+		return [
+			'lost dispute keeps the order failed'                  => [
+				'order status'                => OrderStatus::FAILED,
+				'order status final'          => true,
+				'status before hold'          => OrderStatus::REFUNDED,
+				'refund status'               => 'failed',
+				'failure reason'              => 'charge_for_pending_refund_disputed',
+				'expected status'             => OrderStatus::FAILED,
+				'expected status before hold' => OrderStatus::REFUNDED,
+			],
+			'won dispute reverts the refund that failed'           => [
+				'order status'                => OrderStatus::REFUNDED,
+				'order status final'          => true,
+				'status before hold'          => OrderStatus::REFUNDED,
+				'refund status'               => 'failed',
+				'failure reason'              => 'charge_for_pending_refund_disputed',
+				'expected status'             => OrderStatus::PROCESSING,
+				'expected status before hold' => OrderStatus::REFUNDED,
+			],
+			'later refund after a won dispute still reverts'       => [
+				'order status'                => OrderStatus::REFUNDED,
+				'order status final'          => true,
+				'status before hold'          => OrderStatus::COMPLETED,
+				'refund status'               => 'failed',
+				'failure reason'              => 'expired_or_canceled_card',
+				'expected status'             => OrderStatus::PROCESSING,
+				'expected status before hold' => OrderStatus::COMPLETED,
+			],
+			'open dispute keeps the hold after a failed refund'    => [
+				'order status'                => OrderStatus::ON_HOLD,
+				'order status final'          => false,
+				'status before hold'          => OrderStatus::REFUNDED,
+				'refund status'               => 'failed',
+				'failure reason'              => 'charge_for_pending_refund_disputed',
+				'expected status'             => OrderStatus::ON_HOLD,
+				'expected status before hold' => OrderStatus::PROCESSING,
+			],
+			'open dispute keeps the hold after a canceled refund'  => [
+				'order status'                => OrderStatus::ON_HOLD,
+				'order status final'          => false,
+				'status before hold'          => OrderStatus::REFUNDED,
+				'refund status'               => 'canceled',
+				'failure reason'              => 'charge_for_pending_refund_disputed',
+				'expected status'             => OrderStatus::ON_HOLD,
+				'expected status before hold' => OrderStatus::PROCESSING,
+			],
+			'hold keeps a pre-hold status that was not a refund'   => [
+				'order status'                => OrderStatus::ON_HOLD,
+				'order status final'          => false,
+				'status before hold'          => OrderStatus::COMPLETED,
+				'refund status'               => 'failed',
+				'failure reason'              => 'charge_for_pending_refund_disputed',
+				'expected status'             => OrderStatus::ON_HOLD,
+				'expected status before hold' => OrderStatus::COMPLETED,
+			],
+			'no dispute or hold still reverts the refunded status' => [
+				'order status'                => OrderStatus::REFUNDED,
+				'order status final'          => false,
+				'status before hold'          => '',
+				'refund status'               => 'failed',
+				'failure reason'              => 'charge_for_pending_refund_disputed',
+				'expected status'             => OrderStatus::PROCESSING,
+				'expected status before hold' => '',
+			],
+		];
+	}
+
+	/**
 	 * Test that checkout session failure returns early when no order is found.
 	 *
 	 * @return void

@@ -1158,6 +1158,8 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 				$this->assertSame( $expected_ece, $gateway->is_express_checkout_enabled() );
 				$this->assertSame( $expected_methods, WC_Stripe_Payment_Method_Configurations::get_upe_enabled_payment_method_ids() );
 				$this->assertSame( $expected_pmc_state, WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] ?? null );
+				$this->assertSame( $expected_ece, $gateway->is_apple_pay_enabled() );
+				$this->assertSame( $expected_ece, $gateway->is_google_pay_enabled() );
 			}
 		);
 	}
@@ -2259,6 +2261,13 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 		$updated = WC_Stripe_Helper::get_stripe_settings();
 		$this->assertSame( $expected, $updated['upe_checkout_experience_accepted_payments'] );
 		$this->assertSame( $wallets, $updated['express_checkout'] );
+		if ( in_array( 'apple_pay', $remote, true ) !== in_array( 'google_pay', $remote, true ) ) {
+			$this->assertSame( in_array( 'apple_pay', $remote, true ) ? 'yes' : 'no', $updated['apple_pay_enabled'] );
+			$this->assertSame( in_array( 'google_pay', $remote, true ) ? 'yes' : 'no', $updated['google_pay_enabled'] );
+		} else {
+			$this->assertArrayNotHasKey( 'apple_pay_enabled', $updated );
+			$this->assertArrayNotHasKey( 'google_pay_enabled', $updated );
+		}
 		$this->assertSame( [ 'checkout' ], $updated['express_checkout_button_locations'] );
 		$this->assertSame( 'yes', $updated['pmc_enabled'] );
 
@@ -2689,16 +2698,84 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 		$settings = WC_Stripe_Helper::get_stripe_settings();
 		$this->assertSame( $expected_methods, $settings['upe_checkout_experience_accepted_payments'] );
 		$this->assertSame( $expected_wallets, $settings['express_checkout'] );
+		$this->assertSame( in_array( 'apple_pay', $remote_methods, true ) ? 'yes' : 'no', $settings['apple_pay_enabled'] );
+		$this->assertSame( in_array( 'google_pay', $remote_methods, true ) ? 'yes' : 'no', $settings['google_pay_enabled'] );
 		$this->assertSame( 'yes', $settings['pmc_enabled'] );
+	}
+
+	/**
+	 * Opposite wallet selections must require review even when both combined flags are on.
+	 *
+	 * @dataProvider split_wallet_review_provider
+	 */
+	public function test_split_wallet_review( array $choices, array $remote_wallets, bool $writes ): void {
+		$this->configure_sync_settings( 'no', [ 'card' ], 'yes' );
+		$settings                       = WC_Stripe_Helper::get_stripe_settings();
+		$settings['apple_pay_enabled']  = 'yes';
+		$settings['google_pay_enabled'] = 'no';
+		WC_Stripe_Helper::update_main_stripe_settings( $settings );
+		$configuration = $this->sync_configuration( [ 'card', 'google_pay' ] );
+		$api           = $this->createMock( WC_Stripe_API::class );
+		$api->method( 'get_payment_method_configurations' )->willReturn( (object) [ 'data' => [ $configuration ] ] );
+		$api->expects( $writes ? $this->once() : $this->never() )->method( 'update_payment_method_configurations' )
+			->willReturn( $this->sync_configuration( array_merge( [ 'card' ], $remote_wallets ) ) );
+		WC_Stripe_API::set_instance( $api );
+		$review = WC_Stripe_Payment_Method_Configurations::get_sync_review();
+		$this->assertTrue( $review['differs'] );
+		$this->assertSame( [ 'apple_pay', 'google_pay' ], array_keys( $review['differences'] ) );
+		$this->assertTrue( WC_Stripe_Payment_Method_Configurations::resolve_sync_review( 'custom', $review['revision'], $choices ) );
+		$saved = WC_Stripe_Helper::get_stripe_settings();
+		foreach ( $choices as $wallet => $enabled ) {
+			$this->assertSame( $enabled ? 'yes' : 'no', $saved[ $wallet . '_enabled' ] );
+		}
+		$this->assertSame( $remote_wallets ? 'yes' : 'no', $saved['express_checkout'] );
+		$this->assertSame( 'yes', $saved['pmc_enabled'] );
+	}
+
+	public function split_wallet_review_provider(): array {
+		return [
+			'keep local'  => [
+				[
+					'apple_pay'  => true,
+					'google_pay' => false,
+				],
+				[ 'apple_pay' ],
+				true,
+			],
+			'keep Stripe' => [
+				[
+					'apple_pay'  => false,
+					'google_pay' => true,
+				],
+				[ 'google_pay' ],
+				false,
+			],
+			'both'        => [
+				[
+					'apple_pay'  => true,
+					'google_pay' => true,
+				],
+				[ 'apple_pay', 'google_pay' ],
+				true,
+			],
+			'neither'     => [
+				[
+					'apple_pay'  => false,
+					'google_pay' => false,
+				],
+				[],
+				true,
+			],
+		];
 	}
 
 	public function custom_resolution_provider(): array {
 		return [
 			'mix local and remote'           => [
 				[
-					'klarna'               => true,
-					'link'                 => true,
-					'apple_pay_google_pay' => false,
+					'klarna'     => true,
+					'link'       => true,
+					'google_pay' => false,
 				],
 				[ 'card', 'klarna', 'link' ],
 				'no',
@@ -2707,9 +2784,9 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 			],
 			'keep individual Stripe wallets' => [
 				[
-					'klarna'               => true,
-					'link'                 => false,
-					'apple_pay_google_pay' => true,
+					'klarna'     => true,
+					'link'       => false,
+					'google_pay' => true,
 				],
 				[ 'card', 'klarna' ],
 				'yes',
@@ -2842,5 +2919,196 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 		$request->set_param( 'revision', 'revision' );
 		$request->set_param( 'choices', [ 'klarna' => 'false' ] );
 		$this->assertSame( 400, rest_get_server()->dispatch( $request )->get_status() );
+	}
+
+	/**
+	 * Legacy writes and partial stored pairs must not strand a wallet.
+	 *
+	 * @since x.x.x
+	 * @dataProvider wallet_resolution_provider
+	 */
+	public function test_saved_wallet_resolution( array $settings, array $expected ): void {
+		$this->assertSame( $expected, WC_Stripe_Payment_Method_Configurations::get_saved_wallet_settings( $settings ) );
+	}
+
+	public function wallet_resolution_provider(): array {
+		return [
+			'absent'                     => [
+				[],
+				[
+					'apple_pay'  => null,
+					'google_pay' => null,
+				],
+			],
+			'invalid combined'           => [
+				[ 'express_checkout' => '' ],
+				[
+					'apple_pay'  => null,
+					'google_pay' => null,
+				],
+			],
+			'inherited on'               => [
+				[ 'express_checkout' => 'yes' ],
+				[
+					'apple_pay'  => true,
+					'google_pay' => true,
+				],
+			],
+			'inherited off'              => [
+				[ 'express_checkout' => 'no' ],
+				[
+					'apple_pay'  => false,
+					'google_pay' => false,
+				],
+			],
+			'stray key'                  => [
+				[
+					'express_checkout'  => 'yes',
+					'apple_pay_enabled' => 'no',
+				],
+				[
+					'apple_pay'  => true,
+					'google_pay' => true,
+				],
+			],
+			'invalid pair'               => [
+				[
+					'express_checkout'   => 'yes',
+					'apple_pay_enabled'  => 'no',
+					'google_pay_enabled' => [],
+				],
+				[
+					'apple_pay'  => true,
+					'google_pay' => true,
+				],
+			],
+			'Apple only'                 => [
+				[
+					'express_checkout'   => 'yes',
+					'apple_pay_enabled'  => 'yes',
+					'google_pay_enabled' => 'no',
+				],
+				[
+					'apple_pay'  => true,
+					'google_pay' => false,
+				],
+			],
+			'Google only'                => [
+				[
+					'express_checkout'   => 'yes',
+					'apple_pay_enabled'  => 'no',
+					'google_pay_enabled' => 'yes',
+				],
+				[
+					'apple_pay'  => false,
+					'google_pay' => true,
+				],
+			],
+			'legacy disable'             => [
+				[
+					'express_checkout'   => 'no',
+					'apple_pay_enabled'  => 'yes',
+					'google_pay_enabled' => 'no',
+				],
+				[
+					'apple_pay'  => false,
+					'google_pay' => false,
+				],
+			],
+			'legacy enable from neither' => [
+				[
+					'express_checkout'   => 'yes',
+					'apple_pay_enabled'  => 'no',
+					'google_pay_enabled' => 'no',
+				],
+				[
+					'apple_pay'  => true,
+					'google_pay' => true,
+				],
+			],
+		];
+	}
+
+	/**
+	 * Both PMC failure and disabled sync must preserve the local asymmetric selection.
+	 *
+	 * @since x.x.x
+	 * @dataProvider split_wallet_source_provider
+	 */
+	public function test_split_wallet_sources( string $source, string $wallet ): void {
+		$settings = array_merge(
+			$this->build_connected_test_mode_settings( 'off' === $source ? 'no' : 'yes' ),
+			[
+				'express_checkout'   => 'yes',
+				'apple_pay_enabled'  => 'apple_pay' === $wallet ? 'yes' : 'no',
+				'google_pay_enabled' => 'google_pay' === $wallet ? 'yes' : 'no',
+			]
+		);
+		WC_Stripe::get_instance()->update_settings( $settings );
+		$this->reset_payment_method_configuration_state();
+		$expected_wallet = 'pmc' === $source ? ( 'apple_pay' === $wallet ? 'google_pay' : 'apple_pay' ) : $wallet;
+		$api             = $this->createMock( WC_Stripe_API::class );
+		$api->method( 'get_payment_method_configurations' )->willReturn(
+			'failure' === $source ? new WP_Error( 'offline', 'offline' ) : (object) [ 'data' => [ $this->mirrored_configuration( [ 'card', $expected_wallet ] ) ] ]
+		);
+		WC_Stripe_API::set_instance( $api );
+		$gateway = WC_Stripe::get_instance()->get_main_stripe_gateway();
+		$this->assertSame( 'apple_pay' === $expected_wallet, $gateway->is_apple_pay_enabled() );
+		$this->assertSame( 'google_pay' === $expected_wallet, $gateway->is_google_pay_enabled() );
+		if ( 'failure' === $source ) {
+			$this->assertContains( $wallet, $gateway->get_upe_enabled_payment_method_ids() );
+			$this->assertNotContains( 'apple_pay' === $wallet ? 'google_pay' : 'apple_pay', $gateway->get_upe_enabled_payment_method_ids() );
+		}
+	}
+
+	public function split_wallet_source_provider(): array {
+		$cases = [];
+		foreach ( [ 'off', 'failure', 'pmc' ] as $source ) {
+			foreach ( [ 'apple_pay', 'google_pay' ] as $wallet ) {
+				$cases[ $source . ' ' . $wallet ] = [ $source, $wallet ];
+			}
+		}
+		return $cases;
+	}
+	/**
+	 * Reconnect must push the pre-fetch local selection even if the fetch mirrors both wallets off.
+	 *
+	 * @since x.x.x
+	 * @dataProvider reconnect_wallet_provider
+	 */
+	public function test_reconnect_pushes_individual_wallet_snapshot( string $wallet ): void {
+		update_option( WC_Stripe_Feature_Flags::PMC_SYNC_CONFIRMATION_FEATURE_FLAG_NAME, 'no' );
+		$settings = array_merge(
+			$this->build_connected_test_mode_settings( 'yes' ),
+			[
+				'express_checkout'                          => 'yes',
+				'apple_pay_enabled'                         => 'apple_pay' === $wallet ? 'yes' : 'no',
+				'google_pay_enabled'                        => 'google_pay' === $wallet ? 'yes' : 'no',
+				'upe_checkout_experience_accepted_payments' => [ 'card' ],
+			]
+		);
+		WC_Stripe::get_instance()->update_settings( $settings );
+		$this->reset_payment_method_configuration_state();
+		$api = $this->createMock( WC_Stripe_API::class );
+		$api->method( 'get_payment_method_configurations' )->willReturn( (object) [ 'data' => [ $this->mirrored_configuration( [ 'card' ] ) ] ] );
+		$api->expects( $this->once() )->method( 'update_payment_method_configurations' )->with(
+			$this->anything(),
+			$this->callback(
+				function ( $payload ) use ( $wallet ) {
+					return 'on' === $payload[ $wallet ]['display_preference']['preference'] && 'off' === $payload[ 'apple_pay' === $wallet ? 'google_pay' : 'apple_pay' ]['display_preference']['preference'];
+				}
+			)
+		)->willReturn( $this->mirrored_configuration( [ 'card', $wallet ] ) );
+		WC_Stripe_API::set_instance( $api );
+		WC_Stripe_Payment_Method_Configurations::maybe_migrate_payment_methods_from_db_to_pmc( true );
+		$saved = WC_Stripe_Helper::get_stripe_settings();
+		$this->assertSame( 'yes', $saved[ $wallet . '_enabled' ] );
+	}
+
+	public function reconnect_wallet_provider(): array {
+		return [
+			'Apple only'  => [ 'apple_pay' ],
+			'Google only' => [ 'google_pay' ],
+		];
 	}
 }

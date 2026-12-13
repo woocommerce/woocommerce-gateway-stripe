@@ -52,8 +52,8 @@ class WC_Stripe_Payment_Method_Configurations {
 	/**
 	 * The cache key tracking whether the latest PMC fetch failed during the active cooldown window.
 	 *
-	 * @since x.x.x
-	 * @version x.x.x
+	 * @since 11.3.0
+	 * @version 11.3.0
 	 * @var string
 	 */
 	public const FETCH_FAILURE_COOLDOWN_CACHE_KEY = 'payment_method_config_fetch_failure_cooldown';
@@ -130,8 +130,8 @@ class WC_Stripe_Payment_Method_Configurations {
 	/**
 	 * Checks whether a payment method configuration is currently available in cache.
 	 *
-	 * @since x.x.x
-	 * @version x.x.x
+	 * @since 11.3.0
+	 * @version 11.3.0
 	 *
 	 * @return bool
 	 */
@@ -177,8 +177,8 @@ class WC_Stripe_Payment_Method_Configurations {
 	/**
 	 * Keep the fallback selections current without overwriting edits awaiting migration.
 	 *
-	 * @since x.x.x
-	 * @version x.x.x
+	 * @since 11.3.0
+	 * @version 11.3.0
 	 * @param mixed $configuration Payment method configuration returned by Stripe.
 	 */
 	private static function sync_payment_methods_to_settings( $configuration ): void {
@@ -202,10 +202,27 @@ class WC_Stripe_Payment_Method_Configurations {
 		sort( $enabled_methods );
 		sort( $saved_methods );
 
-		if ( $enabled_methods === $saved_methods && ( $settings['express_checkout'] ?? '' ) === $express_checkout ) {
+		$wallet_settings = [];
+		$apple_enabled   = 'on' === ( $configuration->apple_pay->display_preference->value ?? null );
+		$google_enabled  = 'on' === ( $configuration->google_pay->display_preference->value ?? null );
+		$is_split        = in_array( $settings['apple_pay_enabled'] ?? null, [ 'yes', 'no' ], true ) && in_array( $settings['google_pay_enabled'] ?? null, [ 'yes', 'no' ], true );
+		if ( $is_split || $apple_enabled !== $google_enabled ) {
+			$wallet_settings = [
+				'apple_pay_enabled'  => $apple_enabled ? 'yes' : 'no',
+				'google_pay_enabled' => $google_enabled ? 'yes' : 'no',
+			];
+		}
+
+		$wallets_changed = false;
+		foreach ( $wallet_settings as $key => $value ) {
+			$wallets_changed = $wallets_changed || ( $settings[ $key ] ?? null ) !== $value;
+		}
+
+		if ( $enabled_methods === $saved_methods && ( $settings['express_checkout'] ?? '' ) === $express_checkout && ! $wallets_changed ) {
 			return;
 		}
 
+		$settings = array_merge( $settings, $wallet_settings );
 		$settings['upe_checkout_experience_accepted_payments'] = $enabled_methods;
 		$settings['express_checkout']                          = $express_checkout;
 		WC_Stripe_Helper::update_main_stripe_settings( $settings );
@@ -616,6 +633,44 @@ class WC_Stripe_Payment_Method_Configurations {
 	}
 
 	/**
+	 * Preserve combined-setting writes from older clients and rolled-back versions.
+	 * A partial wallet pair cannot distinguish an intentional split from a stray default.
+	 *
+	 * @since x.x.x
+	 * @param array $settings Settings snapshot owned by the caller.
+	 * @return array<string, bool|null> Null preserves each caller's absent-option default.
+	 */
+	public static function get_saved_wallet_settings( array $settings ): array {
+		$combined = $settings['express_checkout'] ?? null;
+		$apple    = $settings['apple_pay_enabled'] ?? null;
+		$google   = $settings['google_pay_enabled'] ?? null;
+
+		if ( ! in_array( $combined, [ 'yes', 'no' ], true ) ) {
+			return [
+				'apple_pay'  => null,
+				'google_pay' => null,
+			];
+		}
+		if ( 'no' === $combined ) {
+			return [
+				'apple_pay'  => false,
+				'google_pay' => false,
+			];
+		}
+		if ( ! in_array( $apple, [ 'yes', 'no' ], true ) || ! in_array( $google, [ 'yes', 'no' ], true ) || ( 'no' === $apple && 'no' === $google ) ) {
+			return [
+				'apple_pay'  => true,
+				'google_pay' => true,
+			];
+		}
+
+		return [
+			'apple_pay'  => 'yes' === $apple,
+			'google_pay' => 'yes' === $google,
+		];
+	}
+
+	/**
 	 * Get the UPE enabled payment method IDs stored in local plugin settings.
 	 *
 	 * @param bool $include_express_checkout Whether to include Apple Pay and Google Pay when express checkout is enabled locally.
@@ -631,15 +686,12 @@ class WC_Stripe_Payment_Method_Configurations {
 			$enabled_methods = [ WC_Stripe_Payment_Methods::CARD ];
 		}
 
-		if ( $include_express_checkout && 'yes' === ( $stripe_settings['express_checkout'] ?? '' ) ) {
-			$enabled_methods = array_values(
-				array_unique(
-					array_merge(
-						$enabled_methods,
-						[ WC_Stripe_Payment_Methods::APPLE_PAY, WC_Stripe_Payment_Methods::GOOGLE_PAY ]
-					)
-				)
-			);
+		if ( $include_express_checkout ) {
+			foreach ( self::get_saved_wallet_settings( $stripe_settings ) as $wallet => $enabled ) {
+				if ( true === $enabled && ! in_array( $wallet, $enabled_methods, true ) ) {
+					$enabled_methods[] = $wallet;
+				}
+			}
 		}
 
 		return $enabled_methods;
@@ -960,10 +1012,12 @@ class WC_Stripe_Payment_Method_Configurations {
 			'yes' === $stripe_settings['express_checkout'] &&
 			'yes' !== ( $stripe_settings['skip_pmc_express_checkout_defaults'] ?? 'no' )
 		) {
-			$enabled_payment_methods = array_merge(
-				$enabled_payment_methods,
-				[ WC_Stripe_Payment_Methods::GOOGLE_PAY, WC_Stripe_Payment_Methods::APPLE_PAY ]
-			);
+			// Fetching the PMC can mirror Stripe over local settings; use the pre-fetch snapshot.
+			foreach ( self::get_saved_wallet_settings( $stripe_settings ) as $wallet => $enabled ) {
+				if ( true === $enabled ) {
+					$enabled_payment_methods[] = $wallet;
+				}
+			}
 
 			// If Amazon Pay should be defaulted on, and the account country and currency are supported, enable Amazon Pay.
 			if ( 'yes' === get_option( 'wc_stripe_amazon_pay_default_on' ) && WC_Stripe_UPE_Payment_Method_Amazon_Pay::is_amazon_pay_available_for_account_country() && in_array( get_woocommerce_currency(), WC_Stripe_UPE_Payment_Method_Amazon_Pay::get_amazon_pay_supported_currencies(), true ) ) {
@@ -1064,9 +1118,15 @@ class WC_Stripe_Payment_Method_Configurations {
 		}
 		$methods = array_values( array_intersect( array_keys( WC_Stripe_UPE_Payment_Gateway::UPE_AVAILABLE_METHODS ), array_filter( $methods, 'is_string' ) ) );
 		sort( $methods );
+		$wallets = self::get_saved_wallet_settings( $settings );
+		$default = 'yes' === ( $settings['express_checkout'] ?? 'yes' );
+		$apple   = $wallets['apple_pay'] ?? $default;
+		$google  = $wallets['google_pay'] ?? $default;
 		return [
 			'upe_checkout_experience_accepted_payments' => $methods,
-			'express_checkout'                          => 'yes' === ( $settings['express_checkout'] ?? 'yes' ) ? 'yes' : 'no',
+			'express_checkout'                          => $apple || $google ? 'yes' : 'no',
+			'apple_pay_enabled'                         => $apple ? 'yes' : 'no',
+			'google_pay_enabled'                        => $google ? 'yes' : 'no',
 		];
 	}
 
@@ -1089,6 +1149,8 @@ class WC_Stripe_Payment_Method_Configurations {
 			[
 				'upe_checkout_experience_accepted_payments' => $methods,
 				'express_checkout'                          => array_intersect( [ 'apple_pay', 'google_pay' ], $methods ) ? 'yes' : 'no',
+				'apple_pay_enabled'                         => in_array( 'apple_pay', $methods, true ) ? 'yes' : 'no',
+				'google_pay_enabled'                        => in_array( 'google_pay', $methods, true ) ? 'yes' : 'no',
 			]
 		);
 	}
@@ -1145,24 +1207,18 @@ class WC_Stripe_Payment_Method_Configurations {
 			'google_pay' => 'on' === ( $configuration->google_pay->display_preference->value ?? null ),
 		];
 		$differences = [];
-		foreach ( array_merge( array_keys( WC_Stripe_UPE_Payment_Gateway::UPE_AVAILABLE_METHODS ), [ 'apple_pay_google_pay' ] ) as $id ) {
-			$is_wallet = 'apple_pay_google_pay' === $id;
-			$local_on  = $is_wallet ? 'yes' === $local['express_checkout'] : in_array( $id, $local['upe_checkout_experience_accepted_payments'], true );
-			$stripe_on = $is_wallet ? 'yes' === $stripe['express_checkout'] : in_array( $id, $stripe['upe_checkout_experience_accepted_payments'], true );
+		foreach ( array_merge( array_keys( WC_Stripe_UPE_Payment_Gateway::UPE_AVAILABLE_METHODS ), [ 'apple_pay', 'google_pay' ] ) as $id ) {
+			$is_wallet = in_array( $id, [ 'apple_pay', 'google_pay' ], true );
+			$local_on  = $is_wallet ? 'yes' === $local[ $id . '_enabled' ] : in_array( $id, $local['upe_checkout_experience_accepted_payments'], true );
+			$stripe_on = $is_wallet ? 'yes' === $stripe[ $id . '_enabled' ] : in_array( $id, $stripe['upe_checkout_experience_accepted_payments'], true );
 			if ( $local_on === $stripe_on ) {
 				continue;
 			}
-			$overridable = true;
-			foreach ( $is_wallet ? [ 'apple_pay', 'google_pay' ] : [ $id ] as $method ) {
-				$display = $configuration->$method->display_preference ?? null;
-				if ( ( $display->value ?? 'off' ) !== ( $local_on ? 'on' : 'off' ) && ( null === $display || false === ( $display->overridable ?? true ) ) ) {
-					$overridable = false;
-				}
-			}
+			$display            = $configuration->$id->display_preference ?? null;
 			$differences[ $id ] = [
 				'local'       => $local_on,
 				'stripe'      => $stripe_on,
-				'overridable' => $overridable,
+				'overridable' => null !== $display && false !== ( $display->overridable ?? true ),
 			];
 		}
 		return [
@@ -1176,8 +1232,6 @@ class WC_Stripe_Payment_Method_Configurations {
 			// compared server-side, never trusted, so it needs no keyed digest. Per-method
 			// `overridable` is re-checked against Stripe before each write instead of being bound
 			// here, where an unrelated flip would only invalidate a review the merchant can act on.
-			// Wallet identity is hashed separately: swapping Apple Pay for Google Pay changes the
-			// displayed comparison without changing the normalized selections.
 			'revision'         => hash( 'sha256', (string) wp_json_encode( [ self::connection_context(), $configuration->id ?? '', $local, $stripe, $wallets ] ) ),
 		];
 	}
@@ -1355,8 +1409,8 @@ class WC_Stripe_Payment_Method_Configurations {
 				return new WP_Error( 'pmc_invalid_choices', __( 'Choose an enabled or disabled state for every differing payment method.', 'woocommerce-gateway-stripe' ), [ 'status' => 400 ] );
 			}
 			foreach ( $choices as $id => $enabled ) {
-				if ( 'apple_pay_google_pay' === $id ) {
-					$expected['express_checkout'] = $enabled ? 'yes' : 'no';
+				if ( in_array( $id, [ 'apple_pay', 'google_pay' ], true ) ) {
+					$expected[ $id . '_enabled' ] = $enabled ? 'yes' : 'no';
 				} else {
 					$methods = array_values( array_diff( $expected['upe_checkout_experience_accepted_payments'], [ $id ] ) );
 					if ( $enabled ) {
@@ -1366,18 +1420,17 @@ class WC_Stripe_Payment_Method_Configurations {
 					$expected['upe_checkout_experience_accepted_payments'] = $methods;
 				}
 			}
+			$expected['express_checkout'] = 'yes' === $expected['apple_pay_enabled'] || 'yes' === $expected['google_pay_enabled'] ? 'yes' : 'no';
 		}
 		if ( 'woocommerce' === $source || 'custom' === $source ) {
 			$enabled = $expected['upe_checkout_experience_accepted_payments'];
-			if ( 'yes' === $expected['express_checkout'] ) {
-				$enabled = array_merge( $enabled, [ 'apple_pay', 'google_pay' ] );
+			foreach ( [ 'apple_pay', 'google_pay' ] as $wallet ) {
+				if ( 'yes' === $expected[ $wallet . '_enabled' ] ) {
+					$enabled[] = $wallet;
+				}
 			}
 			$payload = [];
 			foreach ( array_merge( array_keys( WC_Stripe_UPE_Payment_Gateway::UPE_AVAILABLE_METHODS ), [ 'apple_pay', 'google_pay' ] ) as $id ) {
-				// Keeping Stripe's grouped wallet value must preserve its individual wallet states.
-				if ( 'custom' === $source && in_array( $id, [ 'apple_pay', 'google_pay' ], true ) && $expected['express_checkout'] === $review['stripe']['express_checkout'] ) {
-					continue;
-				}
 				$preference = in_array( $id, $enabled, true ) ? 'on' : 'off';
 				$display    = $configuration->$id->display_preference ?? null;
 				if ( ( $display->value ?? 'off' ) === $preference ) {

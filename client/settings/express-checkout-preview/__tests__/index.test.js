@@ -50,6 +50,7 @@ describe( 'ExpressCheckoutPreview', () => {
 		size: 'default',
 		requireExpressCheckoutEnabled: true,
 		isExpressCheckoutEnabled: true,
+		disabledMessage: 'Enable Apple Pay to see the preview.',
 		errorMessage: 'Failed to preview the Apple Pay or Google Pay button.',
 	};
 
@@ -94,7 +95,7 @@ describe( 'ExpressCheckoutPreview', () => {
 		);
 
 		expect(
-			screen.getByText( /The preview is only available when/ )
+			screen.getByText( eceProps.disabledMessage )
 		).toBeInTheDocument();
 		expect(
 			screen.queryByTestId( 'express-checkout-element' )
@@ -108,11 +109,12 @@ describe( 'ExpressCheckoutPreview', () => {
 			<ExpressCheckoutPreview
 				{ ...amazonProps }
 				isExpressCheckoutEnabled={ false }
+				disabledMessage={ eceProps.disabledMessage }
 			/>
 		);
 
 		expect(
-			screen.queryByText( /The preview is only available when/ )
+			screen.queryByText( eceProps.disabledMessage )
 		).not.toBeInTheDocument();
 		expect(
 			screen.getByTestId( 'express-checkout-element' )
@@ -126,7 +128,7 @@ describe( 'ExpressCheckoutPreview', () => {
 			screen.getByTestId( 'express-checkout-element' )
 		).toBeInTheDocument();
 		expect(
-			screen.queryByText( /The preview is only available when/ )
+			screen.queryByText( eceProps.disabledMessage )
 		).not.toBeInTheDocument();
 	} );
 

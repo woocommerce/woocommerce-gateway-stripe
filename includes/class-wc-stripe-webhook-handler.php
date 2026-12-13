@@ -172,7 +172,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 * Constructor.
 	 *
 	 * @since 4.0.0
-	 * @since x.x.x Added the $event_reconciler parameter.
+	 * @since 11.3.0 Added the $event_reconciler parameter.
 	 * @version 5.0.0
 	 *
 	 * @param WC_Stripe_Event_Reconciler|null $event_reconciler Event reconciler. Defaults to a new instance.
@@ -476,7 +476,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 *
 	 * @see https://docs.stripe.com/webhooks?verify=verify-manually#verify-manually
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @param mixed $signature_header The raw header value.
 	 * @return array{timestamp: int, signatures: string[]}|null Null when the header has no usable timestamp or no `v1` signature.
 	 */
@@ -728,7 +728,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 		/**
 		 * Decide whether to send a failed order email when a dispute is received.
 		 *
-		 * @since x.x.x
+		 * @since 11.3.0
 		 *
 		 * @param bool $should_send_email Whether we should send the failed order email. Default is false.
 		 * @param int  $order_id          The order ID.
@@ -1271,9 +1271,21 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 						$status_before_refund = apply_filters( 'woocommerce_payment_complete_order_status', $default_status, $order->get_id(), $order );
 					}
 
-					// If the order has the same status before refund, just add a note.
-					if ( $order->has_status( $status_before_refund ) ) {
+					$is_lost_dispute = $order_helper->is_stripe_status_final( $order ) && $order->has_status( OrderStatus::FAILED );
+					if ( $is_lost_dispute || $order->has_status( $status_before_refund ) ) {
+						// A lost dispute already returned the funds, so the failed refund must not make the order paid again.
 						$order->add_order_note( $note );
+						$order->save();
+					} elseif ( $order->has_status( OrderStatus::ON_HOLD ) ) {
+						// An on-hold order is waiting on something this refund doesn't settle (an open dispute or
+						// review, or a merchant's own hold), so the hold stays. If the hold was placed on a refunded
+						// order, releasing it would restore "refunded" for a refund that no longer exists, so point
+						// it at the pre-refund status instead.
+						if ( OrderStatus::REFUNDED === $this->get_stripe_order_status_before_hold( $order ) ) {
+							$this->set_stripe_order_status_before_hold( $order, $status_before_refund );
+						}
+						$order->add_order_note( $note );
+						$order->save();
 					} else {
 						$order->update_status( $status_before_refund, $note );
 					}
@@ -2735,7 +2747,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 *
 	 * The caller must hold the order payment lock while this method settles the session.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @internal Shared by the checkout.session.completed webhook and order reconciliation. Not part of
 	 *           the public API; it can change without notice.
 	 *
@@ -2975,7 +2987,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Settle a PaymentIntent found by reconciliation using the same pre-order lifecycle as a webhook.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @internal Used by order reconciliation. Not part of the public API; it can change without notice.
 	 *
 	 * Unlike Checkout Sessions, nothing else compares a PaymentIntent payment with the order before settling
@@ -3071,7 +3083,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 * waiting for the PaymentIntent charge), so a meta flag keeps the note from repeating. The
 	 * flag is saved immediately so it stays in step with the note on every early return.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order $order               The order the session settled.
 	 * @param mixed    $presentment_details The Checkout Session's presentment_details, if any.

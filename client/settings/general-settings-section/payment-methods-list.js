@@ -179,9 +179,12 @@ const GeneralSettingsSection = ( { isChangingDisplayOrder } ) => {
 			...orderedPaymentMethodIds,
 			...Object.keys( differences ).filter(
 				( id ) =>
-					! [ 'apple_pay_google_pay', 'link', 'amazon_pay' ].includes(
-						id
-					)
+					! [
+						'apple_pay',
+						'google_pay',
+						'link',
+						'amazon_pay',
+					].includes( id )
 			),
 		] ),
 	];

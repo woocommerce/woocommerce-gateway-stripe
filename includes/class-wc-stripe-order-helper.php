@@ -1,5 +1,6 @@
 <?php
 
+use Automattic\WooCommerce\Checkout\Helpers\ReserveStockException;
 use Automattic\WooCommerce\Enums\OrderStatus;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -229,6 +230,15 @@ class WC_Stripe_Order_Helper {
 	 * @var string
 	 */
 	private const META_STRIPE_IPP_CHANNEL = '_stripe_ipp_channel';
+
+	/**
+	 * Stripe's fixed 10-day window for ACH microdeposit verification, in minutes.
+	 *
+	 * @see https://docs.stripe.com/payments/ach-direct-debit
+	 *
+	 * @var int
+	 */
+	private const ACH_MICRODEPOSIT_BANK_VERIFICATION_WINDOW_MINUTES = 10 * 24 * 60;
 
 	/**
 	 * Singleton instance of the class.
@@ -619,7 +629,7 @@ class WC_Stripe_Order_Helper {
 	/**
 	 * Deletes the Stripe setup intent for order.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order|null $order
 	 * @return false|void
@@ -746,7 +756,7 @@ class WC_Stripe_Order_Helper {
 	/**
 	 * Indicates whether an Adaptive Pricing order note was already added to the order for the specified presentment currency and amount.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order|null $order    The order to check.
 	 * @param string        $currency The presentment currency.
@@ -767,7 +777,7 @@ class WC_Stripe_Order_Helper {
 	/**
 	 * Adds a record for an Adaptive Pricing order note for the specified presentment currency and amount.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order|null $order    The order to add the record to.
 	 * @param string        $currency The presentment currency.
@@ -790,7 +800,7 @@ class WC_Stripe_Order_Helper {
 	/**
 	 * Helper function to normalize an Adaptive Pricing note amount.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param string $currency The presentment currency.
 	 * @param string $amount   The presentment amount as a string.
@@ -1308,6 +1318,124 @@ class WC_Stripe_Order_Helper {
 	}
 
 	/**
+	 * Extends the checkout stock hold of an ACH order awaiting microdeposit verification to Stripe's window.
+	 *
+	 * The order can stay pending for up to 10 days, and once the store's hold expires its stock can be sold again.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $order               The order being paid.
+	 * @param object   $intent              The PaymentIntent or SetupIntent confirmed for the order.
+	 * @param string   $payment_method_type The Stripe payment method type the order is paid with.
+	 * @return void
+	 */
+	public function maybe_extend_stock_hold_for_ach_microdeposit_verification( WC_Order $order, object $intent, string $payment_method_type ): void {
+		// The hold is sized for the 10-day window of ACH microdeposit verification, so nothing else is extended.
+		if ( WC_Stripe_Payment_Methods::ACH !== $payment_method_type || 'verify_with_microdeposits' !== ( $intent->next_action->type ?? '' ) ) {
+			return;
+		}
+
+		/**
+		 * Filters how long stock is held for an ACH order while the customer verifies their bank account
+		 * with microdeposits. The store's own hold still applies when it is longer.
+		 *
+		 * @since x.x.x
+		 *
+		 * @param int      $verification_hold_minutes Minutes to hold the stock for. Defaults to Stripe's 10-day
+		 *                                            verification window. Zero or less leaves the store's hold
+		 *                                            as it is.
+		 * @param WC_Order $order                     The order awaiting verification.
+		 */
+		$verification_hold_minutes = apply_filters( 'wc_stripe_ach_microdeposit_stock_hold_minutes', self::ACH_MICRODEPOSIT_BANK_VERIFICATION_WINDOW_MINUTES, $order );
+		$verification_hold_minutes = is_numeric( $verification_hold_minutes ) ? (int) $verification_hold_minutes : self::ACH_MICRODEPOSIT_BANK_VERIFICATION_WINDOW_MINUTES;
+		if ( $verification_hold_minutes <= 0 ) {
+			return;
+		}
+
+		$hold_was_extended = false;
+		$extend_hold       = static function ( $store_hold_minutes ) use ( $verification_hold_minutes, &$hold_was_extended ) {
+			// Judged as the integer WooCommerce casts the filtered value to. Zero means the store does not hold stock.
+			if ( ! is_numeric( $store_hold_minutes ) || (int) $store_hold_minutes <= 0 ) {
+				return $store_hold_minutes;
+			}
+
+			// The store's own hold is kept when it is already long enough.
+			if ( (int) $store_hold_minutes >= $verification_hold_minutes ) {
+				return $store_hold_minutes;
+			}
+
+			$hold_was_extended = true;
+
+			return $verification_hold_minutes;
+		};
+
+		add_filter( 'woocommerce_order_hold_stock_minutes', $extend_hold );
+
+		try {
+			$this->reserve_stock_for_order_with_retry( $order );
+
+			// WooCommerce notes the length of the hold on the order, but not the reason for it.
+			if ( $hold_was_extended ) {
+				$order->add_order_note(
+					sprintf(
+						/* translators: %d is a number of minutes. */
+						_n(
+							'The stock hold for this order was extended to %d minute while the customer verifies their bank account for ACH Direct Debit, which can take up to 10 days.',
+							'The stock hold for this order was extended to %d minutes while the customer verifies their bank account for ACH Direct Debit, which can take up to 10 days.',
+							$verification_hold_minutes,
+							'woocommerce-gateway-stripe'
+						),
+						$verification_hold_minutes
+					)
+				);
+			}
+		} catch ( Throwable $error ) {
+			// The intent is already confirmed, so the checkout must not fail over the hold.
+			// Logged as an error so it is recorded on stores that have not turned logging on.
+			WC_Stripe_Logger::error(
+				"Could not extend the stock hold for order {$order->get_id()} while it awaits ACH microdeposit verification.",
+				[
+					'order_id'      => $order->get_id(),
+					'intent_id'     => $intent->id ?? '',
+					'error_code'    => $error instanceof ReserveStockException ? $error->getErrorCode() : $error->getCode(),
+					'error_message' => $error->getMessage(),
+					'hold_minutes'  => $verification_hold_minutes,
+				]
+			);
+			$order->add_order_note( __( 'The stock hold for this order could not be extended while the customer verifies their bank account for ACH Direct Debit. The items may be sold to other customers before the payment completes.', 'woocommerce-gateway-stripe' ) );
+		} finally {
+			remove_filter( 'woocommerce_order_hold_stock_minutes', $extend_hold );
+		}
+	}
+
+	/**
+	 * Runs WooCommerce's stock reservation for the order, once more if it fails with
+	 * `woocommerce_product_not_enough_stock`.
+	 *
+	 * WooCommerce raises that error for a real shortage and also for a hold that is repeated unchanged, and
+	 * removes the order's holds either way. The retry starts without them, so it fails only when the stock
+	 * is really gone.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $order The order to reserve stock for.
+	 * @return void
+	 *
+	 * @throws ReserveStockException When the stock cannot be reserved.
+	 */
+	private function reserve_stock_for_order_with_retry( WC_Order $order ): void {
+		try {
+			wc_reserve_stock_for_order( $order );
+		} catch ( ReserveStockException $error ) {
+			if ( 'woocommerce_product_not_enough_stock' !== $error->getErrorCode() ) {
+				throw $error;
+			}
+
+			wc_reserve_stock_for_order( $order );
+		}
+	}
+
+	/**
 	 * Returns the payment intent or setup intent ID from a given order object.
 	 *
 	 * @since 10.0.0
@@ -1648,7 +1776,7 @@ class WC_Stripe_Order_Helper {
 	/**
 	 * Reads the order from storage, past the copies this request has cached.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @internal Not part of the public API; it can change without notice.
 	 *
 	 * @param WC_Order $order The order to read again.
@@ -1830,7 +1958,7 @@ class WC_Stripe_Order_Helper {
 	 * Helper function to get an array of order meta data that is intended to accumulate over time. The goal of the function is
 	 * to reduce boilerplate in the helper due to `null` checks everywhere.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order|null $order The order to get meta for.
 	 * @param string        $key   The meta key to get.
@@ -1872,7 +2000,7 @@ class WC_Stripe_Order_Helper {
 	 * Helper function to add an item to an array of order meta data that is intended to accumulate over time. The goal of the function is
 	 * to reduce boilerplate in the helper due to `null` checks everywhere.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order|null $order The order to add meta for.
 	 * @param string        $key   The meta key to add a value to.
