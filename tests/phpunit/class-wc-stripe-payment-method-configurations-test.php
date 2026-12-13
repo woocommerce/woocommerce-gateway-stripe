@@ -2659,6 +2659,118 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 		}
 	}
 
+	/**
+	 * A mixed choice must preserve equal methods and write only changed preferences.
+	 *
+	 * @dataProvider custom_resolution_provider
+	 */
+	public function test_custom_resolution( array $choices, array $expected_methods, string $expected_wallets, array $remote_methods, array $changed_ids ): void {
+		$this->configure_sync_settings( 'no', [ 'card', 'link' ] );
+		$configuration = $this->sync_configuration( [ 'card', 'klarna', 'google_pay' ] );
+		$api           = $this->createMock( WC_Stripe_API::class );
+		$api->method( 'get_payment_method_configurations' )->willReturn( (object) [ 'data' => [ $configuration ] ] );
+		$api->expects( $changed_ids ? $this->once() : $this->never() )->method( 'update_payment_method_configurations' )
+			->with(
+				$configuration->id,
+				$this->callback(
+					function ( $payload ) use ( $changed_ids ) {
+						$actual = array_keys( $payload );
+						sort( $actual );
+						sort( $changed_ids );
+						return $actual === $changed_ids;
+					}
+				)
+			)->willReturn( $this->sync_configuration( $remote_methods ) );
+		WC_Stripe_API::set_instance( $api );
+		$review = WC_Stripe_Payment_Method_Configurations::get_sync_review();
+		$this->assertCount( 3, $review['differences'] );
+		$this->assertArrayNotHasKey( 'card', $review['differences'] );
+		$this->assertTrue( WC_Stripe_Payment_Method_Configurations::resolve_sync_review( 'custom', $review['revision'], $choices ) );
+		$settings = WC_Stripe_Helper::get_stripe_settings();
+		$this->assertSame( $expected_methods, $settings['upe_checkout_experience_accepted_payments'] );
+		$this->assertSame( $expected_wallets, $settings['express_checkout'] );
+		$this->assertSame( 'yes', $settings['pmc_enabled'] );
+	}
+
+	public function custom_resolution_provider(): array {
+		return [
+			'mix local and remote'           => [
+				[
+					'klarna'               => true,
+					'link'                 => true,
+					'apple_pay_google_pay' => false,
+				],
+				[ 'card', 'klarna', 'link' ],
+				'no',
+				[ 'card', 'klarna', 'link' ],
+				[ 'link', 'google_pay' ],
+			],
+			'keep individual Stripe wallets' => [
+				[
+					'klarna'               => true,
+					'link'                 => false,
+					'apple_pay_google_pay' => true,
+				],
+				[ 'card', 'klarna' ],
+				'yes',
+				[ 'card', 'klarna', 'google_pay' ],
+				[],
+			],
+		];
+	}
+
+	/**
+	 * Incomplete, unknown and non-boolean choices cannot silently resolve a different comparison.
+	 *
+	 * @dataProvider invalid_choices_provider
+	 */
+	public function test_invalid_custom_choices( ?array $choices ): void {
+		$this->configure_sync_settings();
+		$api = $this->createMock( WC_Stripe_API::class );
+		$api->method( 'get_payment_method_configurations' )->willReturn( (object) [ 'data' => [ $this->sync_configuration() ] ] );
+		$api->expects( $this->never() )->method( 'update_payment_method_configurations' );
+		WC_Stripe_API::set_instance( $api );
+		$review = WC_Stripe_Payment_Method_Configurations::get_sync_review();
+		$result = WC_Stripe_Payment_Method_Configurations::resolve_sync_review( 'custom', $review['revision'], $choices );
+		$this->assertWPError( $result );
+		$this->assertSame( 'pmc_invalid_choices', $result->get_error_code() );
+		$this->assertSame( 'no', WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
+	}
+
+	public function invalid_choices_provider(): array {
+		return [
+			[ null ],
+			[ [] ],
+			[ [ 'klarna' => 'false' ] ],
+			[ [ 'klarna' => 1 ] ],
+			[
+				[
+					'klarna'  => true,
+					'unknown' => false,
+				],
+			],
+		];
+	}
+
+	/**
+	 * A locked Stripe preference must be visible as fixed and cannot be overridden by a forged choice.
+	 */
+	public function test_custom_choice_cannot_override_locked_method(): void {
+		$this->configure_sync_settings();
+		$configuration = $this->sync_configuration();
+		$configuration->klarna->display_preference->overridable = false;
+		$api = $this->createMock( WC_Stripe_API::class );
+		$api->method( 'get_payment_method_configurations' )->willReturn( (object) [ 'data' => [ $configuration ] ] );
+		$api->expects( $this->never() )->method( 'update_payment_method_configurations' );
+		WC_Stripe_API::set_instance( $api );
+		$review = WC_Stripe_Payment_Method_Configurations::get_sync_review();
+		$this->assertFalse( $review['differences']['klarna']['overridable'] );
+		$result = WC_Stripe_Payment_Method_Configurations::resolve_sync_review( 'custom', $review['revision'], [ 'klarna' => false ] );
+		$this->assertWPError( $result );
+		$this->assertSame( 'pmc_method_unavailable', $result->get_error_code() );
+		$this->assertSame( 'no', WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
+	}
+
 	public function test_matching_refresh_caches_without_resuming(): void {
 		$this->configure_sync_settings( 'no', [ 'card', 'klarna' ] );
 		$configuration = $this->sync_configuration();
@@ -2673,5 +2785,22 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 		// so the refresh only caches what it found.
 		$this->assertSame( 'no', WC_Stripe_Helper::get_stripe_settings()['pmc_enabled'] );
 		$this->assertSame( $configuration->id, WC_Stripe_Database_Cache::get( WC_Stripe_Payment_Method_Configurations::CONFIGURATION_CACHE_KEY )->id );
+	}
+	/**
+	 * REST must reject strings before schema sanitization turns them into booleans.
+	 */
+	public function test_review_route_rejects_non_boolean_choices(): void {
+		global $wp_rest_server;
+		$wp_rest_server = null;
+		$controller     = new WC_REST_Stripe_Account_Controller( WC_Stripe::get_instance()->get_main_stripe_gateway(), WC_Stripe::get_instance()->account );
+		add_action( 'rest_api_init', [ $controller, 'register_routes' ] );
+		rest_get_server();
+		remove_action( 'rest_api_init', [ $controller, 'register_routes' ] );
+		wp_set_current_user( self::factory()->user->create( [ 'role' => 'administrator' ] ) );
+		$request = new WP_REST_Request( 'POST', '/wc/v3/wc_stripe/account/pmc-review' );
+		$request->set_param( 'source', 'custom' );
+		$request->set_param( 'revision', 'revision' );
+		$request->set_param( 'choices', [ 'klarna' => 'false' ] );
+		$this->assertSame( 400, rest_get_server()->dispatch( $request )->get_status() );
 	}
 }

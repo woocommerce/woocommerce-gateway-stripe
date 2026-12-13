@@ -55,7 +55,7 @@ class WC_REST_Stripe_Account_Controller extends WC_Stripe_REST_Base_Controller {
 				[
 					'methods'             => WP_REST_Server::CREATABLE,
 					'callback'            => function ( WP_REST_Request $request ) {
-						$result = WC_Stripe_Payment_Method_Configurations::resolve_sync_review( $request['source'], $request['revision'] );
+						$result = WC_Stripe_Payment_Method_Configurations::resolve_sync_review( $request['source'], $request['revision'], $request['choices'] );
 						if ( is_wp_error( $result ) ) {
 							return $result;
 						}
@@ -66,12 +66,19 @@ class WC_REST_Stripe_Account_Controller extends WC_Stripe_REST_Base_Controller {
 					'args'                => [
 						'source'   => [
 							'type'     => 'string',
-							'enum'     => [ 'woocommerce', 'stripe' ],
+							'enum'     => [ 'woocommerce', 'stripe', 'custom' ],
 							'required' => true,
 						],
 						'revision' => [
 							'type'     => 'string',
 							'required' => true,
+						],
+						'choices'  => [
+							'type'                 => 'object',
+							'additionalProperties' => [ 'type' => 'boolean' ],
+							'validate_callback'    => static function ( $value ) {
+								return is_array( $value ) && count( array_filter( $value, 'is_bool' ) ) === count( $value );
+							},
 						],
 					],
 				],

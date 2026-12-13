@@ -1138,17 +1138,39 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * @return array
 	 */
 	private static function review_data( object $configuration, array $settings ): array {
-		$local   = self::local_selections( $settings );
-		$stripe  = self::configuration_selections( $configuration );
-		$wallets = [
+		$local       = self::local_selections( $settings );
+		$stripe      = self::configuration_selections( $configuration );
+		$wallets     = [
 			'apple_pay'  => 'on' === ( $configuration->apple_pay->display_preference->value ?? null ),
 			'google_pay' => 'on' === ( $configuration->google_pay->display_preference->value ?? null ),
 		];
+		$differences = [];
+		foreach ( array_merge( array_keys( WC_Stripe_UPE_Payment_Gateway::UPE_AVAILABLE_METHODS ), [ 'apple_pay_google_pay' ] ) as $id ) {
+			$is_wallet = 'apple_pay_google_pay' === $id;
+			$local_on  = $is_wallet ? 'yes' === $local['express_checkout'] : in_array( $id, $local['upe_checkout_experience_accepted_payments'], true );
+			$stripe_on = $is_wallet ? 'yes' === $stripe['express_checkout'] : in_array( $id, $stripe['upe_checkout_experience_accepted_payments'], true );
+			if ( $local_on === $stripe_on ) {
+				continue;
+			}
+			$overridable = true;
+			foreach ( $is_wallet ? [ 'apple_pay', 'google_pay' ] : [ $id ] as $method ) {
+				$display = $configuration->$method->display_preference ?? null;
+				if ( ( $display->value ?? 'off' ) !== ( $local_on ? 'on' : 'off' ) && ( null === $display || false === ( $display->overridable ?? true ) ) ) {
+					$overridable = false;
+				}
+			}
+			$differences[ $id ] = [
+				'local'       => $local_on,
+				'stripe'      => $stripe_on,
+				'overridable' => $overridable,
+			];
+		}
 		return [
 			'configuration_id' => $configuration->id ?? '',
 			'local'            => $local,
 			'stripe'           => $stripe,
 			'wallets'          => $wallets,
+			'differences'      => $differences,
 			'differs'          => $local !== $stripe,
 			// Proves the merchant acted on the comparison they were shown; it is recomputed and
 			// compared server-side, never trusted, so it needs no keyed digest. Per-method
@@ -1216,9 +1238,10 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * @version x.x.x
 	 * @param string $source Either woocommerce or stripe.
 	 * @param string $revision Revision returned by get_sync_review().
+	 * @param array|null $choices Final enabled states for each differing method when source is custom.
 	 * @return true|WP_Error
 	 */
-	public static function resolve_sync_review( string $source, string $revision ) {
+	public static function resolve_sync_review( string $source, string $revision, ?array $choices = null ) {
 		// Two concurrent resolutions can both pass the revision check and commit each other's
 		// stale copy, so the fetch-write-commit sequence runs under the settings lock.
 		$lock_owner = self::acquire_sync_settings_lock();
@@ -1226,7 +1249,7 @@ class WC_Stripe_Payment_Method_Configurations {
 			return new WP_Error( 'pmc_changed', __( 'Payment settings changed. Refresh the comparison and try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 409 ] );
 		}
 		try {
-			return self::commit_sync_review( $source, $revision );
+			return self::commit_sync_review( $source, $revision, $choices );
 		} catch ( WC_Stripe_Exception $e ) {
 			// WC_Stripe_API::request() throws on empty responses; surface a REST error, not a 500.
 			WC_Stripe_Logger::error( 'Stripe transport error while resolving the PMC sync review', [ 'error' => $e->getMessage() ] );
@@ -1267,28 +1290,54 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * @version x.x.x
 	 * @param string $source Either woocommerce or stripe.
 	 * @param string $revision Revision returned by get_sync_review().
+	 * @param array|null $choices Final enabled states for each differing method when source is custom.
 	 * @return true|WP_Error
 	 */
-	private static function commit_sync_review( string $source, string $revision ) {
+	private static function commit_sync_review( string $source, string $revision, ?array $choices ) {
 		$result = self::build_sync_review();
 		if ( is_wp_error( $result ) ) {
 			return $result;
 		}
 		$review        = $result['review'];
 		$configuration = $result['configuration'];
-		if ( null === $configuration || ! in_array( $source, [ 'woocommerce', 'stripe' ], true ) || empty( $review['revision'] ) || ! hash_equals( $review['revision'], $revision ) ) {
+		if ( null === $configuration || ! in_array( $source, [ 'woocommerce', 'stripe', 'custom' ], true ) || empty( $review['revision'] ) || ! hash_equals( $review['revision'], $revision ) ) {
 			return new WP_Error( 'pmc_changed', __( 'Payment settings changed. Refresh the comparison and try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 409 ] );
 		}
-		$context = self::connection_context();
-		if ( 'woocommerce' === $source ) {
-			$enabled = $review['local']['upe_checkout_experience_accepted_payments'];
-			if ( 'yes' === $review['local']['express_checkout'] ) {
+		$context  = self::connection_context();
+		$expected = $review[ 'woocommerce' === $source ? 'local' : 'stripe' ];
+		if ( 'custom' === $source ) {
+			if ( null === $choices || array_diff_key( $review['differences'], $choices ) || array_diff_key( $choices, $review['differences'] ) || count( array_filter( $choices, 'is_bool' ) ) !== count( $choices ) ) {
+				return new WP_Error( 'pmc_invalid_choices', __( 'Choose an enabled or disabled state for every differing payment method.', 'woocommerce-gateway-stripe' ), [ 'status' => 400 ] );
+			}
+			foreach ( $choices as $id => $enabled ) {
+				if ( 'apple_pay_google_pay' === $id ) {
+					$expected['express_checkout'] = $enabled ? 'yes' : 'no';
+				} else {
+					$methods = array_values( array_diff( $expected['upe_checkout_experience_accepted_payments'], [ $id ] ) );
+					if ( $enabled ) {
+						$methods[] = $id;
+					}
+					sort( $methods );
+					$expected['upe_checkout_experience_accepted_payments'] = $methods;
+				}
+			}
+		}
+		if ( 'woocommerce' === $source || 'custom' === $source ) {
+			$enabled = $expected['upe_checkout_experience_accepted_payments'];
+			if ( 'yes' === $expected['express_checkout'] ) {
 				$enabled = array_merge( $enabled, [ 'apple_pay', 'google_pay' ] );
 			}
 			$payload = [];
 			foreach ( array_merge( array_keys( WC_Stripe_UPE_Payment_Gateway::UPE_AVAILABLE_METHODS ), [ 'apple_pay', 'google_pay' ] ) as $id ) {
+				// Keeping Stripe's grouped wallet value must preserve its individual wallet states.
+				if ( 'custom' === $source && in_array( $id, [ 'apple_pay', 'google_pay' ], true ) && $expected['express_checkout'] === $review['stripe']['express_checkout'] ) {
+					continue;
+				}
 				$preference = in_array( $id, $enabled, true ) ? 'on' : 'off';
 				$display    = $configuration->$id->display_preference ?? null;
+				if ( ( $display->value ?? 'off' ) === $preference ) {
+					continue;
+				}
 				if ( null === $display || false === ( $display->overridable ?? true ) ) {
 					if ( ( $display->value ?? 'off' ) !== $preference ) {
 						/* translators: %s: payment method ID. */
@@ -1298,7 +1347,9 @@ class WC_Stripe_Payment_Method_Configurations {
 				}
 				$payload[ $id ] = [ 'display_preference' => [ 'preference' => $preference ] ];
 			}
-			$configuration = WC_Stripe_API::get_instance()->update_payment_method_configurations( $configuration->id, $payload );
+			if ( $payload ) {
+				$configuration = WC_Stripe_API::get_instance()->update_payment_method_configurations( $configuration->id, $payload );
+			}
 		}
 		$rejected = [];
 		foreach ( $payload ?? [] as $id => $preference ) {
@@ -1306,7 +1357,6 @@ class WC_Stripe_Payment_Method_Configurations {
 				$rejected[] = $id;
 			}
 		}
-		$expected = $review[ 'woocommerce' === $source ? 'local' : 'stripe' ];
 		if ( $rejected || ! self::is_valid_configuration( $configuration ) || $review['configuration_id'] !== $configuration->id || self::configuration_selections( $configuration ) !== $expected ) {
 			return new WP_Error( 'pmc_verification_failed', __( 'Stripe could not apply all selected payment methods. Synchronization remains off. Refresh the comparison or use Stripe’s settings.', 'woocommerce-gateway-stripe' ) . ( $rejected ? ' ' . implode( ', ', $rejected ) : '' ), [ 'status' => 502 ] );
 		}
