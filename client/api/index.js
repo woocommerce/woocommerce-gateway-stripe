@@ -739,6 +739,11 @@ export default class WCStripeAPI {
 					: orderDetails.shippingAddress,
 		};
 
+		// The Store API uses the billing address when shipping is omitted.
+		if ( orderDetails.needsShipping && ! hasSavedShippingAddress ) {
+			delete payload.shipping_address;
+		}
+
 		const queryParams = new URLSearchParams( {
 			key: orderDetails.orderKey ?? '',
 			billing_email: orderDetails.billingEmail ?? '',

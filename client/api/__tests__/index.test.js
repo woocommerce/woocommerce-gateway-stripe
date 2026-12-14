@@ -443,12 +443,26 @@ describe( 'WCStripeAPI', () => {
 	} );
 
 	describe( 'expressCheckoutECEPayForOrder', () => {
+		const emptyShippingAddress = {
+			first_name: '',
+			last_name: '',
+			address_1: '',
+			city: '',
+			country: '',
+			postcode: '',
+			phone: '',
+		};
+
 		const orderDetails = ( overrides = {} ) => ( {
 			orderKey: 'wc_order_test_key',
 			billingEmail: 'jane.doe@example.com',
 			billingPhone: '+14155550123',
 			needsShipping: true,
-			shippingAddress: { first_name: 'Jane', phone: '' },
+			shippingAddress: {
+				first_name: 'Jane',
+				address_1: '123 Main Street',
+				phone: '',
+			},
 			...overrides,
 		} );
 
@@ -502,6 +516,7 @@ describe( 'WCStripeAPI', () => {
 
 			expect( payload.shipping_address ).toEqual( {
 				first_name: 'Jane',
+				address_1: '123 Main Street',
 				phone: '+14155550123',
 			} );
 		} );
@@ -540,57 +555,48 @@ describe( 'WCStripeAPI', () => {
 		// and the order-pay route skips shipping validation for it, so
 		// backfilling a phone would send a lone-phone "address" for no reason.
 		it( 'passes the shipping address through untouched when the order needs no shipping', () => {
-			const emptyShippingAddress = {
-				first_name: '',
-				last_name: '',
-				address_1: '',
-				city: '',
-				country: '',
-				postcode: '',
-				phone: '',
-			};
 			const [ , payload ] = payForOrder(
 				orderDetails( {
 					needsShipping: false,
 					shippingAddress: emptyShippingAddress,
 				} ),
-				{ billing_address: { first_name: 'Jane', phone: '' } }
+				{
+					billing_address: { first_name: 'Jane', phone: '' },
+					shipping_address: { first_name: 'Wallet' },
+				}
 			);
 
 			expect( payload.shipping_address ).toEqual( emptyShippingAddress );
 		} );
 
-		// A shippable order with no saved shipping address localizes an
-		// all-empty address, and the route persists submitted addresses even
-		// when validation then fails the payment — so no phone may be
-		// fabricated onto it.
-		it( 'passes an all-empty shipping address through untouched even when the order needs shipping', () => {
-			const emptyShippingAddress = {
-				first_name: '',
-				last_name: '',
-				address_1: '',
-				city: '',
-				country: '',
-				postcode: '',
-				phone: '',
-			};
+		it( 'omits an empty saved shipping address when shipping is required', () => {
 			const [ , payload ] = payForOrder(
 				orderDetails( { shippingAddress: emptyShippingAddress } ),
-				{ billing_address: { first_name: 'Jane', phone: '' } }
+				{
+					billing_address: { first_name: 'Jane', phone: '' },
+					shipping_address: { first_name: 'Wallet' },
+				}
 			);
 
-			expect( payload.shipping_address ).toEqual( emptyShippingAddress );
+			expect( payload ).not.toHaveProperty( 'shipping_address' );
+			expect( payload.billing_address ).toEqual( {
+				first_name: 'Jane',
+				phone: '+14155550123',
+			} );
 		} );
 
-		it( 'leaves absent addresses untouched instead of fabricating phone-only ones', () => {
-			const [ , payload ] = payForOrder(
-				orderDetails( { shippingAddress: undefined } ),
-				{}
-			);
+		it.each( [ undefined, null, {} ] )(
+			'omits shipping when there is no saved address (%p)',
+			( shippingAddress ) => {
+				const [ , payload ] = payForOrder(
+					orderDetails( { shippingAddress } ),
+					{ shipping_address: { first_name: 'Wallet' } }
+				);
 
-			expect( payload.billing_address ).toBeUndefined();
-			expect( payload.shipping_address ).toBeUndefined();
-		} );
+				expect( payload.billing_address ).toBeUndefined();
+				expect( payload ).not.toHaveProperty( 'shipping_address' );
+			}
+		);
 
 		it( "does not mutate the caller's payment data", () => {
 			const paymentData = {
