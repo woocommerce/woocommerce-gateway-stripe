@@ -1,0 +1,4 @@
+Significance: patch
+Type: dev
+
+Update Node.js version used for development and builds to Node 24
