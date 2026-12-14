@@ -2194,6 +2194,36 @@ class WC_Stripe_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		];
 	}
 
+	public function test_process_response_recovers_fraud_flags_after_webhook_arrives_before_payment_ids_are_saved(): void {
+		$order                  = WC_Helper_Order::create_order();
+		$charge                 = $this->build_succeeded_charge( 'ch_early_fraud_webhook' );
+		$charge->payment_intent = 'pi_early_fraud_webhook';
+		$charge->outcome        = (object) [ 'risk_level' => 'elevated' ];
+		$charge->fraud_details  = (object) [ 'stripe_report' => 'fraudulent' ];
+
+		$this->assertEmpty( $order->get_transaction_id() );
+		$this->assertEmpty( WC_Stripe_Order_Helper::get_instance()->get_stripe_intent_id( $order ) );
+
+		$notification = (object) [
+			'type' => 'charge.succeeded',
+			'data' => (object) [ 'object' => $charge ],
+		];
+		$handler      = new WC_Stripe_Webhook_Handler();
+		$handler->process_webhook( wp_json_encode( $notification ) );
+
+		$this->assertNull( WC_Stripe_Order_Fraud_And_Risk_Helper::get_order_transaction_fraud_and_risk_flags( wc_get_order( $order->get_id() ) ) );
+
+		$this->gateway->process_response( $charge, $order );
+
+		$updated_order = wc_get_order( $order->get_id() );
+		$flags         = WC_Stripe_Order_Fraud_And_Risk_Helper::get_order_transaction_fraud_and_risk_flags( $updated_order );
+		$this->assertSame( $charge->id, $updated_order->get_transaction_id() );
+		$this->assertNotNull( $flags );
+		$this->assertSame( $charge->id, $flags->charge_id );
+		$this->assertSame( 'elevated', $flags->outcome->risk_level );
+		$this->assertSame( 'fraudulent', $flags->fraud_details->stripe_report );
+	}
+
 	/**
 	 * A succeeded charge can have its funds reversed without changing its status.
 	 *
