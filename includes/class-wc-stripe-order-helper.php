@@ -103,6 +103,13 @@ class WC_Stripe_Order_Helper {
 	private const META_STRIPE_PRESENTMENT_AMOUNT = '_stripe_presentment_amount';
 
 	/**
+	 * Meta key holding the ID of the finished (completed or expired) checkout session that was checked and found to have no presentment details.
+	 *
+	 * @var string
+	 */
+	private const META_STRIPE_PRESENTMENT_DETAILS_CHECKED_SESSION_ID = '_stripe_presentment_details_checked_session_id';
+
+	/**
 	 * Meta key flagging the amounts for which an Adaptive Pricing order note was added.
 	 *
 	 * @var string
@@ -754,6 +761,43 @@ class WC_Stripe_Order_Helper {
 	}
 
 	/**
+	 * Checks whether the order's current checkout session was already checked for presentment details.
+	 *
+	 * The stored value is the ID of the checked session, so the check only applies to that session: after a failed
+	 * payment the order can be linked to a new session, which may have presentment details and must still be looked up.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order|null $order
+	 * @return bool
+	 */
+	public function is_stripe_presentment_details_checked( ?WC_Order $order = null ): bool {
+		$checked_session_id = $this->get_order_meta( $order, self::META_STRIPE_PRESENTMENT_DETAILS_CHECKED_SESSION_ID );
+		if ( ! is_string( $checked_session_id ) || '' === $checked_session_id ) {
+			return false;
+		}
+
+		return $checked_session_id === $this->get_stripe_checkout_session_id( $order );
+	}
+
+	/**
+	 * Records that the order's current checkout session was checked and has no presentment details.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order|null $order
+	 * @return void
+	 */
+	public function set_stripe_presentment_details_checked( ?WC_Order $order = null ): void {
+		$checkout_session_id = $this->get_stripe_checkout_session_id( $order );
+		if ( ! is_string( $checkout_session_id ) || '' === $checkout_session_id ) {
+			return;
+		}
+
+		$this->update_order_meta( $order, self::META_STRIPE_PRESENTMENT_DETAILS_CHECKED_SESSION_ID, $checkout_session_id );
+	}
+
+	/**
 	 * Indicates whether an Adaptive Pricing order note was already added to the order for the specified presentment currency and amount.
 	 *
 	 * @since 11.3.0
@@ -1380,8 +1424,8 @@ class WC_Stripe_Order_Helper {
 					sprintf(
 						/* translators: %d is a number of minutes. */
 						_n(
-							'The stock hold for this order was extended to %d minute while the customer verifies their bank account for ACH Direct Debit, which can take up to 10 days.',
-							'The stock hold for this order was extended to %d minutes while the customer verifies their bank account for ACH Direct Debit, which can take up to 10 days.',
+							'The Stripe gateway requested a stock hold of %d minute for this order while the customer verifies their bank account for ACH Direct Debit, which can take up to 10 days.',
+							'The Stripe gateway requested a stock hold of %d minutes for this order while the customer verifies their bank account for ACH Direct Debit, which can take up to 10 days.',
 							$verification_hold_minutes,
 							'woocommerce-gateway-stripe'
 						),
@@ -1402,7 +1446,7 @@ class WC_Stripe_Order_Helper {
 					'hold_minutes'  => $verification_hold_minutes,
 				]
 			);
-			$order->add_order_note( __( 'The stock hold for this order could not be extended while the customer verifies their bank account for ACH Direct Debit. The items may be sold to other customers before the payment completes.', 'woocommerce-gateway-stripe' ) );
+			$order->add_order_note( __( 'The Stripe gateway could not extend the stock hold for this order while the customer verifies their bank account for ACH Direct Debit. The items may be sold to other customers before the payment completes.', 'woocommerce-gateway-stripe' ) );
 		} finally {
 			remove_filter( 'woocommerce_order_hold_stock_minutes', $extend_hold );
 		}
