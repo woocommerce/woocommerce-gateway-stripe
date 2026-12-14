@@ -343,10 +343,40 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 	 */
 	public function provider_render_time_hooks(): array {
 		return [
-			'checkout data hydration' => [ 'woocommerce_hydration_request_after_callbacks', 'clear_hydrated_payment_method_for_default_token', 10 ],
-			'checkout block render'   => [ 'render_block_woocommerce/checkout', 'maybe_enqueue_blocks_style', 10 ],
-			'cart block render'       => [ 'render_block_woocommerce/cart', 'maybe_enqueue_blocks_style', 10 ],
-			'block editor assets'     => [ 'enqueue_block_editor_assets', 'maybe_enqueue_blocks_style_for_editor', 20 ],
+			'checkout block render' => [ 'render_block_woocommerce/checkout', 'maybe_enqueue_blocks_style', 10 ],
+			'cart block render'     => [ 'render_block_woocommerce/cart', 'maybe_enqueue_blocks_style', 10 ],
+			'block editor assets'   => [ 'enqueue_block_editor_assets', 'maybe_enqueue_blocks_style_for_editor', 20 ],
+		];
+	}
+
+	/**
+	 * The hydration workaround must not be hooked where WooCommerce reads an empty payment method as "select nothing".
+	 */
+	public function test_initialize_registers_hydration_workaround_only_when_wc_needs_it(): void {
+		$blocks_support = $this->get_initialized_blocks_support();
+		$expected       = $this->needs_default_token_hydration_workaround( WC_VERSION ) ? 10 : false;
+
+		$this->assertSame( $expected, has_filter( 'woocommerce_hydration_request_after_callbacks', [ $blocks_support, 'clear_hydrated_payment_method_for_default_token' ] ) );
+	}
+
+	/**
+	 * @dataProvider provider_default_token_hydration_workaround_versions
+	 *
+	 * @param string $wc_version WooCommerce version.
+	 * @param bool   $expected   Whether the workaround is needed.
+	 */
+	public function test_needs_default_token_hydration_workaround( string $wc_version, bool $expected ): void {
+		$this->assertSame( $expected, $this->needs_default_token_hydration_workaround( $wc_version ) );
+	}
+
+	/**
+	 * @return array[]
+	 */
+	public function provider_default_token_hydration_workaround_versions(): array {
+		return [
+			'before 11.3' => [ '11.2.3', true ],
+			'11.3'        => [ '11.3.0', false ],
+			'11.4'        => [ '11.4.0', false ],
 		];
 	}
 
@@ -730,6 +760,13 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 				add_filter( 'woocommerce_get_customer_payment_tokens', $sync_callback, 10, 3 );
 			}
 		}
+	}
+
+	private function needs_default_token_hydration_workaround( string $wc_version ): bool {
+		$method = new ReflectionMethod( WC_Stripe_Blocks_Support::class, 'needs_default_token_hydration_workaround' );
+		$method->setAccessible( true );
+
+		return $method->invoke( null, $wc_version );
 	}
 
 	private function save_payment_token( WC_Payment_Token $token ): void {
