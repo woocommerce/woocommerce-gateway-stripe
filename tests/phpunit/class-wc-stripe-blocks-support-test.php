@@ -374,9 +374,10 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 	 */
 	public function provider_default_token_hydration_workaround_versions(): array {
 		return [
-			'before 11.3' => [ '11.2.3', true ],
-			'11.3'        => [ '11.3.0', false ],
-			'11.4'        => [ '11.4.0', false ],
+			'11.3 patch' => [ '11.3.1', true ],
+			'11.4 dev'   => [ '11.4.0-dev', false ],
+			'11.4 RC'    => [ '11.4.0-rc.1', false ],
+			'11.4'       => [ '11.4.0', false ],
 		];
 	}
 
