@@ -807,7 +807,7 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 
 		// Charge webhooks can arrive before either payment ID is saved, leaving no order to attach their fraud data to.
 		if ( isset( $response->id ) && $order->get_transaction_id() === $response->id ) {
-			WC_Stripe_Order_Fraud_And_Risk_Helper::set_order_transaction_fraud_flags( $order, $response );
+			$order_helper->set_order_transaction_fraud_flags( $order, $response );
 		}
 
 		/**

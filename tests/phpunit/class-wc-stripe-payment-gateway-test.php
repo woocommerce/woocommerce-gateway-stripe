@@ -2211,12 +2211,12 @@ class WC_Stripe_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		$handler      = new WC_Stripe_Webhook_Handler();
 		$handler->process_webhook( wp_json_encode( $notification ) );
 
-		$this->assertNull( WC_Stripe_Order_Fraud_And_Risk_Helper::get_order_transaction_fraud_and_risk_flags( wc_get_order( $order->get_id() ) ) );
+		$this->assertNull( WC_Stripe_Order_Helper::get_instance()->get_order_transaction_fraud_and_risk_flags( wc_get_order( $order->get_id() ) ) );
 
 		$this->gateway->process_response( $charge, $order );
 
 		$updated_order = wc_get_order( $order->get_id() );
-		$flags         = WC_Stripe_Order_Fraud_And_Risk_Helper::get_order_transaction_fraud_and_risk_flags( $updated_order );
+		$flags         = WC_Stripe_Order_Helper::get_instance()->get_order_transaction_fraud_and_risk_flags( $updated_order );
 		$this->assertSame( $charge->id, $updated_order->get_transaction_id() );
 		$this->assertNotNull( $flags );
 		$this->assertSame( $charge->id, $flags->charge_id );
@@ -2230,7 +2230,7 @@ class WC_Stripe_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		$order->set_status( 'failed' );
 		$order->set_transaction_id( 'ch_failed_async_attempt' );
 		$order->save();
-		WC_Stripe_Order_Fraud_And_Risk_Helper::set_order_transaction_fraud_flags(
+		WC_Stripe_Order_Helper::get_instance()->set_order_transaction_fraud_flags(
 			$order,
 			(object) [
 				'id'      => 'ch_failed_async_attempt',
@@ -2254,7 +2254,7 @@ class WC_Stripe_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		$handler->process_webhook( wp_json_encode( $notification ) );
 
 		$updated_order = wc_get_order( $order->get_id() );
-		$flags         = WC_Stripe_Order_Fraud_And_Risk_Helper::get_order_transaction_fraud_and_risk_flags( $updated_order );
+		$flags         = WC_Stripe_Order_Helper::get_instance()->get_order_transaction_fraud_and_risk_flags( $updated_order );
 		$this->assertSame( $order->get_id(), WC_Stripe_Helper::get_order_by_intent_id( $charge->payment_intent )->get_id() );
 		$this->assertSame( 'ch_failed_async_attempt', $updated_order->get_transaction_id() );
 		$this->assertNotNull( $flags );
@@ -2264,7 +2264,7 @@ class WC_Stripe_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		$this->gateway->process_response( $charge, $order );
 
 		$updated_order = wc_get_order( $order->get_id() );
-		$flags         = WC_Stripe_Order_Fraud_And_Risk_Helper::get_order_transaction_fraud_and_risk_flags( $updated_order );
+		$flags         = WC_Stripe_Order_Helper::get_instance()->get_order_transaction_fraud_and_risk_flags( $updated_order );
 		$this->assertSame( $charge->id, $updated_order->get_transaction_id() );
 		$this->assertNotNull( $flags );
 		$this->assertSame( $charge->id, $flags->charge_id );

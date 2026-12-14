@@ -1003,7 +1003,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 			return;
 		}
 
-		$fraud_flags = WC_Stripe_Order_Fraud_And_Risk_Helper::order_has_transaction_fraud_flags_risk( $order );
+		$fraud_flags = WC_Stripe_Order_Helper::get_instance()->order_has_transaction_fraud_flags_risk( $order );
 
 		if ( ! $fraud_flags ) {
 			return;
@@ -1047,7 +1047,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 		 *
 		 * @var WC_Order $order
 		 */
-		$fraud_flags = WC_Stripe_Order_Fraud_And_Risk_Helper::order_has_transaction_fraud_flags_risk( $order );
+		$fraud_flags = WC_Stripe_Order_Helper::get_instance()->order_has_transaction_fraud_flags_risk( $order );
 
 		if ( ! $fraud_flags ) {
 			return;
@@ -1099,7 +1099,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	 * @return bool
 	 */
 	public function hide_fraud_and_risk_meta( $protected, $meta_key, $meta_type ) {
-		if ( WC_Stripe_Order_Fraud_And_Risk_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME === $meta_key ) {
+		if ( WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME === $meta_key ) {
 			return true;
 		}
 
