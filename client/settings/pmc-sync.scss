@@ -1,0 +1,19 @@
+@use '../styles/abstracts/styles';
+
+.wc-stripe-pmc-settings {
+	border: 0;
+	padding: 0;
+	margin: 0;
+	min-width: 0;
+}
+
+.wc-stripe-pmc-notice__heading {
+	display: flex;
+	align-items: center;
+	gap: styles.$grid-unit-10;
+
+	svg {
+		flex-shrink: 0;
+		fill: currentColor;
+	}
+}
