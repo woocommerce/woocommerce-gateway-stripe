@@ -59,7 +59,7 @@
     "clean-css-cli": "^4.1.10",
     "clsx": "2.1.1",
     "colors": "^1.4.0",
-    "config": "^3.3.8",
+    "config": "^3.3.12",
     "cross-env": "^7.0.3",
     "dotenv": "^16.0.3",
     "eslint": "^8.57.1",
