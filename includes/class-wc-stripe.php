@@ -110,7 +110,7 @@ class WC_Stripe {
 	/**
 	 * Webhook settings.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @var WC_Stripe_Webhook_Settings
 	 */
@@ -126,7 +126,7 @@ class WC_Stripe {
 	/**
 	 * Request-scoped checkout state. Use {@see get_checkout_state()} to access it.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @var WC_Stripe_Checkout_State|null
 	 */
@@ -321,7 +321,7 @@ class WC_Stripe {
 			require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-stripe-settings-controller.php';
 
 			$area = isset( $_GET['area'] ) ? sanitize_key( wp_unslash( $_GET['area'] ) ) : '';
-			if ( in_array( $area, [ 'express_checkout', 'payment_requests' ], true ) ) {
+			if ( in_array( $area, [ 'express_checkout', 'payment_requests', 'apple_pay', 'google_pay' ], true ) ) {
 				require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-stripe-express-checkout-controller.php';
 				if ( self::$instance === $this ) {
 					new WC_Stripe_Express_Checkout_Controller();
@@ -541,7 +541,7 @@ class WC_Stripe {
 	/**
 	 * Records a Tracks event for a change of the installed plugin version, including downgrades.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param mixed $previous_version The previously stored `wc_stripe_version` option value.
 	 * @return void
@@ -1187,7 +1187,7 @@ class WC_Stripe {
 	/**
 	 * Returns the checkout state for the current request.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @return WC_Stripe_Checkout_State
 	 */

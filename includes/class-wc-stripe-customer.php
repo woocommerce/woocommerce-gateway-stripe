@@ -397,7 +397,7 @@ class WC_Stripe_Customer {
 	/**
 	 * Get the billing fields the Store API requires: the country's address locale fields, plus the email.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param string $country The billing country code.
 	 *

@@ -82,11 +82,17 @@ class WC_Stripe_Express_Checkout_Controller {
 
 		$hide_save_button = true;
 		$return_url       = admin_url( 'admin.php?page=wc-settings&tab=checkout&section=stripe' );
-		$header           = __( 'Customize express checkouts', 'woocommerce-gateway-stripe' );
+		$area             = isset( $_GET['area'] ) ? sanitize_key( wp_unslash( $_GET['area'] ) ) : '';
+		$wallet           = in_array( $area, [ 'apple_pay', 'google_pay' ], true ) ? $area : '';
+		$headers          = [
+			'apple_pay'  => __( 'Customize Apple Pay', 'woocommerce-gateway-stripe' ),
+			'google_pay' => __( 'Customize Google Pay', 'woocommerce-gateway-stripe' ),
+		];
+		$header           = $headers[ $wallet ] ?? __( 'Customize express checkouts', 'woocommerce-gateway-stripe' );
 		$return_text      = __( 'Return to Stripe', 'woocommerce-gateway-stripe' );
 
 		WC_Stripe_Helper::render_admin_header( $header, $return_text, $return_url );
 
-		echo '<div class="wrap"><div id="wc-stripe-express-checkout-settings-container"></div></div>';
+		echo '<div class="wrap"><div id="wc-stripe-express-checkout-settings-container" data-wallet="' . esc_attr( $wallet ) . '"></div></div>';
 	}
 }

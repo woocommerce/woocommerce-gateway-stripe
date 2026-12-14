@@ -739,9 +739,13 @@ export default class WCStripeAPI {
 					: orderDetails.shippingAddress,
 		};
 
-		const billingEmail = orderDetails.billingEmail ?? '';
-		const key = orderDetails.orderKey ?? '';
-		const url = `/wc/store/v1/checkout/${ order }?key=${ key }&billing_email=${ billingEmail }`;
+		const queryParams = new URLSearchParams( {
+			key: orderDetails.orderKey ?? '',
+			billing_email: orderDetails.billingEmail ?? '',
+		} );
+		const url = `/wc/store/v1/checkout/${ encodeURIComponent(
+			order
+		) }?${ queryParams.toString() }`;
 		return this.postToStoreApi( url, payload );
 	}
 
