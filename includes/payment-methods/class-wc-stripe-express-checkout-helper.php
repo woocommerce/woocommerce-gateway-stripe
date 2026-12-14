@@ -1839,7 +1839,7 @@ class WC_Stripe_Express_Checkout_Helper {
 	 */
 	public function get_button_settings() {
 		$button_type = $this->get_button_type();
-		return [
+		$settings    = [
 			'type'   => $button_type,
 			'theme'  => $this->get_button_theme(),
 			'height' => $this->get_button_height(),
@@ -1852,6 +1852,31 @@ class WC_Stripe_Express_Checkout_Helper {
 			 */
 			'locale' => apply_filters( 'wc_stripe_payment_request_button_locale', substr( get_locale(), 0, 2 ) ),
 		];
+
+		// Keep inherited values absent so filters of the shared fields still apply until a wallet is customized.
+		foreach ( [ 'apple_pay', 'google_pay' ] as $wallet ) {
+			foreach ( [ 'type', 'theme' ] as $attribute ) {
+				$value = $this->get_wallet_button_setting( $wallet, $attribute );
+				if ( null !== $value ) {
+					$settings[ $wallet ][ $attribute ] = $value;
+				}
+			}
+		}
+
+		return $settings;
+	}
+
+	/**
+	 * Read optional overrides without the gateway getter, which seeds missing keys into its settings.
+	 *
+	 * @since x.x.x
+	 * @param string $wallet Wallet ID.
+	 * @param string $attribute Button attribute (type or theme).
+	 * @return string|null The override, or null to inherit the shared setting.
+	 */
+	public function get_wallet_button_setting( string $wallet, string $attribute ): ?string {
+		$value = $this->stripe_settings[ $wallet . '_button_' . $attribute ] ?? null;
+		return is_string( $value ) && '' !== $value ? $value : null;
 	}
 
 	/**
@@ -2054,6 +2079,42 @@ class WC_Stripe_Express_Checkout_Helper {
 	}
 
 	/**
+	 * Legacy-only writes must still enable new locations and disable removed ones.
+	 * A location absent from both wallet lists is therefore inherited by both.
+	 *
+	 * @since x.x.x
+	 * @param array $settings Main Stripe settings.
+	 * @return array<string, string[]>
+	 */
+	private static function get_wallet_locations_from_settings( array $settings ): array {
+		$combined = self::get_method_locations_from_settings( $settings, 'apple_pay_google_pay' );
+		$apple    = $settings['apple_pay_button_locations'] ?? null;
+		$google   = $settings['google_pay_button_locations'] ?? null;
+		if ( ! is_array( $apple ) || ! is_array( $google ) ) {
+			return [
+				'apple_pay'  => $combined,
+				'google_pay' => $combined,
+			];
+		}
+
+		$locations = [
+			'apple_pay'  => [],
+			'google_pay' => [],
+		];
+		foreach ( $combined as $location ) {
+			$in_apple  = in_array( $location, $apple, true );
+			$in_google = in_array( $location, $google, true );
+			if ( $in_apple || ! $in_google ) {
+				$locations['apple_pay'][] = $location;
+			}
+			if ( $in_google || ! $in_apple ) {
+				$locations['google_pay'][] = $location;
+			}
+		}
+		return $locations;
+	}
+
+	/**
 	 * Express checkout methods in canonical display order — buttons render in this order.
 	 *
 	 * @return string[]
@@ -2081,6 +2142,9 @@ class WC_Stripe_Express_Checkout_Helper {
 	 */
 	public function get_button_locations( ?string $express_checkout_type = null ): array {
 		$method = self::normalize_express_checkout_method( $express_checkout_type );
+		if ( in_array( $method, [ 'apple_pay', 'google_pay' ], true ) ) {
+			return self::get_wallet_locations_from_settings( $this->stripe_settings )[ $method ];
+		}
 
 		return self::get_method_locations_from_settings( $this->stripe_settings, $method );
 	}
@@ -2099,13 +2163,13 @@ class WC_Stripe_Express_Checkout_Helper {
 
 	/**
 	 * Normalizes an express checkout type to its canonical map key; anything that
-	 * is not Link or Amazon Pay maps to `apple_pay_google_pay`.
+	 * is not a recognized wallet, Link, or Amazon Pay maps to `apple_pay_google_pay`.
 	 *
 	 * @param string $express_checkout_type The type of express checkout.
 	 * @return string
 	 */
 	private static function normalize_express_checkout_method( ?string $express_checkout_type ): string {
-		if ( in_array( $express_checkout_type, [ 'link', 'amazon_pay' ], true ) ) {
+		if ( in_array( $express_checkout_type, [ 'link', 'amazon_pay', 'apple_pay', 'google_pay' ], true ) ) {
 			return $express_checkout_type;
 		}
 
@@ -2173,9 +2237,28 @@ class WC_Stripe_Express_Checkout_Helper {
 	 * @return boolean
 	 */
 	public function is_apple_google_pay_enabled() {
-		$is_enabled = $this->gateway->is_express_checkout_enabled();
+		return $this->is_apple_pay_enabled() || $this->is_google_pay_enabled();
+	}
 
-		return $is_enabled && $this->is_enabled_for_current_context( 'express_checkout' );
+	/**
+	 * Keep the legacy gateway veto while applying this wallet's page placement.
+	 *
+	 * @since x.x.x
+	 * @return bool
+	 */
+	public function is_apple_pay_enabled(): bool {
+		// Subclasses can veto express checkout through the existing aggregate method.
+		return $this->gateway->is_express_checkout_enabled() && $this->gateway->is_apple_pay_enabled() && $this->is_enabled_for_current_context( 'apple_pay' );
+	}
+
+	/**
+	 * Keep the legacy gateway veto while applying this wallet's page placement.
+	 *
+	 * @since x.x.x
+	 * @return bool
+	 */
+	public function is_google_pay_enabled(): bool {
+		return $this->gateway->is_express_checkout_enabled() && $this->gateway->is_google_pay_enabled() && $this->is_enabled_for_current_context( 'google_pay' );
 	}
 
 	/**

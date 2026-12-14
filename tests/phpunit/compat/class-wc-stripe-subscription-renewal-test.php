@@ -1595,8 +1595,138 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 			$subscription_notes = $mock_subscription->get_captured_notes();
 			$this->assertNotEmpty( $subscription_notes );
 			$this->assertStringContainsString( 'Stripe Radar blocked payment for the saved payment method', $subscription_notes[0] );
+			$this->assertStringContainsString( 'The automatic retry has been cancelled', $subscription_notes[0] );
 		} finally {
 			// Clean up.
+			remove_filter( 'pre_http_request', $pre_http_request_callback );
+			WC_Subscriptions_Helpers::$wcs_get_subscriptions_for_renewal_order = null;
+			WCS_Retry_Manager::mock_reset();
+		}
+	}
+
+	/**
+	 * Charge outcome, whether a retry is running, whether a retry rule is left, whether the order keeps its retry rule, and the expected note.
+	 *
+	 * @return array
+	 */
+	public function provide_renewal_decline_retry_rule_cases(): array {
+		return [
+			'Radar block hides the retry rule'    => [ 'blocked', false, true, false, 'No automatic retry was scheduled' ],
+			'Radar block during a running retry'  => [ 'blocked', true, true, false, 'No automatic retry was scheduled' ],
+			'Radar block on the last retry'       => [ 'blocked', true, false, false, '' ],
+			'issuer decline keeps the retry rule' => [ 'issuer_declined', false, true, true, null ],
+		];
+	}
+
+	/**
+	 * A Radar block hides only this order's retry rule, and only while the order moves
+	 * to failed, so Subscriptions sends the renewal invoice instead of a retry notice.
+	 *
+	 * @dataProvider provide_renewal_decline_retry_rule_cases
+	 *
+	 * @param string      $charge_outcome_type   The outcome.type of the declined charge.
+	 * @param bool        $is_running_retry      Whether this attempt is a retry, which keeps its payment_retry date until it finishes.
+	 * @param bool        $has_rule_left         Whether Subscriptions has a retry rule left for this attempt.
+	 * @param bool        $expect_rule_kept      Whether the order's retry rule stays visible during the status change.
+	 * @param string|null $expected_note_suffix  Text the Radar note must contain, '' for a Radar note without a retry suffix, or null for no Radar note.
+	 */
+	public function test_renewal_decline_retry_rule_during_failed_status_change( string $charge_outcome_type, bool $is_running_retry, bool $has_rule_left, bool $expect_rule_kept, ?string $expected_note_suffix ) {
+		// Arrange.
+		$renewal_order = WC_Helper_Order::create_order();
+		$other_order   = WC_Helper_Order::create_order();
+		$order_id      = $renewal_order->get_id();
+
+		$this->wc_gateway_stripe
+			->expects( $this->any() )
+			->method( 'prepare_order_source' )
+			->willReturn(
+				(object) [
+					'token_id'       => false,
+					'customer'       => 'cus_123abc',
+					'source'         => 'src_123abc',
+					'source_object'  => (object) [
+						'type' => WC_Stripe_Payment_Methods::CARD,
+					],
+					'payment_method' => null,
+				]
+			);
+
+		$subscription = new WC_Subscription();
+		if ( $is_running_retry ) {
+			$subscription->set_mock_date( 'payment_retry', time() );
+			WCS_Retry_Manager::$mock_last_retry = new WCS_Retry( 'processing' );
+		}
+		WC_Subscriptions_Helpers::$wcs_get_subscriptions_for_renewal_order = [ $subscription ];
+
+		$charge                = json_decode( file_get_contents( __DIR__ . '/dummy-data/subscription_renewal_charge_radar_blocked.json' ) );
+		$charge->outcome->type = $charge_outcome_type;
+		$charge_body           = wp_json_encode( $charge );
+
+		$pre_http_request_callback = function ( $preempt, $request_args, $url ) use ( $charge_body ) {
+			if ( 'https://api.stripe.com/v1/payment_intents' === $url ) {
+				return [
+					'headers'  => [],
+					'body'     => file_get_contents( __DIR__ . '/dummy-data/subscription_renewal_response_radar_blocked.json' ),
+					'response' => [
+						'code'    => 402,
+						'message' => 'Payment Required',
+					],
+					'cookies'  => [],
+					'filename' => null,
+				];
+			}
+
+			if ( strpos( $url, 'https://api.stripe.com/v1/charges/' ) === 0 ) {
+				return [
+					'headers'  => [],
+					'body'     => $charge_body,
+					'response' => [
+						'code'    => 200,
+						'message' => 'OK',
+					],
+					'cookies'  => [],
+					'filename' => null,
+				];
+			}
+
+			return false;
+		};
+		add_filter( 'pre_http_request', $pre_http_request_callback, 10, 3 );
+
+		// Any non-null value stands in for a retry rule.
+		$rule          = $has_rule_left ? new stdClass() : null;
+		$rules_on_fail = null;
+		$on_failed     = function ( $failed_order_id ) use ( $rule, $other_order, &$rules_on_fail ) {
+			$rules_on_fail = [
+				'own'   => apply_filters( 'wcs_get_retry_rule', $rule, 0, $failed_order_id ),
+				'other' => apply_filters( 'wcs_get_retry_rule', $rule, 0, $other_order->get_id() ),
+			];
+		};
+		// Subscriptions checks the rule at priority 9 to decide whether to hold back the invoice.
+		add_action( 'woocommerce_order_status_failed', $on_failed, 9 );
+
+		try {
+			// Act.
+			$this->wc_gateway_stripe->process_subscription_payment( 20, $renewal_order, false, false );
+
+			// Assert.
+			$this->assertNotNull( $rules_on_fail, 'The renewal order never moved to failed.' );
+			$this->assertSame( $expect_rule_kept ? $rule : null, $rules_on_fail['own'] );
+			$this->assertSame( $rule, $rules_on_fail['other'] );
+			$this->assertSame( $rule, apply_filters( 'wcs_get_retry_rule', $rule, 0, $order_id ), 'The retry rule filter outlived the status change.' );
+
+			$notes = implode( "\n", wp_list_pluck( wc_get_order_notes( [ 'order_id' => $order_id ] ), 'content' ) );
+			if ( null === $expected_note_suffix ) {
+				$this->assertStringNotContainsString( 'Stripe Radar blocked', $notes );
+			} elseif ( '' === $expected_note_suffix ) {
+				$this->assertStringContainsString( 'Stripe Radar blocked', $notes );
+				$this->assertStringNotContainsString( 'The automatic retry has been cancelled', $notes );
+				$this->assertStringNotContainsString( 'No automatic retry was scheduled', $notes );
+			} else {
+				$this->assertStringContainsString( $expected_note_suffix, $notes );
+			}
+		} finally {
+			remove_action( 'woocommerce_order_status_failed', $on_failed, 9 );
 			remove_filter( 'pre_http_request', $pre_http_request_callback );
 			WC_Subscriptions_Helpers::$wcs_get_subscriptions_for_renewal_order = null;
 			WCS_Retry_Manager::mock_reset();

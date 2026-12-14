@@ -85,10 +85,11 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 	 * not the any-method aggregate: when only another wallet's locations cover the page, the
 	 * aggregate is true but Apple/Google Pay must still be reported as disabled.
 	 *
-	 * @param bool $apple_google_enabled What the helper reports for Apple/Google Pay in this context.
+	 * @param bool $apple_enabled What the helper reports for Apple Pay in this context.
+	 * @param bool $google_enabled What the helper reports for Google Pay in this context.
 	 * @dataProvider provide_apple_google_pay_enabled
 	 */
-	public function test_javascript_params_exposes_method_specific_apple_google_pay_flags( $apple_google_enabled ) {
+	public function test_javascript_params_exposes_method_specific_apple_google_pay_flags( $apple_enabled, $google_enabled ) {
 		$ajax_handler = $this->getMockBuilder( WC_Stripe_Express_Checkout_Ajax_Handler::class )
 			->disableOriginalConstructor()
 			->getMock();
@@ -99,9 +100,10 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 
 		$helper = $this->getMockBuilder( WC_Stripe_Express_Checkout_Helper::class )
 			->setConstructorArgs( [ $gateway ] )
-			->onlyMethods( [ 'is_apple_google_pay_enabled', 'is_amazon_pay_enabled', 'is_link_enabled', 'is_express_checkout_enabled' ] )
+			->onlyMethods( [ 'is_apple_pay_enabled', 'is_google_pay_enabled', 'is_amazon_pay_enabled', 'is_link_enabled', 'is_express_checkout_enabled' ] )
 			->getMock();
-		$helper->method( 'is_apple_google_pay_enabled' )->willReturn( $apple_google_enabled );
+		$helper->method( 'is_apple_pay_enabled' )->willReturn( $apple_enabled );
+		$helper->method( 'is_google_pay_enabled' )->willReturn( $google_enabled );
 		// Amazon Pay alone keeps the aggregate true regardless of Apple/Google Pay.
 		$helper->method( 'is_amazon_pay_enabled' )->willReturn( true );
 		$helper->method( 'is_link_enabled' )->willReturn( false );
@@ -111,21 +113,22 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 
 		$actual = $element->javascript_params();
 
-		// Both wallets are backed by the shared setting today, so the flags move together.
-		$this->assertSame( $apple_google_enabled, $actual['stripe']['is_apple_pay_enabled'] );
-		$this->assertSame( $apple_google_enabled, $actual['stripe']['is_google_pay_enabled'] );
+		$this->assertSame( $apple_enabled, $actual['stripe']['is_apple_pay_enabled'] );
+		$this->assertSame( $google_enabled, $actual['stripe']['is_google_pay_enabled'] );
 		$this->assertTrue( $actual['stripe']['is_express_checkout_enabled'] );
 	}
 
 	/**
 	 * Data provider for {@see test_javascript_params_exposes_method_specific_apple_google_pay_flags()}.
 	 *
-	 * @return array<string, array{0: bool}>
+	 * @return array<string, array{0: bool, 1: bool}>
 	 */
 	public function provide_apple_google_pay_enabled() {
 		return [
-			'disabled for this location' => [ false ],
-			'enabled for this location'  => [ true ],
+			'neither'     => [ false, false ],
+			'both'        => [ true, true ],
+			'Apple only'  => [ true, false ],
+			'Google only' => [ false, true ],
 		];
 	}
 
