@@ -1232,6 +1232,81 @@ describe( 'payment-processing', () => {
 				expect( form.trigger ).not.toHaveBeenCalledWith( 'submit' );
 			} );
 
+			it( 'validates the Payment Element before creating the order', async () => {
+				const steps = [];
+				const mockActions = {
+					validateElements: jest.fn( async () => {
+						steps.push( 'validate' );
+						return { type: 'success' };
+					} ),
+					getSession: jest.fn().mockResolvedValue( {} ),
+					confirm: jest.fn( async () => {
+						steps.push( 'confirm' );
+						return {};
+					} ),
+				};
+				const checkoutElements = createMockElements();
+				const api = createMockApi( checkoutElements );
+				mockJQueryAjax.mockImplementationOnce( async () => {
+					steps.push( 'create order' );
+					return {
+						result: 'success',
+						redirect:
+							'https://shop.com/checkout/order-received/123/',
+					};
+				} );
+
+				await mountAndConfigureForProcess( api, checkoutElements, {
+					type: 'success',
+					actions: mockActions,
+				} );
+
+				paymentProcessing.processPayment(
+					api,
+					createMockForm(),
+					'card'
+				);
+				await flushPromises();
+
+				expect( steps ).toEqual( [
+					'validate',
+					'create order',
+					'confirm',
+				] );
+			} );
+
+			it( 'does not create the order when the Payment Element is invalid', async () => {
+				const mockActions = {
+					validateElements: jest.fn().mockResolvedValue( {
+						type: 'error',
+						error: { message: 'One or more inputs are invalid.' },
+					} ),
+					getSession: jest.fn().mockResolvedValue( {} ),
+					confirm: jest.fn(),
+				};
+				const checkoutElements = createMockElements();
+				const api = createMockApi( checkoutElements );
+
+				await mountAndConfigureForProcess( api, checkoutElements, {
+					type: 'success',
+					actions: mockActions,
+				} );
+
+				const form = createMockForm();
+				paymentProcessing.processPayment( api, form, 'card' );
+				await flushPromises();
+
+				expect( mockJQueryAjax ).not.toHaveBeenCalled();
+				expect(
+					stripeUtils.appendCheckoutSessionIdToForm
+				).not.toHaveBeenCalled();
+				expect( mockActions.confirm ).not.toHaveBeenCalled();
+				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
+					'Your payment information is incomplete.'
+				);
+				expect( form.unblock ).toHaveBeenCalled();
+			} );
+
 			it( 'falls back to standard payment flow when session ID is missing from mount', async () => {
 				const checkoutElements = createMockElements();
 				const api = createMockApi( checkoutElements );
