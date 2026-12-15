@@ -250,6 +250,8 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 			$this->createMock( \Automattic\WooCommerce\Blocks\Assets\AssetDataRegistry::class )
 		);
 
+		$canonical_url = $this->get_canonical_blockui_url();
+
 		try {
 			wp_deregister_script( 'jquery-blockui' );
 			wp_deregister_script( 'wc-jquery-blockui' );
@@ -271,9 +273,7 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 			$this->assertTrue( wp_script_is( 'wc-jquery-blockui', 'registered' ) );
 			$this->assertFalse( wp_script_is( 'wc-jquery-blockui', 'enqueued' ) );
 
-			if ( $already_registered ) {
-				$this->assertSame( '/custom-blockui.js', wp_scripts()->registered['wc-jquery-blockui']->src );
-			}
+			$this->assertSame( $already_registered ? '/custom-blockui.js' : $canonical_url, wp_scripts()->registered['wc-jquery-blockui']->src );
 
 			wp_deregister_script( 'wc-jquery-blockui' );
 			$api->verify_payment_methods_dependencies();
@@ -281,7 +281,7 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 			$this->assertContains( $blocks_handle, wp_scripts()->registered[ $checkout_handle ]->deps );
 			$this->assertTrue( wp_script_is( 'wc-jquery-blockui', 'registered' ) );
 			$this->assertSame( [ 'jquery' ], wp_scripts()->registered['wc-jquery-blockui']->deps );
-			$this->assertStringContainsString( '/assets/js/jquery-blockui/jquery.blockUI', wp_scripts()->registered['wc-jquery-blockui']->src );
+			$this->assertSame( $canonical_url, wp_scripts()->registered['wc-jquery-blockui']->src );
 		} finally {
 			$GLOBALS['wp_scripts'] = $original_scripts;
 		}
@@ -292,6 +292,46 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 			'neither handle is registered'     => [ false ],
 			'WooCommerce handle is registered' => [ true ],
 		];
+	}
+
+	/**
+	 * @dataProvider provider_blockui_asset_url_filter
+	 * @param string|false $filtered_url Value returned by the asset URL filter.
+	 * @param string|null  $expected_url Expected custom URL, or null for the canonical URL.
+	 */
+	public function test_maybe_register_jquery_blockui_script_validates_filtered_url( $filtered_url, ?string $expected_url ): void {
+		$original_scripts = clone wp_scripts();
+		$filter           = static function () use ( $filtered_url ) {
+			return $filtered_url;
+		};
+
+		add_filter( 'woocommerce_get_asset_url', $filter );
+		try {
+			wp_deregister_script( 'wc-jquery-blockui' );
+
+			$handle = WC_Stripe_Helper::maybe_register_jquery_blockui_script();
+
+			$this->assertSame( 'wc-jquery-blockui', $handle );
+			$this->assertSame( $expected_url ?? $this->get_canonical_blockui_url(), wp_scripts()->registered[ $handle ]->src );
+		} finally {
+			remove_filter( 'woocommerce_get_asset_url', $filter );
+			$GLOBALS['wp_scripts'] = $original_scripts;
+		}
+	}
+
+	public function provider_blockui_asset_url_filter(): array {
+		$custom_url = 'https://example.org/custom-blockui.js';
+
+		return [
+			'valid custom URL' => [ $custom_url, $custom_url ],
+			'false'            => [ false, null ],
+			'empty string'     => [ '', null ],
+		];
+	}
+
+	private function get_canonical_blockui_url(): string {
+		$filename = defined( 'SCRIPT_DEBUG' ) && SCRIPT_DEBUG ? 'jquery.blockUI.js' : 'jquery.blockUI.min.js';
+		return WC()->plugin_url() . '/assets/js/jquery-blockui/' . $filename;
 	}
 
 	/**
