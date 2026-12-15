@@ -84,7 +84,7 @@ describe( 'Payment gateway resolvers tests', () => {
 				getPaymentGatewayGenerator.throw( 'Some error' );
 			} );
 
-			// eslint-disable-next-line no-unused-expressions
+			// eslint-disable-next-line @typescript-eslint/no-unused-expressions
 			[ ...getPaymentGatewayGenerator ];
 
 			expect(

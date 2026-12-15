@@ -75,7 +75,7 @@ describe( 'Payment gateway actions tests', () => {
 		} );
 
 		test( 'displays success notice after saving', () => {
-			// eslint-disable-next-line no-unused-expressions
+			// eslint-disable-next-line @typescript-eslint/no-unused-expressions
 			[ ...savePaymentGateway() ];
 
 			expect(
@@ -90,7 +90,7 @@ describe( 'Payment gateway actions tests', () => {
 				saveGenerator.throw( 'Some error' );
 			} );
 
-			// eslint-disable-next-line no-unused-expressions
+			// eslint-disable-next-line @typescript-eslint/no-unused-expressions
 			[ ...saveGenerator ];
 
 			expect(

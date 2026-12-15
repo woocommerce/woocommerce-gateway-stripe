@@ -288,14 +288,20 @@ const SyncStatusBadge = ( { status } ) => {
 };
 
 const formatTimestamp = ( timestamp ) => {
-	if ( ! timestamp ) return '—';
+	if ( ! timestamp ) {
+		return '—';
+	}
 	return new Date( timestamp * 1000 ).toLocaleString();
 };
 
 const humanTimeDiff = ( timestamp ) => {
-	if ( ! timestamp ) return '';
+	if ( ! timestamp ) {
+		return '';
+	}
 	const diffSec = Math.floor( Date.now() / 1000 ) - timestamp;
-	if ( diffSec < 60 ) return __( 'just now', 'woocommerce-gateway-stripe' );
+	if ( diffSec < 60 ) {
+		return __( 'just now', 'woocommerce-gateway-stripe' );
+	}
 	if ( diffSec < 3600 ) {
 		const m = Math.floor( diffSec / 60 );
 		return sprintf(
@@ -397,13 +403,16 @@ const AgenticCommerceSyncStatus = ( {
 		: 'https://dashboard.stripe.com/data-management/import-sets';
 
 	const computeNextSyncLabel = () => {
-		if ( ! nextSync ) return null;
+		if ( ! nextSync ) {
+			return null;
+		}
 		const secondsUntil = nextSync - Math.floor( Date.now() / 1000 );
-		if ( secondsUntil <= 0 )
+		if ( secondsUntil <= 0 ) {
 			return __(
 				'Next automatic sync: imminent.',
 				'woocommerce-gateway-stripe'
 			);
+		}
 		const minutes = Math.ceil( secondsUntil / 60 );
 		return sprintf(
 			/* translators: %d: number of minutes until next sync */
@@ -562,7 +571,7 @@ const AgenticCommerceSyncStatus = ( {
 								: __(
 										'Sync now',
 										'woocommerce-gateway-stripe'
-								  ) }
+									) }
 						</Button>
 						<Button
 							variant="secondary"
@@ -578,11 +587,11 @@ const AgenticCommerceSyncStatus = ( {
 								? __(
 										'Click Save changes to store your webhook secret before syncing your catalog.',
 										'woocommerce-gateway-stripe'
-								  )
+									)
 								: __(
 										'Save your webhook secret above to finish setup before syncing your catalog.',
 										'woocommerce-gateway-stripe'
-								  ) }
+									) }
 						</p>
 					) }
 				</CardBody>
@@ -645,13 +654,13 @@ const AgenticCommerceSyncStatus = ( {
 											{ entry.timestamp
 												? new Date(
 														entry.timestamp * 1000
-												  ).toLocaleString( [], {
+													).toLocaleString( [], {
 														year: 'numeric',
 														month: '2-digit',
 														day: '2-digit',
 														hour: '2-digit',
 														minute: '2-digit',
-												  } )
+													} )
 												: '—' }
 										</td>
 										<td className="wc-stripe-agentic-sync-col-products">

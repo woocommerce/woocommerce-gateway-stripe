@@ -42,21 +42,21 @@ const ModeSummary = ( {
 			? __(
 					'Save your changes to switch your store to test mode. Until then, it keeps accepting real payments.',
 					'woocommerce-gateway-stripe'
-			  )
+				)
 			: __(
 					'Save your changes to switch your store to live mode and start accepting real payments.',
 					'woocommerce-gateway-stripe'
-			  );
+				);
 	}
 	return isTestMode
 		? __(
 				'Your store is processing test payments, so customers won’t be charged. Switch to live mode when you’re ready to accept real payments.',
 				'woocommerce-gateway-stripe'
-		  )
+			)
 		: __(
 				'Your store is accepting real payments. To test payments without charging customers, switch to test mode.',
 				'woocommerce-gateway-stripe'
-		  );
+			);
 };
 
 const StatusItem = ( {
@@ -211,11 +211,11 @@ const StripeConnection = () => {
 									? __(
 											'Test mode',
 											'woocommerce-gateway-stripe'
-									  )
+										)
 									: __(
 											'Live mode',
 											'woocommerce-gateway-stripe'
-									  ) }
+										) }
 							</h3>
 							{ isModeSaved ? (
 								<Badge intent="stable">
@@ -250,11 +250,11 @@ const StripeConnection = () => {
 							? __(
 									'Switch to live mode',
 									'woocommerce-gateway-stripe'
-							  )
+								)
 							: __(
 									'Switch to test mode',
 									'woocommerce-gateway-stripe'
-							  ) }
+								) }
 					</Button>
 				</div>
 				<div className="wc-stripe-connection__row wc-stripe-connection__row--account">
@@ -302,11 +302,11 @@ const StripeConnection = () => {
 									? __(
 											'We couldn’t connect to your account. The test API keys saved for your store may no longer be valid. Use Manage connection to reconnect.',
 											'woocommerce-gateway-stripe'
-									  )
+										)
 									: __(
 											'We couldn’t connect to your account. The live API keys saved for your store may no longer be valid. Use Manage connection to reconnect.',
 											'woocommerce-gateway-stripe'
-									  ) }
+										) }
 							</Notice.Description>
 						</Notice.Root>
 					) }

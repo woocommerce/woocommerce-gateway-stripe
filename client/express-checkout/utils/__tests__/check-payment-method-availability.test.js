@@ -525,8 +525,8 @@ describe( 'checkPaymentMethodIsAvailable', () => {
 										error: new Error(
 											'Stripe could not load'
 										),
-								  }
-					  );
+									}
+						);
 			// The renderer double does not consume the provider promise.
 			loaded.catch( () => {} );
 			api.loadStripe.mockReturnValueOnce( loaded );

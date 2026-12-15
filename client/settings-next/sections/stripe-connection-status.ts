@@ -19,11 +19,11 @@ export const getCapabilityStatus = ( isEnabled?: boolean ): StatusBadge =>
 		? {
 				label: __( 'Active', 'woocommerce-gateway-stripe' ),
 				intent: 'none',
-		  }
+			}
 		: {
 				label: __( 'Disabled', 'woocommerce-gateway-stripe' ),
 				intent: 'high',
-		  };
+			};
 
 export const getWebhookStatus = ( {
 	is_webhook_enabled: isWebhookEnabled,
@@ -61,11 +61,11 @@ export const getSyncStatus = ( isPMCEnabled: boolean ): StatusBadge =>
 		? {
 				label: __( 'Enabled', 'woocommerce-gateway-stripe' ),
 				intent: 'none',
-		  }
+			}
 		: {
 				label: __( 'Disabled', 'woocommerce-gateway-stripe' ),
 				intent: 'none',
-		  };
+			};
 
 /**
  * Whether the store has an OAuth connection for `mode`.

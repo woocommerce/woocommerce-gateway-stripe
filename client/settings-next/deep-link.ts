@@ -16,5 +16,5 @@ const PANEL_TO_SECTION: Record< string, string > = {
 
 export const getDeepLinkedSectionId = ( search: string ): string | null => {
 	const panel = new URLSearchParams( search ).get( 'panel' );
-	return panel ? PANEL_TO_SECTION[ panel ] ?? null : null;
+	return panel ? ( PANEL_TO_SECTION[ panel ] ?? null ) : null;
 };

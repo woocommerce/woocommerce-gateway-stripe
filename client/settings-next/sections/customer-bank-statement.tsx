@@ -109,11 +109,11 @@ const CustomerBankStatement = () => {
 									? __(
 											'All other payment methods',
 											'woocommerce-gateway-stripe'
-									  )
+										)
 									: __(
 											'All payment methods',
 											'woocommerce-gateway-stripe'
-									  )
+										)
 							}
 							text={ fullDescriptor || shortDescriptor }
 						/>

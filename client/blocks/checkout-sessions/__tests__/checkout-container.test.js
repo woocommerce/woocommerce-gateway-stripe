@@ -174,7 +174,6 @@ describe( 'CheckoutSessionsContainer', () => {
 			providerMounts = 0;
 			// Counting mounts proves the provider is remounted, as it can't switch client secrets.
 			CheckoutElementsProvider.mockImplementation( ( { children } ) => {
-				// eslint-disable-next-line react-hooks/rules-of-hooks
 				useEffect( () => void ( providerMounts += 1 ), [] );
 				return children;
 			} );

@@ -62,11 +62,11 @@ const WebhookHelpText = ( { testMode } ) => {
 					components: {
 						webhookURL: <strong />,
 					},
-			  } )
+				} )
 			: __(
 					'Webhooks have been manually configured via a webhook secret.',
 					'woocommerce-gateway-stripe'
-			  );
+				);
 	}
 
 	return <p className="woocommerce-stripe-auth__help">{ helpText }</p>;

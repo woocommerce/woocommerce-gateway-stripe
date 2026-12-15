@@ -54,7 +54,6 @@ const ButtonWrapper = styled.div`
 `;
 
 const ConnectStripeAccount = () => {
-	// eslint-disable-next-line camelcase
 	const { wc_stripe_connect_error: connectError } = getQuery();
 
 	const connectErrorMessage =
@@ -62,7 +61,7 @@ const ConnectStripeAccount = () => {
 			? __(
 					'Your Stripe connection attempt expired or was interrupted before it could complete. Please try again.',
 					'woocommerce-gateway-stripe'
-			  )
+				)
 			: null;
 
 	const [ errorMessage, setErrorMessage ] = useState( connectErrorMessage );

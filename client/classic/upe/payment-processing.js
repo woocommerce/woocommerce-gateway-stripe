@@ -133,7 +133,7 @@ export function trackMountInProgress( promise ) {
 	mountInProgress = mountInProgress
 		? Promise.allSettled( [ mountInProgress, trackedPromise ] ).then(
 				() => {}
-		  )
+			)
 		: trackedPromise;
 }
 
@@ -780,7 +780,7 @@ function createStripePaymentMethod(
 							' ' +
 							document.querySelector( '#billing_last_name' )
 								?.value
-					  ).trim()
+						).trim()
 					: undefined,
 				email: document.querySelector( '#billing_email' )?.value,
 				phone:
@@ -819,7 +819,7 @@ function createStripePaymentMethod(
 					billing_details: params?.billing_details,
 					blik: {},
 					type: paymentMethodType,
-			  }
+				}
 			: { elements, params };
 
 	return api
@@ -1126,7 +1126,6 @@ export async function ensureUPEElementMounted( api, paymentMethodType ) {
 	// re-renders each start a new chain, so re-read the tracker until none is left.
 	while ( mountInProgress ) {
 		const inFlight = mountInProgress;
-		// eslint-disable-next-line no-await-in-loop
 		await inFlight;
 		if ( mountInProgress === inFlight ) {
 			break;

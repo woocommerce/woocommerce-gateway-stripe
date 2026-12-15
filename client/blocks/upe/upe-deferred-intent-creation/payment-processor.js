@@ -219,7 +219,7 @@ const PaymentProcessor = ( {
 								billing_details: params.billing_details,
 								blik: {},
 								type: selectedPaymentMethodType,
-						  }
+							}
 						: { elements, params };
 					const paymentMethodObject = await api
 						.getStripe()
@@ -237,7 +237,7 @@ const PaymentProcessor = ( {
 								'wc-stripe-blik-code': document?.querySelector(
 									'#wc-stripe-blik-code'
 								)?.value,
-						  }
+							}
 						: {};
 
 					return {
