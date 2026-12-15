@@ -6579,6 +6579,52 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		$this->assertSame( 'highest', $flags->outcome->risk_level );
 	}
 
+	/**
+	 * @dataProvider provide_fraud_flags_event_api_versions
+	 * @param array       $event_fields Event API version fields received from Stripe.
+	 * @param string|null $expected_version Expected stored event API version, if any.
+	 */
+	public function test_process_charge_fraud_and_risk_flags_stores_event_api_version( array $event_fields, ?string $expected_version ): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );
+		$order->set_transaction_id( 'ch_event_api_version' );
+		$order->save();
+
+		$notification = $this->build_charge_notification(
+			'charge.succeeded',
+			'pi_event_api_version',
+			[
+				'id'                     => 'ch_event_api_version',
+				'payment_method_details' => (object) [ 'type' => 'card' ],
+				'outcome'                => (object) [ 'risk_level' => 'elevated' ],
+			]
+		);
+		WC_Stripe_Order_Helper::get_instance()->set_order_transaction_fraud_flags( $order, $notification->data->object, '2019-12-03' );
+		$notification = (object) array_merge( (array) $notification, $event_fields );
+
+		$this->mock_webhook_handler->process_webhook( wp_json_encode( $notification ) );
+
+		$flags = WC_Stripe_Order_Helper::get_instance()->get_raw_order_transaction_fraud_and_risk_flags( wc_get_order( $order->get_id() ) );
+		$this->assertNotNull( $flags );
+		$this->assertSame( 'ch_event_api_version', $flags->charge_id );
+		$this->assertSame( 'elevated', $flags->outcome->risk_level );
+		if ( null === $expected_version ) {
+			$this->assertObjectNotHasProperty( 'event_api_version', $flags );
+		} else {
+			$this->assertSame( $expected_version, $flags->event_api_version );
+		}
+	}
+
+	public function provide_fraud_flags_event_api_versions(): array {
+		return [
+			'event version is preserved' => [ [ 'api_version' => '2020-08-27' ], '2020-08-27' ],
+			'missing version'            => [ [], null ],
+			'null version'               => [ [ 'api_version' => null ], null ],
+			'empty version'              => [ [ 'api_version' => '' ], null ],
+			'invalid version type'       => [ [ 'api_version' => [ 'invalid' ] ], null ],
+		];
+	}
+
 	public function test_delayed_failed_charge_does_not_replace_flags_for_successful_same_intent_retry(): void {
 		$order = WC_Helper_Order::create_order();
 		$order->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );

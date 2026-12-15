@@ -3479,7 +3479,12 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 			return;
 		}
 
-		WC_Stripe_Order_Helper::get_instance()->set_order_transaction_fraud_flags( $order, $charge );
+		$event_api_version = $notification->api_version ?? null;
+		WC_Stripe_Order_Helper::get_instance()->set_order_transaction_fraud_flags(
+			$order,
+			$charge,
+			is_string( $event_api_version ) ? $event_api_version : null
+		);
 	}
 	/**
 	 * Helper function to run the `wc_stripe_webhook_received` action consistently.

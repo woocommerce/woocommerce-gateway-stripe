@@ -2136,14 +2136,19 @@ class WC_Stripe_Order_Helper {
 	 * Sets an order fraud and risk meta from a charge object.
 	 *
 	 * @since x.x.x
-	 * @param WC_Order $order  The order.
-	 * @param object $charge The charge.
+	 * @param WC_Order    $order             The order.
+	 * @param object      $charge            The charge.
+	 * @param string|null $event_api_version API version used to render the webhook event, if available.
 	 * @return void
 	 */
-	public function set_order_transaction_fraud_flags( $order, $charge ): void {
+	public function set_order_transaction_fraud_flags( $order, $charge, ?string $event_api_version = null ): void {
 		$fraud_flags_meta = [
 			'charge_id' => $charge->id ?? '',
 		];
+
+		if ( null !== $event_api_version && '' !== $event_api_version ) {
+			$fraud_flags_meta['event_api_version'] = $event_api_version;
+		}
 
 		foreach ( self::STRIPE_CHARGE_FRAUD_FLAGS_PROPERTIES as $fraud_flags_property ) {
 			$path_components = explode( '.', $fraud_flags_property );
