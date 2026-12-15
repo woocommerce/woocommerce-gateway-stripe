@@ -386,7 +386,7 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 
 		$renewal_order = wc_get_order( $renewal_order->get_id() );
 
-		$lock_expiry = (int) $order_helper->get_order_existing_payment_lock( $renewal_order );
+		$lock_expiry = $this->get_lock_expiry( $order_helper->get_order_existing_payment_lock( $renewal_order ) );
 
 		$this->assertSame( [], $api_requests );
 		$this->assertGreaterThan( $processing_started_at, $lock_expiry );
@@ -532,13 +532,14 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 
 		$order_helper_spy = $this->getMockBuilder( WC_Stripe_Order_Helper::class )
 			->disableOriginalConstructor()
-			->onlyMethods( [ 'lock_order_payment', 'unlock_order_payment' ] )
+			->onlyMethods( [ 'lock_order_payment_atomic', 'unlock_order_payment_atomic' ] )
 			->getMock();
 		$order_helper_spy->expects( $this->once() )
-			->method( 'lock_order_payment' )
-			->willReturnCallback( [ $original_order_helper, 'lock_order_payment' ] );
-		$order_helper_spy->method( 'unlock_order_payment' )
-			->willReturnCallback( [ $original_order_helper, 'unlock_order_payment' ] );
+			->method( 'lock_order_payment_atomic' )
+			->willReturnCallback( [ $original_order_helper, 'lock_order_payment_atomic' ] );
+		$order_helper_spy->expects( $this->once() )
+			->method( 'unlock_order_payment_atomic' )
+			->willReturnCallback( [ $original_order_helper, 'unlock_order_payment_atomic' ] );
 
 		$instance_property = new ReflectionProperty( WC_Stripe_Order_Helper::class, 'instance' );
 		$instance_property->setAccessible( true );
@@ -746,7 +747,7 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 
 		$renewal_order = wc_get_order( $renewal_order->get_id() );
 
-		$this->assertGreaterThan( time(), $lock_during_processing );
+		$this->assertGreaterThan( time(), $this->get_lock_expiry( $lock_during_processing ) );
 		$this->assertEmpty( $order_helper->get_order_existing_payment_lock( $renewal_order ) );
 		$this->assertSame( OrderStatus::PROCESSING, $renewal_order->get_status() );
 	}
@@ -801,7 +802,7 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 	 *
 	 * @dataProvider provide_payment_lock_expiry_before_charge_scenarios
 	 */
-	public function test_renewal_fails_without_charging_when_payment_lock_expires_before_the_charge( $lock_expired_when_attempt_starts, $expected_prepare_source_calls ) {
+	public function test_renewal_fails_without_charging_when_payment_lock_expires_before_the_charge( array $lock_expired_sequence, int $expected_prepare_source_calls ) {
 		$renewal_order                 = WC_Helper_Order::create_order();
 		$payments_intents_api_endpoint = 'https://api.stripe.com/v1/payment_intents';
 		$request_count                 = 0;
@@ -809,50 +810,38 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 		$renewal_order->set_payment_method( 'stripe' );
 		$renewal_order->save();
 
-		$this->reset_gateway_mock( [ 'is_order_payment_lock_expired' ] );
 		$this->set_gateway_retry_interval( 0 );
-
-		$lock_expired = $lock_expired_when_attempt_starts;
-
-		$this->wc_gateway_stripe
-			->method( 'is_order_payment_lock_expired' )
-			->willReturnCallback(
-				function () use ( &$lock_expired ) {
-					return $lock_expired;
-				}
-			);
 
 		$this->wc_gateway_stripe
 			->expects( $this->exactly( $expected_prepare_source_calls ) )
 			->method( 'prepare_order_source' )
-			->willReturnCallback(
-				function () use ( &$lock_expired ) {
-					// Update $lock_expired to mark the lock as expired for the next call.
-					$lock_expired = true;
-
-					return (object) [
-						'token_id'       => false,
-						'customer'       => 'cus_123abc',
-						'source'         => 'src_123abc',
-						'source_object'  => (object) [
-							'type' => WC_Stripe_Payment_Methods::CARD,
-						],
-						'payment_method' => null,
-					];
-				}
+			->willReturn(
+				(object) [
+					'token_id'       => false,
+					'customer'       => 'cus_123abc',
+					'source'         => 'src_123abc',
+					'source_object'  => (object) [
+						'type' => WC_Stripe_Payment_Methods::CARD,
+					],
+					'payment_method' => null,
+				]
 			);
 
-		// Note that is_order_payment_lock_expired() is mocked and ignores this value.
-		$lock_expiry = (string) ( time() + 5 * MINUTE_IN_SECONDS );
+		$lock_owner = $this->build_lock_owner( 5 * MINUTE_IN_SECONDS );
 
 		$order_helper_mock = $this->getMockBuilder( WC_Stripe_Order_Helper::class )
 			->disableOriginalConstructor()
-			->onlyMethods( [ 'lock_order_payment', 'unlock_order_payment', 'get_order_existing_payment_lock' ] )
+			->onlyMethods( [ 'lock_order_payment_atomic', 'unlock_order_payment_atomic', 'is_order_payment_lock_expired' ] )
 			->getMock();
-		$order_helper_mock->method( 'lock_order_payment' )
-			->willReturn( false );
-		$order_helper_mock->method( 'get_order_existing_payment_lock' )
-			->willReturn( $lock_expiry );
+		$order_helper_mock->method( 'lock_order_payment_atomic' )
+			->willReturn( $lock_owner );
+		$order_helper_mock->expects( $this->exactly( count( $lock_expired_sequence ) ) )
+			->method( 'is_order_payment_lock_expired' )
+			->with( $lock_owner )
+			->willReturnOnConsecutiveCalls( ...$lock_expired_sequence );
+		$order_helper_mock->expects( $this->once() )
+			->method( 'unlock_order_payment_atomic' )
+			->with( $renewal_order, $lock_owner );
 
 		$instance_property = new ReflectionProperty( WC_Stripe_Order_Helper::class, 'instance' );
 		$instance_property->setAccessible( true );
@@ -927,14 +916,100 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 
 	public function provide_payment_lock_expiry_before_charge_scenarios() {
 		return [
-			'lock already expired when the attempt starts'  => [
-				true,
+			// The first check runs right after the lock is acquired, before the attempt starts.
+			'lock expires before the order source is prepared' => [
+				[ false, true ],
 				0,
 			],
-			'lock expires while preparing the order source' => [
-				false,
+			'lock expires while preparing the order source'    => [
+				[ false, false, true ],
 				1,
 			],
+		];
+	}
+
+	/**
+	 * A lock that is already lapsed (or unreadable) right after it is acquired cannot be trusted
+	 * to exclude a concurrent renewal, so the attempt is skipped before anything is charged.
+	 *
+	 * @dataProvider provide_unconfirmed_payment_lock_scenarios
+	 */
+	public function test_renewal_skips_attempt_when_payment_lock_cannot_be_confirmed( ?bool $lock_expired ) {
+		$renewal_order                 = WC_Helper_Order::create_order();
+		$payments_intents_api_endpoint = 'https://api.stripe.com/v1/payment_intents';
+		$request_count                 = 0;
+
+		$renewal_order->set_payment_method( 'stripe' );
+		$renewal_order->save();
+		$initial_order_status = $renewal_order->get_status();
+
+		$this->wc_gateway_stripe->expects( $this->never() )->method( 'prepare_order_source' );
+
+		$lock_owner = $this->build_lock_owner( 5 * MINUTE_IN_SECONDS );
+
+		$order_helper_mock = $this->getMockBuilder( WC_Stripe_Order_Helper::class )
+			->disableOriginalConstructor()
+			->onlyMethods( [ 'lock_order_payment_atomic', 'unlock_order_payment_atomic', 'is_order_payment_lock_expired' ] )
+			->getMock();
+		$order_helper_mock->method( 'lock_order_payment_atomic' )
+			->willReturn( $lock_owner );
+		$order_helper_mock->expects( $this->once() )
+			->method( 'is_order_payment_lock_expired' )
+			->with( $lock_owner )
+			->willReturn( $lock_expired );
+
+		$instance_property = new ReflectionProperty( WC_Stripe_Order_Helper::class, 'instance' );
+		$instance_property->setAccessible( true );
+		$original_instance = $instance_property->getValue();
+		$instance_property->setValue( null, $order_helper_mock );
+
+		$previous_logger = WC_Stripe_Logger::$logger;
+		$logged_errors   = [];
+		$logger          = $this->getMockBuilder( WC_Logger::class )
+			->disableOriginalConstructor()
+			->getMock();
+		$logger->method( 'error' )->willReturnCallback(
+			function ( $message, $context = [] ) use ( &$logged_errors ) {
+				$logged_errors[] = [
+					'message' => $message,
+					'context' => $context,
+				];
+			}
+		);
+		WC_Stripe_Logger::$logger = $logger;
+
+		$pre_http_request_response_callback = function ( $preempt, $request_args, $url ) use ( $payments_intents_api_endpoint, &$request_count ) {
+			if ( $payments_intents_api_endpoint === $url ) {
+				++$request_count;
+			}
+
+			return $preempt;
+		};
+
+		add_filter( 'pre_http_request', $pre_http_request_response_callback, 10, 3 );
+
+		try {
+			$this->wc_gateway_stripe->process_subscription_payment( 20, $renewal_order, true, false );
+		} finally {
+			remove_filter( 'pre_http_request', $pre_http_request_response_callback, 10 );
+			WC_Stripe_Logger::$logger = $previous_logger;
+			$instance_property->setValue( null, $original_instance );
+		}
+
+		$renewal_order = wc_get_order( $renewal_order->get_id() );
+		$order_id      = $renewal_order->get_id();
+
+		$this->assertSame( 0, $request_count );
+		$this->assertSame( $initial_order_status, $renewal_order->get_status() );
+
+		$this->verify_error_logged_once( $logged_errors, "skipping renewal attempt for order {$order_id} because we could not confirm the payment lock" );
+		$this->verify_expected_order_notes( $order_id, 'could not confirm the payment lock', 1 );
+	}
+
+	public function provide_unconfirmed_payment_lock_scenarios(): array {
+		return [
+			'lock already expired'         => [ true ],
+			'lock expiration is not known' => [ null ],
 		];
 	}
 
@@ -946,17 +1021,9 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 		$renewal_order->set_payment_method( 'stripe' );
 		$renewal_order->save();
 
-		$this->reset_gateway_mock( [ 'is_order_payment_lock_expired' ] );
 		$this->set_gateway_retry_interval( 0 );
 
 		$lock_expired = false;
-		$this->wc_gateway_stripe
-			->method( 'is_order_payment_lock_expired' )
-			->willReturnCallback(
-				function () use ( &$lock_expired ) {
-					return $lock_expired;
-				}
-			);
 
 		$this->wc_gateway_stripe
 			->expects( $this->any() )
@@ -973,16 +1040,24 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 				]
 			);
 
-		// Note that is_order_payment_lock_expired() is mocked and ignores this value.
-		$lock_expiry = (string) ( time() + 5 * MINUTE_IN_SECONDS );
+		$lock_owner = $this->build_lock_owner( 5 * MINUTE_IN_SECONDS );
 
 		$order_helper_mock = $this->getMockBuilder( WC_Stripe_Order_Helper::class )
 			->disableOriginalConstructor()
-			->onlyMethods( [ 'lock_order_payment', 'unlock_order_payment', 'get_order_existing_payment_lock' ] )
+			->onlyMethods( [ 'lock_order_payment_atomic', 'unlock_order_payment_atomic', 'is_order_payment_lock_expired' ] )
 			->getMock();
-		$order_helper_mock->method( 'lock_order_payment' )->willReturn( false );
-		$order_helper_mock->method( 'get_order_existing_payment_lock' )->willReturn( $lock_expiry );
-		$order_helper_mock->method( 'unlock_order_payment' );
+		$order_helper_mock->method( 'lock_order_payment_atomic' )
+			->willReturn( $lock_owner );
+		$order_helper_mock->method( 'is_order_payment_lock_expired' )
+			->with( $lock_owner )
+			->willReturnCallback(
+				function () use ( &$lock_expired ) {
+					return $lock_expired;
+				}
+			);
+		$order_helper_mock->expects( $this->once() )
+			->method( 'unlock_order_payment_atomic' )
+			->with( $renewal_order, $lock_owner );
 
 		$instance_property = new ReflectionProperty( WC_Stripe_Order_Helper::class, 'instance' );
 		$instance_property->setAccessible( true );
@@ -1060,14 +1135,7 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 		$renewal_order->set_payment_method( 'stripe' );
 		$renewal_order->save();
 
-		$this->reset_gateway_mock( [ 'is_order_payment_lock_expired' ] );
 		$this->set_gateway_retry_interval( 0 );
-
-		// Manually mark the lock as value for the first 3 calls to is_order_payment_lock_expired(),
-		// and then mark it as expired for the 4th call.
-		$this->wc_gateway_stripe
-			->method( 'is_order_payment_lock_expired' )
-			->willReturnOnConsecutiveCalls( false, false, false, true );
 
 		$this->wc_gateway_stripe
 			->expects( $this->any() )
@@ -1084,16 +1152,23 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 				]
 			);
 
-		// Note that is_order_payment_lock_expired() is mocked and ignores this value.
-		$lock_expiry = (string) ( time() + 5 * MINUTE_IN_SECONDS );
+		$lock_owner = $this->build_lock_owner( 5 * MINUTE_IN_SECONDS );
 
 		$order_helper_mock = $this->getMockBuilder( WC_Stripe_Order_Helper::class )
 			->disableOriginalConstructor()
-			->onlyMethods( [ 'lock_order_payment', 'unlock_order_payment', 'get_order_existing_payment_lock' ] )
+			->onlyMethods( [ 'lock_order_payment_atomic', 'unlock_order_payment_atomic', 'is_order_payment_lock_expired' ] )
 			->getMock();
-		$order_helper_mock->method( 'lock_order_payment' )->willReturn( false );
-		$order_helper_mock->method( 'get_order_existing_payment_lock' )->willReturn( $lock_expiry );
-		$order_helper_mock->method( 'unlock_order_payment' );
+		$order_helper_mock->method( 'lock_order_payment_atomic' )
+			->willReturn( $lock_owner );
+		// The lock holds through the post-acquire check, both pre-charge checks and the check
+		// before the backoff sleep; it lapses during the sleep.
+		$order_helper_mock->expects( $this->exactly( 5 ) )
+			->method( 'is_order_payment_lock_expired' )
+			->with( $lock_owner )
+			->willReturnOnConsecutiveCalls( false, false, false, false, true );
+		$order_helper_mock->expects( $this->once() )
+			->method( 'unlock_order_payment_atomic' )
+			->with( $renewal_order, $lock_owner );
 
 		$instance_property = new ReflectionProperty( WC_Stripe_Order_Helper::class, 'instance' );
 		$instance_property->setAccessible( true );
@@ -1192,28 +1267,18 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 				]
 			);
 
-		// Another process replaced the lock before the finally block; unlock must not run.
-		$our_lock     = (string) ( time() + 5 * MINUTE_IN_SECONDS );
-		$foreign_lock = (string) ( time() + 10 * MINUTE_IN_SECONDS );
+		// Another process reclaims the lock mid-charge, so the release in the finally block must leave its lock alone.
+		$foreign_lock = $this->build_lock_owner( 10 * MINUTE_IN_SECONDS );
+		$lock_name    = 'wc_stripe_order_payment_lock_' . $renewal_order->get_id();
 
-		$order_helper_mock = $this->getMockBuilder( WC_Stripe_Order_Helper::class )
-			->disableOriginalConstructor()
-			->onlyMethods( [ 'lock_order_payment', 'unlock_order_payment', 'get_order_existing_payment_lock' ] )
-			->getMock();
-		$order_helper_mock->method( 'lock_order_payment' )->willReturn( false );
-		$order_helper_mock->method( 'get_order_existing_payment_lock' )
-			->willReturnOnConsecutiveCalls( $our_lock, $foreign_lock );
-		$order_helper_mock->expects( $this->never() )->method( 'unlock_order_payment' );
+		$pre_http_request_response_callback = function ( $preempt, $request_args, $url ) use ( $lock_name, $foreign_lock ) {
+			global $wpdb;
 
-		$instance_property = new ReflectionProperty( WC_Stripe_Order_Helper::class, 'instance' );
-		$instance_property->setAccessible( true );
-		$original_instance = $instance_property->getValue();
-		$instance_property->setValue( null, $order_helper_mock );
-
-		$pre_http_request_response_callback = function ( $preempt, $request_args, $url ) {
 			if ( 'https://api.stripe.com/v1/payment_intents' !== $url ) {
 				return $preempt;
 			}
+
+			$wpdb->update( $wpdb->options, [ 'option_value' => $foreign_lock ], [ 'option_name' => $lock_name ] );
 
 			return [
 				'headers'  => [],
@@ -1233,12 +1298,12 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 			$this->wc_gateway_stripe->process_subscription_payment( 20, $renewal_order, false, false );
 		} finally {
 			remove_filter( 'pre_http_request', $pre_http_request_response_callback, 10 );
-			$instance_property->setValue( null, $original_instance );
 		}
 
 		$renewal_order = wc_get_order( $renewal_order->get_id() );
 
 		$this->assertSame( OrderStatus::PROCESSING, $renewal_order->get_status() );
+		$this->assertSame( $foreign_lock, WC_Stripe_Order_Helper::get_instance()->get_order_existing_payment_lock( $renewal_order ) );
 	}
 
 	public function test_renewal_sepa_success_processes_charge_response() {
@@ -1318,10 +1383,33 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 		$renewal_order = wc_get_order( $renewal_order->get_id() );
 
 		$this->assertNotEmpty( $requested );
-		$this->assertGreaterThan( $processing_started_at, (int) $lock_during_request );
-		$this->assertLessThanOrEqual( $processing_finished_at + 5 * MINUTE_IN_SECONDS, (int) $lock_during_request );
+		$this->assertGreaterThan( $processing_started_at, $this->get_lock_expiry( $lock_during_request ) );
+		$this->assertLessThanOrEqual( $processing_finished_at + 5 * MINUTE_IN_SECONDS, $this->get_lock_expiry( $lock_during_request ) );
 		$this->assertSame( OrderStatus::PROCESSING, $renewal_order->get_status() );
 		$this->assertEmpty( $order_helper->get_order_existing_payment_lock( $renewal_order ) );
+	}
+
+	/**
+	 * Builds a lock owner value in the v2 `<expiration>:<token>:v2` format that WC_Stripe_Option_Lock stores.
+	 *
+	 * @param int $seconds_until_expiry Seconds from now until the lock expires.
+	 * @return string
+	 */
+	private function build_lock_owner( int $seconds_until_expiry ): string {
+		return ( time() + $seconds_until_expiry ) . ':' . wp_generate_uuid4() . ':v2';
+	}
+
+	/**
+	 * Extracts the expiration timestamp from a v2 lock owner value.
+	 *
+	 * @param string|null $lock_owner The stored lock owner value.
+	 * @return int
+	 */
+	private function get_lock_expiry( ?string $lock_owner ): int {
+		$this->assertIsString( $lock_owner );
+		$this->assertMatchesRegularExpression( '/^\d+:[^:]+:v2$/', $lock_owner );
+
+		return (int) explode( ':', $lock_owner )[0];
 	}
 
 	private function set_gateway_retry_interval( $retry_interval ) {
