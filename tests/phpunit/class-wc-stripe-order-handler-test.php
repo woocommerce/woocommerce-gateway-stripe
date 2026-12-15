@@ -58,13 +58,22 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 			)
 			: $order;
 		$this->assertInstanceOf( 'post' === $input_type ? WP_Post::class : WC_Order::class, $hook_order );
-		$screen_id = wc_get_page_screen_id( 'shop-order' );
-		set_current_screen( $screen_id );
+		$screen_id       = wc_get_page_screen_id( 'shop-order' );
+		$previous_screen = get_current_screen();
 
-		$this->order_handler->add_fraud_and_risk_meta_box( 'shop_order', $hook_order );
+		try {
+			set_current_screen( $screen_id );
+			$this->order_handler->add_fraud_and_risk_meta_box( 'shop_order', $hook_order );
 
-		$this->assertNotFalse( has_filter( 'postbox_classes_' . $screen_id . '_wc-stripe-fraud-and-risk' ) );
-		remove_all_filters( 'postbox_classes_' . $screen_id . '_wc-stripe-fraud-and-risk' );
+			$this->assertNotFalse( has_filter( 'postbox_classes_' . $screen_id . '_wc-stripe-fraud-and-risk' ) );
+		} finally {
+			remove_all_filters( 'postbox_classes_' . $screen_id . '_wc-stripe-fraud-and-risk' );
+			if ( null === $previous_screen ) {
+				unset( $GLOBALS['current_screen'] );
+			} else {
+				$GLOBALS['current_screen'] = $previous_screen;
+			}
+		}
 	}
 
 	/**
