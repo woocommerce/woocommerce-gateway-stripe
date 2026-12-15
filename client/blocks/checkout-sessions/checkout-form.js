@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { __ } from '@wordpress/i18n';
 import { handleDisplayOfPaymentInstructions } from 'wcstripe/optimized-checkout/handle-display-of-payment-instructions';
 import { handleDisplayOfSavingCheckbox } from 'wcstripe/optimized-checkout/handle-display-of-saving-checkbox';
+import { resetSavingCheckboxDisplay } from 'wcstripe/optimized-checkout/reset-saving-checkbox-display';
 import {
 	getBlocksConfiguration,
 	getStripeElementOptions,
@@ -121,6 +122,9 @@ const CheckoutForm = ( {
 			paymentMethodsConfig
 		);
 	}, [ selectedPaymentType, paymentMethodsConfig ] );
+
+	// Only reset the save checkbox display on unmount to avoid re-renders in other cases.
+	useEffect( () => resetSavingCheckboxDisplay, [] );
 
 	const elementOptions = useMemo( () => {
 		try {

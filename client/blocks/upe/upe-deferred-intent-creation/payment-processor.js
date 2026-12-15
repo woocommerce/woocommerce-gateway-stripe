@@ -44,6 +44,7 @@ import {
 import { handleDisplayOfPaymentInstructions } from 'wcstripe/optimized-checkout/handle-display-of-payment-instructions';
 import { applyStyles } from 'wcstripe/optimized-checkout/apply-styles';
 import { handleDisplayOfSavingCheckbox } from 'wcstripe/optimized-checkout/handle-display-of-saving-checkbox';
+import { resetSavingCheckboxDisplay } from 'wcstripe/optimized-checkout/reset-saving-checkbox-display';
 import { waitForPaymentElementCompletion } from 'wcstripe/blocks/wait-for-payment-element-completion';
 
 const noop = () => null;
@@ -126,6 +127,10 @@ const PaymentProcessor = ( {
 		hasLoadErrorRef.current = true;
 		onLoadError( event );
 	};
+
+	// Mount-only so the class isn't dropped and re-added (a visible flicker)
+	// every time the selected sub-method changes.
+	useEffect( () => resetSavingCheckboxDisplay, [] );
 
 	useEffect(
 		() =>
