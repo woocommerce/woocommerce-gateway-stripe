@@ -19,7 +19,7 @@ Code that works on a fresh install with the latest WordPress and WooCommerce, an
 - A function added in the newest WooCommerce is called without a guard.
 - The minimum version is raised and a store below it loses the gateway on auto-update, with no notice shown beforehand.
 
-## Past escapes in this class
+## Past bugs in this class
 
 - WooCommerce 10.9.0 added a required method to an internal interface this plugin implements. Plugin versions that did not have the method caused a fatal error on load.
 

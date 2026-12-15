@@ -18,13 +18,15 @@ Plugin code that runs on a page or hook it shares with other payment gateways, o
 - A constant or global is defined to make the plugin's own code path work and changes behaviour for everything else on the page.
 - The code assumes the version of Stripe.js on the page is the one this plugin loaded.
 - Validation is applied to fields the plugin does not own.
+- A CSS rule or DOM change meant for this plugin's markup uses a selector that also matches other gateways' elements, such as WooCommerce's shared save payment method checkbox.
 
-## Past escapes in this class
+## Past bugs in this class
 
 - Classic checkout sent an empty payment method to Stripe when the checkout form had extra required fields built from grouped controls: checkbox groups, multi-selects or radio buttons. The required-field check looked only at the first input of each required field and misjudged them, and the server did not reject an empty payment method before calling Stripe.
 - The checkout page was reported as the cart page, with `is_cart()` returning true, whenever express checkout buttons were enabled. The plugin defined a cart constant during full page renders to make its own cart calculations work, which made analytics and other plugins misread the page.
 - Adaptive Pricing failed at checkout when the Stripe.js build on the page was not the one the code expected. Newer builds keep `initCheckout()` as a stub that throws. The code took the method's presence to mean it worked, created a Checkout Session and then failed, instead of falling back to the standard checkout.
 - Express checkout enforced required custom checkout fields that belonged to WooCommerce core's account creation.
+- With Link enabled, WooCommerce's "Save payment information to my account" checkbox was hidden for every gateway on the page. The plugin added a body class to hide its own duplicate checkbox, but the CSS selectors matched the shared WooCommerce markup, so shoppers could not save payment details with any other gateway.
 
 ## Not this lens
 
