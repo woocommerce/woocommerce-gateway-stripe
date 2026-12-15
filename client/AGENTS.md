@@ -52,7 +52,7 @@ The rebuilt Stripe settings screen loads instead of `client/settings/` when the 
 - **MUST:** Read the `wc/stripe` store through `client/settings-next/data.ts`, not `wcstripe/data` directly. It is the one place untyped store values get their types, and the module tests mock.
 - **MUST:** Run `npm run typecheck` before claiming completion. Babel strips types without checking them, so type errors never fail the build.
 - Build layout and display components from `@wordpress/ui` (Card, Badge, Stack, Text, Link, Tabs, Notice). Keep using `@wordpress/components` for ToggleControl, CheckboxControl, RadioControl, Button and Modal, as the design specifies.
-- `@wordpress/ui` and its design-system dependencies are bundled, not loaded from core (see `BUNDLED_WORDPRESS_PACKAGES` in `webpack.config.js`). It is pinned to 0.24.0, the last release that supports Node 20.
+- `@wordpress/ui` and its design-system dependencies are bundled, not loaded from core (see `BUNDLED_WORDPRESS_PACKAGES` in `webpack.config.js`).
 - Reusing an existing JavaScript component from `client/settings/` is fine while the legacy UI exists; do not convert it in place.
 
 ## Styling Conventions

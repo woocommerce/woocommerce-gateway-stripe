@@ -11,7 +11,6 @@
   "devDependencies": {
     "@automattic/color-studio": "^2.5.0",
     "@babel/core": "7.29.6",
-    "@babel/eslint-parser": "^7.23.3",
     "@babel/plugin-transform-nullish-coalescing-operator": "^7.26.6",
     "@babel/plugin-transform-optional-chaining": "^7.25.9",
     "@babel/runtime-corejs3": "^7.27.0",
@@ -26,10 +25,8 @@
     "@testing-library/user-event": "^13.2.1",
     "@types/react": "^18.3.7",
     "@types/react-dom": "^18.3.7",
-    "@typescript-eslint/eslint-plugin": "^6.21.0",
-    "@typescript-eslint/parser": "^6.21.0",
     "@woocommerce/dependency-extraction-webpack-plugin": "5.1.0",
-    "@woocommerce/eslint-plugin": "^2.2.0",
+    "@woocommerce/eslint-plugin": "4.1.0",
     "@woocommerce/navigation": "^9.0.0",
     "@woocommerce/woocommerce-rest-api": "^1.0.2",
     "@wordpress/api-fetch": "^5.2.1",
@@ -41,7 +38,7 @@
     "@wordpress/data-controls": "^2.2.3",
     "@wordpress/date": "3.9.0",
     "@wordpress/dom-ready": "^3.2.1",
-    "@wordpress/eslint-plugin": "^17.13.0",
+    "@wordpress/eslint-plugin": "25.10.0",
     "@wordpress/hooks": "3.2.0",
     "@wordpress/i18n": "^4.2.1",
     "@wordpress/icons": "^10.31.0",
@@ -62,12 +59,9 @@
     "config": "^3.3.12",
     "cross-env": "^7.0.3",
     "dotenv": "^16.0.3",
-    "eslint": "^8.57.1",
-    "eslint-import-resolver-webpack": "^0.13.10",
-    "eslint-plugin-jest": "^27.9.0",
-    "eslint-plugin-jsdoc": "^46.10.1",
-    "eslint-plugin-prettier": "^5.5.4",
-    "eslint-plugin-react-hooks": "4.3",
+    "eslint": "10.16.0",
+    "eslint-import-resolver-webpack": "0.13.11",
+    "globals": "16.5.0",
     "husky": "^7.0.1",
     "inquirer": "^8.2.7",
     "is-ci": "^3.0.0",
@@ -84,7 +78,7 @@
     "postcss": "8.5.23",
     "postcss-loader": "4.3.0",
     "postcss-scss": "4.0.9",
-    "prettier": "npm:wp-prettier@^3.0.3",
+    "prettier": "npm:wp-prettier@3.9.6",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "rimraf": "^5.0.10",
@@ -92,7 +86,7 @@
     "stripe": "^11.4.0",
     "stylelint": "16.26.1",
     "tinycolor2": "^1.4.2",
-    "typescript": "^5.3.3",
+    "typescript": "6.0.3",
     "uglify-js": "^3.1.3",
     "webpack": "^5.101.3",
     "webpack-bundle-analyzer": "^4.10.2",
@@ -104,7 +98,7 @@
     "@stripe/react-stripe-js": "^6.7.0",
     "@stripe/stripe-js": "^9.9.0",
     "@wordpress/html-entities": "^3.6.1",
-    "@wordpress/ui": "0.24.0",
+    "@wordpress/ui": "0.28.0",
     "framer-motion": "^7.6.1",
     "gridicons": "^3.4.0"
   },
@@ -155,8 +149,8 @@
     "test:js": "wp-scripts test-unit-js --config tests/js/jest.config.js",
     "test:js:watch": "npm run test:js --watch",
     "lint:css": "stylelint 'client/**/*.scss' 'client/**/*.css' 'assets/**/*.scss' 'assets/**/*.css'",
-    "lint:js": "eslint . --ext=js,jsx,ts,tsx",
-    "lint:js-fix": "eslint . --ext=js,jsx,ts,tsx --fix",
+    "lint:js": "eslint .",
+    "lint:js-fix": "eslint . --fix",
     "typecheck": "tsc --noEmit",
     "lint:php": "./vendor/bin/phpcs --standard=phpcs.xml.dist -n $(git ls-files | grep .php$)",
     "lint:php-fix": "./vendor/bin/phpcbf --standard=phpcs.xml.dist $(git ls-files | grep .php$)",
@@ -219,9 +213,6 @@
   "overrides": {
     "@woocommerce/dependency-extraction-webpack-plugin": {
       "@wordpress/dependency-extraction-webpack-plugin": "6.31.0"
-    },
-    "@wordpress/eslint-plugin": {
-      "eslint-plugin-jsdoc": "^46.0.0"
     },
     "@wordpress/i18n": {
       "memize": "^2.1.1"

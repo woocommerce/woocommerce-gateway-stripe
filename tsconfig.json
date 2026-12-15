@@ -14,9 +14,8 @@
 		"resolveJsonModule": true,
 		"isolatedModules": true,
 		"forceConsistentCasingInFileNames": true,
-		"baseUrl": ".",
 		"paths": {
-			"wcstripe/*": [ "client/*" ]
+			"wcstripe/*": [ "./client/*" ]
 		},
 		"types": [ "jest", "node", "testing-library__jest-dom" ]
 	},
