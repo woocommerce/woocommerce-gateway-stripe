@@ -63,8 +63,8 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 
 		$this->order_handler->add_fraud_and_risk_meta_box( 'shop_order', $hook_order );
 
-		$this->assertNotFalse( has_filter( 'postbox_classes_' . $screen_id . '_fraud-and-risk' ) );
-		remove_all_filters( 'postbox_classes_' . $screen_id . '_fraud-and-risk' );
+		$this->assertNotFalse( has_filter( 'postbox_classes_' . $screen_id . '_wc-stripe-fraud-and-risk' ) );
+		remove_all_filters( 'postbox_classes_' . $screen_id . '_wc-stripe-fraud-and-risk' );
 	}
 
 	/**

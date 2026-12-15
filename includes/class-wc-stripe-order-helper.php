@@ -2004,7 +2004,7 @@ class WC_Stripe_Order_Helper {
 	 * @param WC_Order $order  The order.
 	 * @return StdClass|null
 	 */
-	public function get_order_transaction_fraud_and_risk_flags( $order ) {
+	public function get_raw_order_transaction_fraud_and_risk_flags( $order ) {
 		if ( $order->meta_exists( self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME ) ) {
 			$fraud_flags_as_json = $order->get_meta( self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME, true );
 			$fraud_flags         = json_decode( $fraud_flags_as_json );
@@ -2028,8 +2028,8 @@ class WC_Stripe_Order_Helper {
 	 * @param WC_Order $order The order.
 	 * @return StdClass|null
 	 */
-	public function order_has_transaction_fraud_flags_risk( $order ) {
-		$fraud_flags = $this->get_order_transaction_fraud_and_risk_flags( $order );
+	public function get_validated_order_transaction_fraud_and_risk_flags( $order ) {
+		$fraud_flags = $this->get_raw_order_transaction_fraud_and_risk_flags( $order );
 
 		$check = $fraud_flags->outcome->risk_level ?? null;
 

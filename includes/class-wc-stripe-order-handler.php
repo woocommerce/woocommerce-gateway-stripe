@@ -1003,7 +1003,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 			return;
 		}
 
-		$fraud_flags = WC_Stripe_Order_Helper::get_instance()->order_has_transaction_fraud_flags_risk( $order );
+		$fraud_flags = WC_Stripe_Order_Helper::get_instance()->get_validated_order_transaction_fraud_and_risk_flags( $order );
 
 		if ( ! $fraud_flags ) {
 			return;
@@ -1012,7 +1012,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 		$screen_id = wc_get_page_screen_id( 'shop-order' );
 
 		add_meta_box(
-			'fraud-and-risk',
+			'wc-stripe-fraud-and-risk',
 			__( 'Stripe fraud and risk', 'woocommerce-gateway-stripe' ),
 			[ $this, 'display_fraud_and_risk_meta_box' ],
 			$screen_id,
@@ -1020,8 +1020,9 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 			'high'
 		);
 
+		// Force the Stripe fraud and risk meta box to stay open.
 		add_filter(
-			'postbox_classes_' . $screen_id . '_fraud-and-risk',
+			'postbox_classes_' . $screen_id . '_wc-stripe-fraud-and-risk',
 			function ( $classes ) {
 				return array_diff( $classes, [ 'closed' ] );
 			}
@@ -1047,7 +1048,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 		 *
 		 * @var WC_Order $order
 		 */
-		$fraud_flags = WC_Stripe_Order_Helper::get_instance()->order_has_transaction_fraud_flags_risk( $order );
+		$fraud_flags = WC_Stripe_Order_Helper::get_instance()->get_validated_order_transaction_fraud_and_risk_flags( $order );
 
 		if ( ! $fraud_flags ) {
 			return;
