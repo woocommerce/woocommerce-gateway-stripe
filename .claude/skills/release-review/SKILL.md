@@ -7,7 +7,7 @@ description: Use when a release branch has been cut and needs a release-level de
 
 Reviews the whole diff of a release, reproduces each critical or high severity suspicion with a test, and writes a self-contained HTML report. A full run takes hours and many agents; it is meant to be started after the release branch is cut and left to run.
 
-The run has five stages. Map splits the diff into areas. Reviewers read each area through one lens (the files in `lenses/`) and raise suspicions. Triage merges duplicates and keeps the critical and high severity ones. Verifiers write a test for each kept suspicion in a lane, a worktree with its own WordPress container, and a challenger tries to knock each reproduction down. The report lists only what was reproduced, plus at most three suspicions that could not be tested.
+The run has five stages. Map splits the diff into areas. Reviewers read each area through one lens (the files in `lenses/`) and raise suspicions. Triage merges duplicates and keeps the critical and high severity ones. Verifiers write a test for each kept suspicion in a lane, a worktree with its own WordPress container, and a challenger tries to refute each reproduction. The report lists only what was reproduced, plus at most three suspicions that could not be tested.
 
 ## Critical rules
 
@@ -15,7 +15,7 @@ The run has five stages. Map splits the diff into areas. Reviewers read each are
 - **Never post the report or any finding anywhere.** This repository is public. The report stays in the run directory; the person who ran the skill decides what to share.
 - **Use Stripe test-mode keys only.**
 - **Be robust against interruptions or abrupt session closure.** Ensure that basic context and progress is stored in local artifacts or files that make it easy for a review session to be resumed after session closure. The goal is to make sure that session resumption should not lose more than 5 or 10 minutes of work.
-- **Keep the session alive.** Run this in a cloud session, or keep the machine awake (`caffeinate -dims` on macOS).
+- **Keeping the session alive is the user's job.** You cannot keep the machine awake yourself. Before the run starts, remind the user to keep it awake (for example `caffeinate -dims` on macOS or `systemd-inhibit` on Linux) or to run the skill in a cloud session.
 
 ## Arguments
 

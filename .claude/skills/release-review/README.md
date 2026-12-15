@@ -14,7 +14,7 @@ Run it from a Claude Code session in this repository, after the release branch i
 
 Options: `--base=<ref>`, `--head=<ref>`, `--repo=<path>`, `--lanes=<1-4>`, `--mode=backtest`. See `SKILL.md`.
 
-A full run takes a few hours. Keep the machine awake (`caffeinate -dims`). If the session stops, run the same command again and it resumes.
+A full run takes a few hours. Keeping the machine awake is up to you, not the agent: use `caffeinate -dims` on macOS, `systemd-inhibit` on Linux, or run it in a cloud session. If the session stops, run the same command again and it resumes.
 
 ## Requirements
 
