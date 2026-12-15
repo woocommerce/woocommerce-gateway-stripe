@@ -28,9 +28,9 @@
     "@types/react-dom": "^18.3.7",
     "@typescript-eslint/eslint-plugin": "^6.21.0",
     "@typescript-eslint/parser": "^6.21.0",
-    "@woocommerce/dependency-extraction-webpack-plugin": "4.0.0",
+    "@woocommerce/dependency-extraction-webpack-plugin": "5.1.0",
     "@woocommerce/eslint-plugin": "^2.2.0",
-    "@woocommerce/navigation": "^8.2.0",
+    "@woocommerce/navigation": "^9.0.0",
     "@woocommerce/woocommerce-rest-api": "^1.0.2",
     "@wordpress/api-fetch": "^5.2.1",
     "@wordpress/babel-plugin-makepot": "^4.2.0",
@@ -59,7 +59,7 @@
     "clean-css-cli": "^4.1.10",
     "clsx": "2.1.1",
     "colors": "^1.4.0",
-    "config": "^3.3.8",
+    "config": "^3.3.12",
     "cross-env": "^7.0.3",
     "dotenv": "^16.0.3",
     "eslint": "^8.57.1",
@@ -191,8 +191,8 @@
     "doc:hooks": "cd tasks/hooks && composer install --quiet && composer run-script generate"
   },
   "engines": {
-    "node": ">=20.19.0",
-    "npm": ">=10.2.3"
+    "node": ">=24.24.0",
+    "npm": ">=11.21.3"
   },
   "config": {
     "wp_org_slug": "woocommerce-gateway-stripe",
