@@ -626,9 +626,9 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		$stripe_params['isAmazonPayEnabled']                = $express_checkout_helper->is_amazon_pay_enabled();
 		$stripe_params['isLinkEnabled']                     = $express_checkout_helper->is_link_enabled();
 		// `isExpressCheckoutEnabled` aggregates all methods, so Apple/Google Pay need their own
-		// flags; per-wallet keys keep the contract stable if the shared setting ever splits.
-		$stripe_params['isApplePayEnabled']  = $express_checkout_helper->is_apple_google_pay_enabled();
-		$stripe_params['isGooglePayEnabled'] = $express_checkout_helper->is_apple_google_pay_enabled();
+		// flags to apply each wallet's enable and location settings.
+		$stripe_params['isApplePayEnabled']  = $express_checkout_helper->is_apple_pay_enabled();
+		$stripe_params['isGooglePayEnabled'] = $express_checkout_helper->is_google_pay_enabled();
 
 		if ( $this->testmode ) {
 			/**
@@ -2579,6 +2579,11 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 				// Prevent processing the payment intent webhooks while also processing the redirect payment (also prevents duplicate Stripe meta stored on the order).
 				$order_helper->update_stripe_upe_waiting_for_redirect( $order, true );
 				$order->save();
+
+				// Microdeposit verification can take up to 10 days, which can outlast the store's stock hold.
+				if ( $order instanceof WC_Order ) {
+					$order_helper->maybe_extend_stock_hold_for_ach_microdeposit_verification( $order, $payment_intent, $selected_payment_type );
+				}
 
 				$redirect = $this->get_redirect_url( $this->get_return_url( $order ), $payment_intent, $payment_information, $order, $payment_needed );
 			} else {
@@ -4996,10 +5001,23 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 				throw new WC_Stripe_Exception( 'The setup intent does not belong to the Stripe customer of the user.' );
 			}
 
-			$payment_method_id     = $setup_intent->payment_method;
+			// The intent ID comes from the browser, so it can name an intent that was never confirmed.
+			$payment_method_id = $setup_intent->payment_method ?? null;
+			if ( ! is_string( $payment_method_id ) || '' === $payment_method_id ) {
+				throw new WC_Stripe_Exception( 'The setup intent has no payment method.' );
+			}
+
 			$payment_method_object = $this->stripe_request( 'payment_methods/' . $payment_method_id );
 
-			$payment_method = $this->payment_methods[ $payment_method_object->type ];
+			// A failed lookup returns null, a WP_Error or a Stripe error object, none of which carry a type.
+			$payment_method = null;
+			if ( is_object( $payment_method_object ) && isset( $payment_method_object->type ) && is_string( $payment_method_object->type ) ) {
+				$payment_method = $this->payment_methods[ $payment_method_object->type ] ?? null;
+			}
+
+			if ( ! $payment_method ) {
+				throw new WC_Stripe_Exception( 'The payment method of the setup intent could not be retrieved or is not supported.' );
+			}
 
 			$customer = new WC_Stripe_Customer( $user->ID );
 			$customer->clear_cache();
@@ -5434,10 +5452,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			return 'yes' === $this->get_option( 'express_checkout' );
 		}
 
-		// Apple Pay and Google Pay settings are currently unified in wp-admin.
-		// However, they are managed separately within the Stripe dashboard.
-		// Until we move to separate settings in wp-admin, both payment methods will be
-		// considered enabled if either is enabled in Stripe.
+		// Legacy consumers use this aggregate to decide whether either wallet is enabled.
 		if (
 			in_array( WC_Stripe_Payment_Methods::APPLE_PAY, $enabled_payment_method_ids, true ) ||
 			in_array( WC_Stripe_Payment_Methods::GOOGLE_PAY, $enabled_payment_method_ids, true )
@@ -5448,6 +5463,42 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		// When PMC retrieval fails before `express_checkout` has been persisted in settings,
 		// fall back to the gateway option so its default ('yes') stays effective.
 		return ! WC_Stripe_Payment_Method_Configurations::has_cached_configuration() && 'yes' === $this->get_option( 'express_checkout' );
+	}
+
+	/**
+	 * Use the wallet selection from the active PMC, with a local fallback on fetch failure.
+	 *
+	 * @since x.x.x
+	 * @return bool
+	 */
+	public function is_apple_pay_enabled(): bool {
+		return $this->is_wallet_enabled( WC_Stripe_Payment_Methods::APPLE_PAY );
+	}
+
+	/**
+	 * Use the wallet selection from the active PMC, with a local fallback on fetch failure.
+	 *
+	 * @since x.x.x
+	 * @return bool
+	 */
+	public function is_google_pay_enabled(): bool {
+		return $this->is_wallet_enabled( WC_Stripe_Payment_Methods::GOOGLE_PAY );
+	}
+
+	private function is_wallet_enabled( string $wallet ): bool {
+		// Apply the existing form default without seeding the optional wallet keys.
+		$this->settings['express_checkout'] = $this->get_option( 'express_checkout' );
+		if ( ! WC_Stripe_Payment_Method_Configurations::is_enabled() ) {
+			return true === WC_Stripe_Payment_Method_Configurations::get_saved_wallet_settings( $this->settings )[ $wallet ];
+		}
+
+		$enabled_ids = $this->get_upe_enabled_payment_method_ids();
+		$local       = true === WC_Stripe_Payment_Method_Configurations::get_saved_wallet_settings( $this->settings )[ $wallet ];
+		if ( ! WC_Stripe_Payment_Method_Configurations::is_enabled() ) {
+			return $local;
+		}
+
+		return in_array( $wallet, $enabled_ids, true ) || ( ! WC_Stripe_Payment_Method_Configurations::has_cached_configuration() && $local );
 	}
 
 	/**
@@ -6237,11 +6288,16 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		$order_helper = WC_Stripe_Order_Helper::get_instance();
 
 		if ( ! $order_helper->get_stripe_checkout_session_id( $order )
-			|| ( $order_helper->get_stripe_presentment_currency( $order ) && $order_helper->get_stripe_presentment_amount( $order ) ) ) {
+			|| ( $order_helper->get_stripe_presentment_currency( $order ) && $order_helper->get_stripe_presentment_amount( $order ) )
+			|| $order_helper->is_stripe_presentment_details_checked( $order ) ) {
 			return;
 		}
 
 		$checkout_session = $this->get_checkout_session_from_order( $order );
+		if ( null === $checkout_session ) {
+			return;
+		}
+
 		if (
 			empty( $checkout_session->presentment_details )
 			|| ! isset(
@@ -6249,6 +6305,14 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 				$checkout_session->presentment_details->presentment_currency
 			)
 		) {
+			// A completed or expired session without presentment details (e.g. the shopper paid in the store currency, or
+			// abandoned the checkout) will never gain them. This runs for every row of the admin Orders list, so without the
+			// flag each order would fetch the session from Stripe again whenever the cached copy expires. Open sessions and
+			// failed lookups are not flagged, so they are still checked later.
+			if ( in_array( $checkout_session->status ?? null, [ 'complete', 'expired' ], true ) ) {
+				$order_helper->set_stripe_presentment_details_checked( $order );
+				$order->save_meta_data();
+			}
 			return;
 		}
 
