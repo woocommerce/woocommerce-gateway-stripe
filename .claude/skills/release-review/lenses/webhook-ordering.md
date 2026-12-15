@@ -17,7 +17,7 @@ Payment state and order state disagreeing because two things happened in an orde
 - One path holds an order lock and the other path sees the lock and gives up, with nothing to retry it.
 - A handler added for a new feature also matches events that belong to an existing feature, or the reverse.
 - The failure path updates Stripe but not the order, so the shopper sees an error and the merchant sees a pending order.
-- A handler reads `WC()->cart` or `WC()->session` and is reachable from a webhook.
+- A handler performs unsafe reads on`WC()->cart` or `WC()->session`, or depends on them for logic, and the handler is reachable from a webhook.
 
 ## Past escapes in this class
 

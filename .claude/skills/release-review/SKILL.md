@@ -14,7 +14,8 @@ The run has five stages. Map splits the diff into areas. Reviewers read each are
 - **Never commit, push or modify the release branch or the main checkout.** All test work happens in lane worktrees that this skill creates and removes.
 - **Never post the report or any finding anywhere.** This repository is public. The report stays in the run directory; the person who ran the skill decides what to share.
 - **Use Stripe test-mode keys only.**
-- **Keep the session alive.** Run this in a cloud session, or keep the machine awake (`caffeinate -dims` on macOS). If the session drops, running the skill again resumes the run.
+- **Be robust against interruptions or abrupt session closure.** Ensure that basic context and progress is stored in local artifacts or files that make it easy for a review session to be resumed after session closure. The goal is to make sure that session resumption should not lose more than 5 or 10 minutes of work.
+- **Keep the session alive.** Run this in a cloud session, or keep the machine awake (`caffeinate -dims` on macOS).
 
 ## Arguments
 

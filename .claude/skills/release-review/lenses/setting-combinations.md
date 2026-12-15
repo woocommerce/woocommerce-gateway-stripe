@@ -8,7 +8,7 @@ Code that works at default settings and breaks for one specific combination of a
 
 1. List every setting, feature flag and option the changed code reads, directly or through a helper.
 2. List every payment method the changed code branches on, or passes through a shared path.
-3. List the surfaces that reach the changed code: classic checkout, Blocks checkout, Pay for Order, add payment method, change subscription payment method, express checkout on product, cart and checkout pages.
+3. List the surfaces that reach the changed code: classic checkout, Blocks checkout, Pay for Order, add payment method, change subscription payment method, and express checkout on the product, cart, checkout, and change subscription payment method pages.
 4. For each new branch or assumption in the diff, ask which combination from those three lists makes it false. Trace that combination through the code and decide what the shopper or merchant would see.
 
 ## What tends to go wrong
