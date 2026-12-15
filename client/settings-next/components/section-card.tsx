@@ -7,7 +7,6 @@ interface SectionCardProps {
 	title: string;
 	description?: ReactNode;
 	isRecommended?: boolean;
-	headerAction?: ReactNode;
 	children?: ReactNode;
 }
 
@@ -16,39 +15,35 @@ const SectionCard = ( {
 	title,
 	description,
 	isRecommended = false,
-	headerAction,
 	children,
 }: SectionCardProps ) => (
 	<Card.Root id={ id } className="wc-stripe-settings-next__card">
 		<Card.Header>
-			<Stack
-				direction="row"
-				justify="space-between"
-				align="start"
-				gap="md"
-			>
-				<Stack direction="column" gap="xs">
-					<Stack direction="row" align="center" gap="sm">
-						<Card.Title>{ title }</Card.Title>
-						{ isRecommended && (
-							<Badge intent="informational">
-								{ __(
-									'Recommended',
-									'woocommerce-gateway-stripe'
-								) }
-							</Badge>
-						) }
-					</Stack>
-					{ description && (
-						<Text
-							variant="body-md"
-							className="wc-stripe-settings-next__muted"
-						>
-							{ description }
-						</Text>
+			<Stack direction="column" gap="xs">
+				<Stack
+					direction="row"
+					justify="space-between"
+					align="center"
+					gap="md"
+				>
+					<Card.Title>{ title }</Card.Title>
+					{ isRecommended && (
+						<Badge intent="none">
+							{ __(
+								'Recommended',
+								'woocommerce-gateway-stripe'
+							) }
+						</Badge>
 					) }
 				</Stack>
-				{ headerAction }
+				{ description && (
+					<Text
+						variant="body-md"
+						className="wc-stripe-settings-next__muted"
+					>
+						{ description }
+					</Text>
+				) }
 			</Stack>
 		</Card.Header>
 		{ children && <Card.Content>{ children }</Card.Content> }

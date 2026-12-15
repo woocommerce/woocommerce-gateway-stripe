@@ -57,9 +57,7 @@ describe( 'SettingsPage', () => {
 		expect(
 			screen.getByText( 'Customer bank statement' )
 		).toBeInTheDocument();
-		expect(
-			screen.getByText( 'Enable smart checkout' )
-		).toBeInTheDocument();
+		expect( screen.getByText( 'Smart checkout' ) ).toBeInTheDocument();
 	} );
 
 	it( 'waits for settings before rendering sections', () => {

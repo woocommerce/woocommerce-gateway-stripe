@@ -1,0 +1,13 @@
+@use '../../styles/abstracts/styles';
+
+.wc-stripe-smart-checkout {
+	// The design labels the layout choice as a regular field label, not BaseControl's uppercase caption.
+	.components-radio-control legend.components-base-control__label {
+		margin-bottom: styles.$grid-unit-20;
+		color: styles.$gray-900;
+		font-size: 13px;
+		font-weight: 500;
+		line-height: 20px;
+		text-transform: none;
+	}
+}

@@ -259,6 +259,33 @@ describe( 'StripeConnection', () => {
 		).toBeInTheDocument();
 	} );
 
+	it( 'collapses account details but keeps account problems in view', () => {
+		const { container } = setup( {
+			data: {
+				...connectedAccount,
+				account: {
+					...connectedAccount.account,
+					payouts_enabled: false,
+				},
+			},
+		} );
+
+		const details = container.querySelector( 'details' ) as HTMLElement;
+		expect( details ).not.toHaveAttribute( 'open' );
+		expect(
+			within( details ).getByText( 'Account details' )
+		).toBeInTheDocument();
+		expect(
+			within( details ).getByText( 'merchant@example.com' )
+		).toBeInTheDocument();
+		expect(
+			within( details ).queryByText( /missing business information/ )
+		).not.toBeInTheDocument();
+		expect(
+			screen.getByText( /missing business information/ )
+		).toBeVisible();
+	} );
+
 	it( 'explains when the account could not be loaded', () => {
 		setup( { data: { testmode: false, account: {} } } );
 

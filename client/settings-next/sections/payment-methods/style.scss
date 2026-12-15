@@ -16,7 +16,7 @@
 	}
 
 	&__list {
-		margin: 0;
+		margin: styles.$grid-unit-10 0 0;
 		padding: 0;
 		list-style: none;
 	}
@@ -24,9 +24,9 @@
 	&__row {
 		display: flex;
 		align-items: flex-start;
-		gap: styles.$grid-unit-20;
+		gap: styles.$grid-unit-10;
 		margin: 0;
-		padding: styles.$grid-unit-30 0 styles.$grid-unit-20;
+		padding: styles.$grid-unit-20 0;
 
 		&:not( :last-child ) {
 			border-bottom: 1px solid styles.$gray-100;
@@ -37,7 +37,6 @@
 	// the manual-capture info icon.
 	&__control {
 		flex: 0 0 32px;
-		margin-right: styles.$grid-unit-05;
 	}
 
 	&__details {
@@ -56,6 +55,7 @@
 	&__icon {
 		display: none;
 		flex: 0 0 auto;
+		margin-left: styles.$grid-unit-10;
 
 		@include styles.break-small {
 			display: block;

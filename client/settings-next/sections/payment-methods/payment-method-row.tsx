@@ -42,7 +42,7 @@ const PaymentMethodRow = ( {
 		>
 			<Stack direction="row" align="center" gap="sm" wrap="wrap">
 				<Text
-					variant="heading-md"
+					variant="body-md"
 					className="wc-stripe-payment-methods__label"
 				>
 					{ label }
@@ -51,7 +51,7 @@ const PaymentMethodRow = ( {
 			</Stack>
 			{ description && (
 				<Text
-					variant="body-md"
+					variant="body-sm"
 					className="wc-stripe-payment-methods__description"
 				>
 					{ description }

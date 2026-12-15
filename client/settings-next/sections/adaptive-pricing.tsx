@@ -21,30 +21,33 @@ const AdaptivePricing = () => {
 			id="wc-stripe-adaptive-pricing"
 			title={ __( 'Adaptive pricing', 'woocommerce-gateway-stripe' ) }
 			isRecommended
-			description={ createInterpolateElement(
-				__(
-					'Stripe detects each customer’s currency and lets them pay in it, using the local payment methods you’ve enabled. <link>Learn more</link>',
-					'woocommerce-gateway-stripe'
-				),
-				{
-					link: (
-						<Link
-							href="https://docs.stripe.com/payments/currencies/localize-prices/adaptive-pricing"
-							openInNewTab
-						/>
-					),
-				}
-			) }
 		>
 			<ToggleControl
 				checked={ isEnabled }
 				onChange={ setIsEnabled }
 				disabled={ unavailableText !== null }
 				label={ __(
-					'Let customers pay in their local currency',
+					'Enable Adaptive Pricing for international customers',
 					'woocommerce-gateway-stripe'
 				) }
-				help={ unavailableText ?? undefined }
+				// When the toggle is disabled, the reason replaces the pitch: it's what the merchant needs to act on.
+				help={
+					unavailableText ??
+					createInterpolateElement(
+						__(
+							'Let buyers pay in their local currency. Your settlement matches the price you set. <link>Learn more</link>',
+							'woocommerce-gateway-stripe'
+						),
+						{
+							link: (
+								<Link
+									href="https://docs.stripe.com/payments/currencies/localize-prices/adaptive-pricing"
+									openInNewTab
+								/>
+							),
+						}
+					)
+				}
 			/>
 		</SectionCard>
 	);

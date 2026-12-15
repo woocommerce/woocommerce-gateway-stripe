@@ -203,98 +203,71 @@ const StripeConnection = () => {
 				</Card.Title>
 			</CollapsibleCard.Header>
 			<CollapsibleCard.Content>
-				<div className="wc-stripe-connection__row wc-stripe-connection__row--mode">
-					<Stack direction="column" gap="md">
-						<Stack direction="row" align="center" gap="md">
-							<h3 className="wc-stripe-connection__heading">
+				<Stack direction="column" gap="xl">
+					<Stack
+						direction="column"
+						gap="lg"
+						className="wc-stripe-connection__mode"
+					>
+						<Stack direction="column" gap="sm">
+							<Stack direction="row" align="center" gap="sm">
+								<h3 className="wc-stripe-connection__heading">
+									{ isTestMode
+										? __(
+												'Test mode',
+												'woocommerce-gateway-stripe'
+											)
+										: __(
+												'Live mode',
+												'woocommerce-gateway-stripe'
+											) }
+								</h3>
+								{ isModeSaved ? (
+									<Badge intent="stable">
+										{ __(
+											'Active',
+											'woocommerce-gateway-stripe'
+										) }
+									</Badge>
+								) : (
+									<Badge intent="medium">
+										{ __(
+											'Unsaved',
+											'woocommerce-gateway-stripe'
+										) }
+									</Badge>
+								) }
+							</Stack>
+							<Text
+								variant="body-sm"
+								className="wc-stripe-settings-next__muted"
+							>
+								<ModeSummary
+									isTestMode={ isTestMode }
+									isSaved={ isModeSaved }
+								/>
+							</Text>
+						</Stack>
+						<div>
+							<Button
+								variant="secondary"
+								size="compact"
+								disabled={ isLoading }
+								onClick={ onSwitchMode }
+							>
 								{ isTestMode
 									? __(
-											'Test mode',
+											'Switch to live mode',
 											'woocommerce-gateway-stripe'
 										)
 									: __(
-											'Live mode',
+											'Switch to test mode',
 											'woocommerce-gateway-stripe'
 										) }
-							</h3>
-							{ isModeSaved ? (
-								<Badge intent="stable">
-									{ __(
-										'Active',
-										'woocommerce-gateway-stripe'
-									) }
-								</Badge>
-							) : (
-								<Badge intent="medium">
-									{ __(
-										'Unsaved',
-										'woocommerce-gateway-stripe'
-									) }
-								</Badge>
-							) }
-						</Stack>
-						<Text variant="body-md">
-							<ModeSummary
-								isTestMode={ isTestMode }
-								isSaved={ isModeSaved }
-							/>
-						</Text>
+							</Button>
+						</div>
 					</Stack>
-					<Button
-						variant="primary"
-						size="small"
-						disabled={ isLoading }
-						onClick={ onSwitchMode }
-					>
-						{ isTestMode
-							? __(
-									'Switch to live mode',
-									'woocommerce-gateway-stripe'
-								)
-							: __(
-									'Switch to test mode',
-									'woocommerce-gateway-stripe'
-								) }
-					</Button>
-				</div>
-				<div className="wc-stripe-connection__row wc-stripe-connection__row--account">
-					<div className="wc-stripe-connection__account">
-						<Stack
-							direction="column"
-							gap="xs"
-							className="wc-stripe-connection__identity"
-						>
-							{ isLoading && (
-								<Text variant="body-md">
-									{ __(
-										'Loading account details…',
-										'woocommerce-gateway-stripe'
-									) }
-								</Text>
-							) }
-							{ ! isLoading && account.email && (
-								<Text
-									variant="heading-sm"
-									render={ <p /> }
-									className="wc-stripe-connection__email"
-								>
-									{ account.email }
-								</Text>
-							) }
-							{ ! isLoading && account.id && (
-								<Text variant="body-md" render={ <p /> }>
-									{ account.id }
-								</Text>
-							) }
-						</Stack>
-						<ManageConnectionMenu
-							onConfigure={ onConfigure }
-							onRefresh={ onRefresh }
-							onDisconnect={ () =>
-								setIsDisconnectModalOpen( true )
-							}
-						/>
-					</div>
+					{ /* Problems with the account stay outside the collapsed details so they are never hidden. */ }
 					{ ! isLoading && ! hasAccount && (
 						<Notice.Root intent="error">
 							<Notice.Description>
@@ -310,75 +283,129 @@ const StripeConnection = () => {
 							</Notice.Description>
 						</Notice.Root>
 					) }
-					{ ! isLoading && hasAccount && (
-						<>
-							<ul className="wc-stripe-connection__statuses">
-								<StatusItem
-									label={ __(
-										'Payments',
-										'woocommerce-gateway-stripe'
-									) }
-									status={ getCapabilityStatus(
-										account.charges_enabled
-									) }
-								/>
-								<StatusItem
-									label={ __(
-										'Payouts',
-										'woocommerce-gateway-stripe'
-									) }
-									status={ getCapabilityStatus(
-										account.payouts_enabled
-									) }
-								/>
-								<StatusItem
-									label={ __(
-										'Webhooks',
-										'woocommerce-gateway-stripe'
-									) }
-									status={ webhookStatus }
-								/>
-								<StatusItem
-									label={ __(
-										'Sync',
-										'woocommerce-gateway-stripe'
-									) }
-									status={ getSyncStatus( isPMCEnabled ) }
-								/>
-							</ul>
-							{ ( ! account.charges_enabled ||
-								! account.payouts_enabled ) && (
-								<Notice.Root intent="warning">
-									<Notice.Description>
-										{ createInterpolateElement(
-											__(
-												'Payments or payouts may be disabled until missing business information is updated. <link>Update now</link>',
-												'woocommerce-gateway-stripe'
+					{ ! isLoading &&
+						hasAccount &&
+						( ! account.charges_enabled ||
+							! account.payouts_enabled ) && (
+							<Notice.Root intent="warning">
+								<Notice.Description>
+									{ createInterpolateElement(
+										__(
+											'Payments or payouts may be disabled until missing business information is updated. <link>Update now</link>',
+											'woocommerce-gateway-stripe'
+										),
+										{
+											link: (
+												<Link
+													href="https://dashboard.stripe.com/account"
+													openInNewTab
+												/>
 											),
-											{
-												link: (
-													<Link
-														href="https://dashboard.stripe.com/account"
-														openInNewTab
-													/>
-												),
-											}
-										) }
-									</Notice.Description>
-								</Notice.Root>
+										}
+									) }
+								</Notice.Description>
+							</Notice.Root>
+						) }
+					<details className="wc-stripe-connection__details">
+						<summary className="wc-stripe-connection__summary">
+							{ __(
+								'Account details',
+								'woocommerce-gateway-stripe'
 							) }
-							{ webhookStatus.intent !== 'none' &&
-								data.webhook_status_message && (
-									<Text
-										variant="body-sm"
-										className="wc-stripe-settings-next__muted"
-									>
-										{ data.webhook_status_message }
-									</Text>
-								) }
-						</>
-					) }
-				</div>
+						</summary>
+						<div className="wc-stripe-connection__account-details">
+							<div className="wc-stripe-connection__account">
+								<Stack
+									direction="column"
+									gap="xs"
+									className="wc-stripe-connection__identity"
+								>
+									{ isLoading && (
+										<Text variant="body-md">
+											{ __(
+												'Loading account details…',
+												'woocommerce-gateway-stripe'
+											) }
+										</Text>
+									) }
+									{ ! isLoading && account.email && (
+										<Text
+											variant="heading-sm"
+											render={ <p /> }
+											className="wc-stripe-connection__email"
+										>
+											{ account.email }
+										</Text>
+									) }
+									{ ! isLoading && account.id && (
+										<Text
+											variant="body-md"
+											render={ <p /> }
+										>
+											{ account.id }
+										</Text>
+									) }
+								</Stack>
+								<ManageConnectionMenu
+									onConfigure={ onConfigure }
+									onRefresh={ onRefresh }
+									onDisconnect={ () =>
+										setIsDisconnectModalOpen( true )
+									}
+								/>
+							</div>
+							{ ! isLoading && hasAccount && (
+								<>
+									<ul className="wc-stripe-connection__statuses">
+										<StatusItem
+											label={ __(
+												'Payments',
+												'woocommerce-gateway-stripe'
+											) }
+											status={ getCapabilityStatus(
+												account.charges_enabled
+											) }
+										/>
+										<StatusItem
+											label={ __(
+												'Payouts',
+												'woocommerce-gateway-stripe'
+											) }
+											status={ getCapabilityStatus(
+												account.payouts_enabled
+											) }
+										/>
+										<StatusItem
+											label={ __(
+												'Webhooks',
+												'woocommerce-gateway-stripe'
+											) }
+											status={ webhookStatus }
+										/>
+										<StatusItem
+											label={ __(
+												'Sync',
+												'woocommerce-gateway-stripe'
+											) }
+											status={ getSyncStatus(
+												isPMCEnabled
+											) }
+										/>
+									</ul>
+									{ webhookStatus.intent !== 'none' &&
+										data.webhook_status_message && (
+											<Text
+												variant="body-sm"
+												className="wc-stripe-settings-next__muted"
+											>
+												{ data.webhook_status_message }
+											</Text>
+										) }
+								</>
+							) }
+						</div>
+					</details>
+				</Stack>
 			</CollapsibleCard.Content>
 			{ keysModalMode && (
 				<AccountKeysModal

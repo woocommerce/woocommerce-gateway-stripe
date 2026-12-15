@@ -20,10 +20,11 @@
 
 	&__eyebrow {
 		margin: 0;
-		color: styles.$gray-700;
+		color: styles.$gray-900;
+		font-size: 11px;
 		font-weight: 500;
+		line-height: 16px;
 		text-transform: uppercase;
-		letter-spacing: 0.04em;
 	}
 
 	&__subsection + &__subsection {
@@ -31,9 +32,16 @@
 	}
 
 	&__link-list {
+		display: grid;
+		grid-template-columns: repeat( auto-fit, minmax( 220px, 1fr ) );
+		gap: styles.$grid-unit-15 styles.$grid-unit-20;
 		margin: 0;
 		padding: 0;
 		list-style: none;
+
+		li {
+			margin: 0;
+		}
 	}
 
 	&__statement-previews {

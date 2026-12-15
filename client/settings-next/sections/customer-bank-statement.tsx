@@ -36,10 +36,6 @@ const CustomerBankStatement = () => {
 				'Customer bank statement',
 				'woocommerce-gateway-stripe'
 			) }
-			description={ __(
-				'Choose what customers see on their bank statements. A recognizable name helps avoid disputes and chargebacks.',
-				'woocommerce-gateway-stripe'
-			) }
 		>
 			<Stack direction="column" gap="lg">
 				<InputControl
@@ -51,7 +47,7 @@ const CustomerBankStatement = () => {
 					readOnly
 					details={ settingsLinkDescription(
 						__(
-							'Change this in your <link>Stripe account settings</link>.',
+							'This is the name customers see on their bank statements. To change it, update your business details in your <link>Stripe account</link>.',
 							'woocommerce-gateway-stripe'
 						)
 					) }
@@ -78,7 +74,7 @@ const CustomerBankStatement = () => {
 						readOnly
 						details={ settingsLinkDescription(
 							__(
-								'We’ll combine the shortened descriptor with the order number. Change it in your <link>Stripe account settings</link>.',
+								'We’ll use the short name together with the order number. To change it, update the shortened descriptor in your <link>Stripe settings</link>.',
 								'woocommerce-gateway-stripe'
 							)
 						) }

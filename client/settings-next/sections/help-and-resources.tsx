@@ -1,5 +1,5 @@
 import SectionCard from '../components/section-card';
-import { Link, Stack } from '@wordpress/ui';
+import { Link, Stack, Text } from '@wordpress/ui';
 import { __ } from '@wordpress/i18n';
 
 const SUPPORT_URL =
@@ -8,20 +8,23 @@ const SUPPORT_URL =
 const getGuides = () => [
 	{
 		href: 'https://woocommerce.com/document/stripe/setup-and-configuration/stripe-webhooks/',
-		label: __( 'Setting up webhooks', 'woocommerce-gateway-stripe' ),
+		label: __( 'Fix webhook issues', 'woocommerce-gateway-stripe' ),
 	},
 	{
 		href: 'https://woocommerce.com/document/stripe/troubleshooting/',
-		label: __( 'Troubleshooting', 'woocommerce-gateway-stripe' ),
+		label: __( 'Troubleshooting guide', 'woocommerce-gateway-stripe' ),
 	},
 	{
 		href: 'https://woocommerce.com/document/stripe/setup-and-configuration/additional-payment-methods/',
-		label: __( 'Setting up payment methods', 'woocommerce-gateway-stripe' ),
+		label: __(
+			'Payment methods not showing',
+			'woocommerce-gateway-stripe'
+		),
 	},
 	{
 		href: 'https://woocommerce.com/document/stripe/setup-and-configuration/connecting-to-stripe/',
 		label: __(
-			'Connecting or reconnecting to Stripe',
+			'Connect or reconnect your Stripe account',
 			'woocommerce-gateway-stripe'
 		),
 	},
@@ -31,29 +34,50 @@ const HelpAndResources = () => (
 	<SectionCard
 		id="wc-stripe-help"
 		title={ __( 'Help and resources', 'woocommerce-gateway-stripe' ) }
-		description={ __(
-			'Get answers from our guides, or contact support if you’re stuck.',
-			'woocommerce-gateway-stripe'
-		) }
-		headerAction={
-			<Link href={ SUPPORT_URL } openInNewTab>
-				{ __( 'Contact support', 'woocommerce-gateway-stripe' ) }
-			</Link>
-		}
 	>
-		<Stack
-			direction="column"
-			gap="sm"
-			render={ <ul /> }
-			className="wc-stripe-settings-next__link-list"
-		>
-			{ getGuides().map( ( guide ) => (
-				<li key={ guide.href }>
-					<Link href={ guide.href } openInNewTab>
-						{ guide.label }
+		<Stack direction="column" gap="xl">
+			<Stack direction="column" gap="sm">
+				<Stack direction="column" gap="xs">
+					<Text variant="heading-md" render={ <h3 /> }>
+						{ __(
+							'Contact WooCommerce support',
+							'woocommerce-gateway-stripe'
+						) }
+					</Text>
+					<Text
+						variant="body-sm"
+						render={ <p /> }
+						className="wc-stripe-settings-next__muted"
+					>
+						{ __(
+							'Get help with your Stripe connection, orders, and checkout.',
+							'woocommerce-gateway-stripe'
+						) }
+					</Text>
+				</Stack>
+				<div>
+					<Link href={ SUPPORT_URL } openInNewTab>
+						{ __(
+							'Contact support',
+							'woocommerce-gateway-stripe'
+						) }
 					</Link>
-				</li>
-			) ) }
+				</div>
+			</Stack>
+			<Stack direction="column" gap="md">
+				<Text variant="heading-md" render={ <h3 /> }>
+					{ __( 'Guides', 'woocommerce-gateway-stripe' ) }
+				</Text>
+				<ul className="wc-stripe-settings-next__link-list">
+					{ getGuides().map( ( guide ) => (
+						<li key={ guide.href }>
+							<Link href={ guide.href } openInNewTab>
+								{ guide.label }
+							</Link>
+						</li>
+					) ) }
+				</ul>
+			</Stack>
 		</Stack>
 	</SectionCard>
 );

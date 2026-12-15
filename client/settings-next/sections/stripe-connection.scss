@@ -1,28 +1,26 @@
 @use '../../styles/abstracts/styles';
 
 .wc-stripe-connection {
-	&__row {
-		display: flex;
-		gap: styles.$grid-unit-30;
-		align-items: flex-start;
-		justify-content: space-between;
-
-		// The divider spans the full card width, so the row bleeds into the card's 24px side padding.
-		&--account {
-			flex-direction: column;
-			align-items: stretch;
-			gap: styles.$grid-unit-20;
-			margin: styles.$grid-unit-30 (-(styles.$grid-unit-30)) 0;
-			padding: styles.$grid-unit-20 styles.$grid-unit-30 0;
-			border-top: 1px solid styles.$gray-100;
-		}
-	}
-
 	&__heading {
 		margin: 0;
 		font-size: 13px;
-		font-weight: 600;
+		font-weight: 400;
 		line-height: 20px;
+	}
+
+	&__summary {
+		display: list-item;
+		color: styles.$gray-900;
+		font-size: 13px;
+		line-height: 20px;
+		cursor: pointer;
+	}
+
+	&__account-details {
+		display: flex;
+		flex-direction: column;
+		gap: styles.$grid-unit-20;
+		margin-top: styles.$grid-unit-20;
 	}
 
 	&__account {
@@ -63,7 +61,6 @@
 	}
 
 	@media ( max-width: styles.$break-small ) {
-		&__row--mode,
 		&__account {
 			flex-direction: column;
 		}

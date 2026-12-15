@@ -25,7 +25,7 @@ const PaymentsAndTransactions = () => {
 				'woocommerce-gateway-stripe'
 			) }
 			description={ __(
-				'Choose how customers save payment details and when you capture payments.',
+				'Configure optional payment settings and transaction details.',
 				'woocommerce-gateway-stripe'
 			) }
 		>
@@ -51,11 +51,11 @@ const PaymentsAndTransactions = () => {
 					checked={ isSepaForIdealEnabled }
 					onChange={ setIsSepaForIdealEnabled }
 					label={ __(
-						'Enable payments via saved SEPA Direct Debit accounts for iDEAL | Wero',
+						'Enable saved iDEAL | Wero payments for repeat payments',
 						'woocommerce-gateway-stripe'
 					) }
 					help={ __(
-						'If enabled, customers paying with iDEAL | Wero can save their account details as a SEPA Direct Debit mandate for future payments.',
+						'Let customers save iDEAL | Wero as a SEPA Direct Debit method for future purchases. Requires iDEAL | Wero to be enabled.',
 						'woocommerce-gateway-stripe'
 					) }
 				/>
@@ -63,11 +63,11 @@ const PaymentsAndTransactions = () => {
 					checked={ isSepaForBancontactEnabled }
 					onChange={ setIsSepaForBancontactEnabled }
 					label={ __(
-						'Enable payments via saved SEPA Direct Debit accounts for Bancontact',
+						'Enable saved Bancontact payments for repeat payments',
 						'woocommerce-gateway-stripe'
 					) }
 					help={ __(
-						'If enabled, customers paying with Bancontact can save their account details as a SEPA Direct Debit mandate for future payments.',
+						'Let customers save Bancontact as a SEPA Direct Debit method for future purchases. Requires Bancontact to be enabled.',
 						'woocommerce-gateway-stripe'
 					) }
 				/>
