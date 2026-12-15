@@ -8,9 +8,9 @@ Code that works on a fresh install with the latest WordPress and WooCommerce, an
 
 1. Find changed code that reads stored data: options, order meta, user meta, saved payment tokens, transients, cached account data. Ask what a store that last wrote that data with the previous release has stored, and whether the new code can read it.
 2. Find changed migrations and update routines. Check that each runs once, tolerates being interrupted, and leaves data the previous release can still read after a rollback.
-3. Find new calls into WooCommerce or WordPress. Check that each function, class, hook and argument exists in the oldest supported WooCommerce version (support covers the latest major release and the two before it) and that the syntax runs on PHP 7.4.
+3. Find new calls into WooCommerce or WordPress. Check that each function, class, hook and argument exists in the oldest supported WooCommerce and WordPress versions, and that the syntax runs on the minimum PHP version. The root `AGENTS.md` defines the supported range: "Version Support" for WooCommerce and WordPress, "Requirements" for PHP.
 4. Find changes to the plugin header, minimum versions and version constants. Check that they agree with each other, and consider a store that auto-updates this plugin while still on the previous minimum.
-5. Find upstream interfaces the plugin implements and classes it extends. Check the implementation against every supported upstream version, not only the newest.
+5. Find upstream interfaces the plugin implements and classes it extends. Check the implementation against every WooCommerce version in that supported range, not only the newest.
 
 ## What tends to go wrong
 
