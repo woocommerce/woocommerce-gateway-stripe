@@ -83,7 +83,9 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 	public function initialize() {
 		$this->settings = WC_Stripe_Helper::get_stripe_settings();
 
-		if ( self::needs_default_token_hydration_workaround( WC_VERSION ) ) {
+		// WooCommerce 11.3 preselects the default token itself, and from 11.4 Blocks reads the empty
+		// payment method this workaround hydrates as "preselect nothing".
+		if ( WC_Stripe_Helper::is_wc_lt( '11.3.0' ) ) {
 			add_filter( 'woocommerce_hydration_request_after_callbacks', [ $this, 'clear_hydrated_payment_method_for_default_token' ], 10, 3 );
 		}
 
@@ -95,29 +97,9 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 	}
 
 	/**
-	 * Whether WooCommerce still needs the hydrated payment method cleared to preselect the default token.
-	 *
-	 * From 11.4, Blocks reads an empty hydrated payment method as "preselect nothing", so clearing it there
-	 * leaves the checkout with no payment method selected. The pre-release suffix is dropped before comparing
-	 * because version_compare() orders 11.4.0-dev, -beta and -RC below 11.4.0, and those builds already
-	 * behave like 11.4.
-	 *
-	 * @since x.x.x
-	 *
-	 * @param string $wc_version WooCommerce version.
-	 *
-	 * @return bool
-	 */
-	private static function needs_default_token_hydration_workaround( string $wc_version ): bool {
-		$release_version = explode( '-', $wc_version, 2 )[0];
-
-		return version_compare( $release_version, '11.4.0', '<' );
-	}
-
-	/**
 	 * Lets Blocks select the visible default Stripe token instead of an earlier token for the same gateway.
 	 *
-	 * Only registered on WooCommerce versions before 11.4; see needs_default_token_hydration_workaround().
+	 * Only registered on WooCommerce versions before 11.3.
 	 *
 	 * @param mixed $response Hydrated Store API response.
 	 * @param mixed $handler  Store API route handler.
