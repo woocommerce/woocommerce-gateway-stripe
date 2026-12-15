@@ -6550,88 +6550,87 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		return WC_Stripe_Webhook_State_Fixtures::get_corrupt_value_cases();
 	}
 
-	public function provide_failed_charge_notifications(): Generator {
-		$test_data_files = glob( __DIR__ . '/dummy-data/webhook-charge-fraud-and-risk-payloads/*' );
+	public function test_process_charge_fraud_and_risk_flags_resolves_order_without_transaction_id(): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $order, 'pi_fraud_flags_without_charge_id' );
+		$order->save();
 
-		foreach ( $test_data_files as &$test_data_file ) {
-			yield basename( $test_data_file ) => [ file_get_contents( $test_data_file ) ];
-		}
+		$notification = (object) [
+			'type' => 'charge.failed',
+			'data' => (object) [
+				'object' => (object) [
+					'id'             => 'ch_fraud_flags_without_charge_id',
+					'payment_intent' => 'pi_fraud_flags_without_charge_id',
+					'fraud_details'  => (object) [ 'stripe_report' => 'fraudulent' ],
+					'outcome'        => (object) [ 'risk_level' => 'highest' ],
+				],
+			],
+		];
+		$handler      = new WC_Stripe_Webhook_Handler();
+		$handler->process_webhook( wp_json_encode( $notification ) );
+
+		$order = wc_get_order( $order->get_id() );
+		$flags = WC_Stripe_Order_Helper::get_instance()->get_raw_order_transaction_fraud_and_risk_flags( $order );
+		$this->assertEmpty( $order->get_transaction_id() );
+		$this->assertNotNull( $flags );
+		$this->assertSame( 'ch_fraud_flags_without_charge_id', $flags->charge_id );
+		$this->assertSame( 'fraudulent', $flags->fraud_details->stripe_report );
+		$this->assertSame( 'highest', $flags->outcome->risk_level );
 	}
 
 	public function test_delayed_failed_charge_does_not_replace_flags_for_successful_same_intent_retry(): void {
-		$intent_id = 'pi_same_intent_retry';
-		$charge_b  = 'ch_retry_b';
-		$charge_a  = 'ch_retry_a';
-		$order     = WC_Helper_Order::create_order();
-		$order->set_status( OrderStatus::ON_HOLD );
-		$order->set_transaction_id( $charge_b );
-		WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $order, $intent_id );
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );
+		$order->set_status( 'on-hold' );
+		$order->set_transaction_id( 'ch_retry_b' );
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $order, 'pi_same_intent_retry' );
 		$order->save();
 
-		$newer_success   = $this->build_charge_notification(
-			'charge.succeeded',
-			$intent_id,
-			[
-				'id'                     => $charge_b,
-				'payment_method_details' => (object) [ 'type' => 'sepa_debit' ],
-				'outcome'                => (object) [
-					'risk_level' => 'elevated',
-					'risk_score' => 75,
-					'type'       => 'manual_review',
+		$newer_success   = (object) [
+			'type' => 'charge.succeeded',
+			'data' => (object) [
+				'object' => (object) [
+					'id'                     => 'ch_retry_b',
+					'payment_intent'         => 'pi_same_intent_retry',
+					'captured'               => true,
+					'payment_method_details' => (object) [ 'type' => 'sepa_debit' ],
+					'outcome'                => (object) [
+						'risk_level' => 'elevated',
+						'risk_score' => 75,
+						'type'       => 'manual_review',
+					],
 				],
-			]
-		);
-		$delayed_failure = $this->build_charge_notification(
-			'charge.failed',
-			$intent_id,
-			[
-				'id'                     => $charge_a,
-				'captured'               => false,
-				'payment_method_details' => (object) [ 'type' => 'sepa_debit' ],
-				'outcome'                => (object) [
-					'risk_level' => 'normal',
-					'risk_score' => 10,
+			],
+		];
+		$delayed_failure = (object) [
+			'type' => 'charge.failed',
+			'data' => (object) [
+				'object' => (object) [
+					'id'                     => 'ch_retry_a',
+					'payment_intent'         => 'pi_same_intent_retry',
+					'captured'               => false,
+					'payment_method_details' => (object) [ 'type' => 'sepa_debit' ],
+					'outcome'                => (object) [
+						'risk_level' => 'normal',
+						'risk_score' => 10,
+					],
 				],
-			]
-		);
+			],
+		];
 
-		$this->mock_webhook_handler->process_webhook( wp_json_encode( $newer_success ) );
-		$this->mock_webhook_handler->process_webhook( wp_json_encode( $delayed_failure ) );
+		$handler = new WC_Stripe_Webhook_Handler();
+		$handler->process_webhook( wp_json_encode( $newer_success ) );
+		$handler->process_webhook( wp_json_encode( $delayed_failure ) );
 
-		$updated_order = wc_get_order( $order->get_id() );
-		$flags         = WC_Stripe_Order_Helper::get_instance()->get_raw_order_transaction_fraud_and_risk_flags( $updated_order );
-		$this->assertSame( $charge_b, $updated_order->get_transaction_id() );
-		$this->assertSame( $charge_b, $flags->charge_id );
+		$order = wc_get_order( $order->get_id() );
+		$flags = WC_Stripe_Order_Helper::get_instance()->get_raw_order_transaction_fraud_and_risk_flags( $order );
+		$this->assertSame( 'ch_retry_b', $order->get_transaction_id() );
+		$this->assertNotNull( $flags );
+		$this->assertSame( 'ch_retry_b', $flags->charge_id );
 		$this->assertSame( 'elevated', $flags->outcome->risk_level );
 	}
 
-	/**
-	 * @dataProvider provide_failed_charge_notifications
-	 */
-	public function test_process_charge_faud_and_risk_flags( $notification_as_json ) {
-		$notification = json_decode( $notification_as_json );
-		$charge       = $notification->data->object;
-		$order        = WC_Helper_Order::create_order();
-
-		WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $order, $charge->payment_intent );
-		$order->save();
-		$webhook_handler = new WC_Stripe_Webhook_Handler();
-		$webhook_handler->process_webhook( $notification_as_json );
-		$order = wc_get_order( $order->get_id() );
-
-		$flags = WC_Stripe_Order_Helper::get_instance()->get_raw_order_transaction_fraud_and_risk_flags( $order );
-
-		$this->assertEmpty( $order->get_transaction_id(), 'The fraud report must resolve through the PaymentIntent when no transaction ID was recorded.' );
-		$this->assertTrue( is_object( $flags ) );
-
-		$this->assertEquals( $charge->outcome->risk_level, $flags->outcome->risk_level );
-		$this->assertEquals( $charge->outcome->risk_score, $flags->outcome->risk_score );
-		$this->assertEquals( $charge->outcome->type, $flags->outcome->type );
-		$this->assertEquals( $charge->outcome->reason, $flags->outcome->reason );
-		$this->assertEquals( $charge->fraud_details, $flags->fraud_details );
-		$this->assertEquals( $charge->payment_method_details->card->checks, $flags->payment_method_details->card->checks );
-		$this->assertEquals( $charge->payment_method_details->card->three_d_secure, $flags->payment_method_details->card->three_d_secure );
-	}
 	/**
 	 * Points the store's webhook secrets at the secret these tests sign with.
 	 *
