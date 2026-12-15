@@ -323,6 +323,7 @@ Commands:
 - Reset the lane to a commit, discarding all changes: ${ LANE_SH } reset ${ L } <sha>
 - Run Jest: ${ LANE_SH } jest ${ L } <test file>
 - Run PHPUnit: ${ LANE_SH } phpunit ${ L } --filter <TestClassOrMethod>
+- Run a Playwright spec: see the browser rung rule below.
 
 Procedure:
 1. Remove anything an earlier attempt at this suspicion left behind: rm -f ${ sh(
@@ -331,7 +332,7 @@ Procedure:
 		`${ A.runDir }/verdicts/${ s.id }.challenge.json`
 	) } ${ testPatch } ${ fixPatch }. Then reset the lane to head. Read the code path in the suspicion and decide whether the defect is real. If the code plainly does not behave as claimed, return outcome "refuted" with the reason.
 2. Choose the cheapest rung that can demonstrate the defect: "jest" for client-side code, "phpunit" for backend code, "browser" only when the defect needs both sides or real Stripe responses.
-3. Write one test that fails because of the defect. Follow the conventions of neighbouring tests in tests/phpunit/ or the nearest __tests__ directory. The test must assert on an outcome a shopper or merchant would see: an order status, an error shown, a form submitted or blocked, a request sent. Do not assert on implementation details.
+3. Write one test that fails because of the defect. Follow the conventions of neighbouring tests in tests/phpunit/, the nearest __tests__ directory, or, for the browser rung, tests/e2e/tests/. The test must assert on an outcome a shopper or merchant would see: an order status, an error shown, a form submitted or blocked, a request sent. Do not assert on implementation details.
 4. Run it. It must fail for the claimed reason. A setup error, a missing mock or a syntax error is not a reproduction.
 5. Save the test as a patch, naming only the test files you wrote or changed: git -C ${ L } add -N -- <your test files> && git -C ${ L } diff -- <your test files> > ${ testPatch }
    The test patch must contain test files only: files under tests/ or a __tests__ directory, or named *.test.* or *.spec.*. A patch that touches any other file is rejected, and so is your reproduction. If you change the test later, save it again with the same command, naming the test files only, even when a fix is also in the lane.
@@ -368,7 +369,7 @@ Use empty strings, "none", false, 0 and "not_checked" for fields that do not app
 const challengePrompt = ( s, v, lane ) => {
 	const L = sh( lane.path );
 	const testPatch = sh( `${ A.runDir }/patches/${ s.id }.test.patch` );
-	return `Another agent claims to have reproduced a defect in a WooCommerce Stripe Gateway release. Your job is to knock the reproduction down. Assume it is wrong until the evidence convinces you.
+	return `Another agent claims to have reproduced a defect in a WooCommerce Stripe Gateway release. Your job is to refute the claim. Assume the claim is wrong or invalid until the evidence convinces you that it is valid.
 
 The suspicion, as JSON:
 ${ JSON.stringify( s, null, 2 ) }
@@ -399,7 +400,7 @@ Try to show the reproduction is an artefact. Check each of these:
 3. Does a mock invent the failure? If the mocked value could not come from the real Stripe API or the real collaborator, the reproduction is invalid.
 4. Does the test fail for the claimed reason, or for an unrelated one such as a setup problem?
 5. Does the assertion describe an outcome a shopper or merchant would see?
-6. Does the severity class hold? A real but minor problem dressed up as a checkout failure does not pass.
+6. Does the severity class hold? A real but minor problem dressed up as a checkout failure falls below the bar: return "artefact" and say that the severity does not hold.
 7. Does the control pass when you run it? For control_kind "base": reset the lane to ${
 		A.base_sha
 	}, apply the test patch and run the test. For control_kind "fix": reset the lane to ${
