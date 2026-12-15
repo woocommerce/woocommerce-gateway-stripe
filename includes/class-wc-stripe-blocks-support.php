@@ -83,7 +83,11 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 	public function initialize() {
 		$this->settings = WC_Stripe_Helper::get_stripe_settings();
 
-		add_filter( 'woocommerce_hydration_request_after_callbacks', [ $this, 'clear_hydrated_payment_method_for_default_token' ], 10, 3 );
+		// WooCommerce 11.3 preselects the default token itself, and from 11.4 Blocks reads the empty
+		// payment method this workaround hydrates as "preselect nothing".
+		if ( WC_Stripe_Helper::is_wc_lt( '11.3.0' ) ) {
+			add_filter( 'woocommerce_hydration_request_after_callbacks', [ $this, 'clear_hydrated_payment_method_for_default_token' ], 10, 3 );
+		}
 
 		// Hooks to manually enqueue the block CSS, as WooCommerce doesn't have an API for styles.
 		add_filter( 'render_block_woocommerce/checkout', [ $this, 'maybe_enqueue_blocks_style' ] );
@@ -94,6 +98,8 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 
 	/**
 	 * Lets Blocks select the visible default Stripe token instead of an earlier token for the same gateway.
+	 *
+	 * Only registered on WooCommerce versions before 11.3.
 	 *
 	 * @param mixed $response Hydrated Store API response.
 	 * @param mixed $handler  Store API route handler.
