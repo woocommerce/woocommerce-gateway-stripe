@@ -95,6 +95,33 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Tests for `is_stripe_presentment_details_checked` and `set_stripe_presentment_details_checked`.
+	 *
+	 * The check is off by default, needs a checkout session, and only applies to the session it was recorded for.
+	 *
+	 * @return void
+	 */
+	public function test_stripe_presentment_details_checked(): void {
+		$order = WC_Helper_Order::create_order();
+
+		$this->assertFalse( $this->helper->is_stripe_presentment_details_checked( $order ) );
+		$this->assertFalse( $this->helper->is_stripe_presentment_details_checked( null ) );
+
+		$this->helper->set_stripe_presentment_details_checked( $order );
+		$this->assertFalse( $this->helper->is_stripe_presentment_details_checked( $order ) );
+
+		$this->helper->update_stripe_checkout_session_id( $order, 'cs_test_first' );
+		$this->helper->set_stripe_presentment_details_checked( $order );
+		$order->save_meta_data();
+
+		$reloaded_order = wc_get_order( $order->get_id() );
+		$this->assertTrue( $this->helper->is_stripe_presentment_details_checked( $reloaded_order ) );
+
+		$this->helper->update_stripe_checkout_session_id( $reloaded_order, 'cs_test_replacement' );
+		$this->assertFalse( $this->helper->is_stripe_presentment_details_checked( $reloaded_order ) );
+	}
+
+	/**
 	 * Tests for `get_stripe_refund_id_for_refund`, `update_stripe_refund_id_for_refund`,
 	 * and `delete_stripe_refund_id_for_refund`.
 	 *
@@ -661,7 +688,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 
 		$order_notes = wp_list_pluck( wc_get_order_notes( [ 'order_id' => $order->get_id() ] ), 'content' );
 
-		$this->assertCount( $expected_notes, preg_grep( '/stock hold for this order was extended to 14400 minutes/', $order_notes ) );
+		$this->assertCount( $expected_notes, preg_grep( '/Stripe gateway requested a stock hold of 14400 minutes/', $order_notes ) );
 	}
 
 	/**
@@ -719,8 +746,8 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 
 		$this->assertSame( $expected_attempts, $attempts );
 		$this->assertNull( $this->get_stock_hold_minutes( $order ) );
-		$this->assertCount( 1, preg_grep( '/stock hold for this order could not be extended/', $order_notes ) );
-		$this->assertCount( 0, preg_grep( '/stock hold for this order was extended/', $order_notes ) );
+		$this->assertCount( 1, preg_grep( '/Stripe gateway could not extend the stock hold/', $order_notes ) );
+		$this->assertCount( 0, preg_grep( '/Stripe gateway requested a stock hold/', $order_notes ) );
 	}
 
 	/**
