@@ -1,5 +1,7 @@
 <?php
 
+use Automattic\WooCommerce\Checkout\Helpers\ReserveStockException;
+
 /**
  * Class WC_Stripe_Order_Helper
  *
@@ -97,6 +99,33 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 
 		$this->assertEmpty( $this->helper->get_stripe_fee( $order ) );
 		$this->assertEmpty( $this->helper->get_stripe_net( $order ) );
+	}
+
+	/**
+	 * Tests for `is_stripe_presentment_details_checked` and `set_stripe_presentment_details_checked`.
+	 *
+	 * The check is off by default, needs a checkout session, and only applies to the session it was recorded for.
+	 *
+	 * @return void
+	 */
+	public function test_stripe_presentment_details_checked(): void {
+		$order = WC_Helper_Order::create_order();
+
+		$this->assertFalse( $this->helper->is_stripe_presentment_details_checked( $order ) );
+		$this->assertFalse( $this->helper->is_stripe_presentment_details_checked( null ) );
+
+		$this->helper->set_stripe_presentment_details_checked( $order );
+		$this->assertFalse( $this->helper->is_stripe_presentment_details_checked( $order ) );
+
+		$this->helper->update_stripe_checkout_session_id( $order, 'cs_test_first' );
+		$this->helper->set_stripe_presentment_details_checked( $order );
+		$order->save_meta_data();
+
+		$reloaded_order = wc_get_order( $order->get_id() );
+		$this->assertTrue( $this->helper->is_stripe_presentment_details_checked( $reloaded_order ) );
+
+		$this->helper->update_stripe_checkout_session_id( $reloaded_order, 'cs_test_replacement' );
+		$this->assertFalse( $this->helper->is_stripe_presentment_details_checked( $reloaded_order ) );
 	}
 
 	/**
