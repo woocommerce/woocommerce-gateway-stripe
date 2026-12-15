@@ -1460,6 +1460,38 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Covers the saved billing address used as the shipping destination.
+	 *
+	 * @return void
+	 */
+	public function test_localize_pay_for_order_includes_billing_address_when_shipping_has_no_country() {
+		wp_deregister_script( 'wc_stripe_express_checkout' );
+
+		$product = WC_Helper_Product::create_simple_product();
+		$order   = WC_Helper_Order::create_order( 1, $product );
+		$order->set_address(
+			[
+				'address_1' => '123 Main Street',
+				'city'      => 'San Francisco',
+				'state'     => 'CA',
+				'postcode'  => '94110',
+				'country'   => 'US',
+				'email'     => 'customer@example.com',
+			],
+			'billing'
+		);
+		$order->set_shipping_country( '' );
+
+		$this->element->localize_pay_for_order_page_scripts( $order );
+
+		$params = $this->get_localized_pay_for_order_params();
+		$this->assertSame( '', $params['orderDetails']['shippingAddress']['country'] );
+		$expected_address = $order->get_address( 'billing' );
+		unset( $expected_address['email'] );
+		$this->assertSame( $expected_address, $params['orderDetails']['billingAddress'] );
+	}
+
+	/**
 	 * The Store API order-pay route validates the shipping address only when the
 	 * order needs shipping, so the payload must tell the client which case it is —
 	 * otherwise the client can't know whether to backfill the shipping phone.

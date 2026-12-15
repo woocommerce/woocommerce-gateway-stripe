@@ -452,6 +452,16 @@ describe( 'WCStripeAPI', () => {
 			postcode: '',
 			phone: '',
 		};
+		const savedBillingAddress = {
+			first_name: 'Jane',
+			last_name: 'Doe',
+			address_1: '123 Main Street',
+			city: 'San Francisco',
+			state: 'CA',
+			country: 'US',
+			postcode: '94110',
+			phone: '+14155550123',
+		};
 
 		const orderDetails = ( overrides = {} ) => ( {
 			orderKey: 'wc_order_test_key',
@@ -461,6 +471,7 @@ describe( 'WCStripeAPI', () => {
 			shippingAddress: {
 				first_name: 'Jane',
 				address_1: '123 Main Street',
+				country: 'US',
 				phone: '',
 			},
 			...overrides,
@@ -509,14 +520,20 @@ describe( 'WCStripeAPI', () => {
 		// the route validates it with the same requiredness — mirroring
 		// cart/checkout, which send one wallet phone for both.
 		it( "replaces the shipping address with the order's saved one, backfilling its phone", () => {
-			const [ , payload ] = payForOrder( orderDetails(), {
-				billing_address: { first_name: 'Jane', phone: '' },
-				shipping_address: { first_name: 'Wallet' },
-			} );
+			const [ , payload ] = payForOrder(
+				orderDetails( {
+					billingAddress: { ...savedBillingAddress, country: 'CA' },
+				} ),
+				{
+					billing_address: { first_name: 'Jane', phone: '' },
+					shipping_address: { first_name: 'Wallet' },
+				}
+			);
 
 			expect( payload.shipping_address ).toEqual( {
 				first_name: 'Jane',
 				address_1: '123 Main Street',
+				country: 'US',
 				phone: '+14155550123',
 			} );
 		} );
@@ -526,6 +543,7 @@ describe( 'WCStripeAPI', () => {
 				orderDetails( {
 					shippingAddress: {
 						first_name: 'Jane',
+						country: 'US',
 						phone: '+12223334444',
 					},
 				} ),
@@ -569,31 +587,62 @@ describe( 'WCStripeAPI', () => {
 			expect( payload.shipping_address ).toEqual( emptyShippingAddress );
 		} );
 
-		it( 'omits an empty saved shipping address when shipping is required', () => {
-			const [ , payload ] = payForOrder(
-				orderDetails( { shippingAddress: emptyShippingAddress } ),
-				{
-					billing_address: { first_name: 'Jane', phone: '' },
-					shipping_address: { first_name: 'Wallet' },
-				}
-			);
-
-			expect( payload ).not.toHaveProperty( 'shipping_address' );
-			expect( payload.billing_address ).toEqual( {
-				first_name: 'Jane',
-				phone: '+14155550123',
-			} );
-		} );
-
-		it.each( [ undefined, null, {} ] )(
-			'omits shipping when there is no saved address (%p)',
+		it.each( [
+			emptyShippingAddress,
+			{ ...emptyShippingAddress, first_name: 'Jane' },
+		] )(
+			'uses the saved billing address when shipping has no country (%p)',
 			( shippingAddress ) => {
+				const walletBillingAddress = {
+					first_name: 'Jane',
+					city: 'New York',
+					state: 'NY',
+					country: 'US',
+					postcode: '10012',
+					phone: '+19998887777',
+				};
 				const [ , payload ] = payForOrder(
-					orderDetails( { shippingAddress } ),
-					{ shipping_address: { first_name: 'Wallet' } }
+					orderDetails( {
+						billingAddress: savedBillingAddress,
+						shippingAddress,
+					} ),
+					{
+						billing_address: walletBillingAddress,
+						shipping_address: { first_name: 'Wallet' },
+					}
 				);
 
-				expect( payload.billing_address ).toBeUndefined();
+				expect( payload.shipping_address ).toEqual(
+					savedBillingAddress
+				);
+				expect( payload.billing_address ).toEqual(
+					walletBillingAddress
+				);
+			}
+		);
+
+		it.each( [
+			[ undefined, undefined ],
+			[ null, null ],
+			[ emptyShippingAddress, { first_name: 'Jane', country: '' } ],
+		] )(
+			'omits shipping when neither saved address has a country (%p, %p)',
+			( shippingAddress, billingAddress ) => {
+				const walletBillingAddress = {
+					country: 'US',
+					phone: '+19998887777',
+				};
+				const [ , payload ] = payForOrder(
+					orderDetails( { billingAddress, shippingAddress } ),
+					{
+						billing_address: walletBillingAddress,
+						shipping_address: { first_name: 'Wallet' },
+					}
+				);
+
+				expect( payload.billing_address ).toEqual(
+					walletBillingAddress
+				);
 				expect( payload ).not.toHaveProperty( 'shipping_address' );
 			}
 		);

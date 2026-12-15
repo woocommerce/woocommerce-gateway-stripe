@@ -723,24 +723,21 @@ export default class WCStripeAPI {
 			paymentData.billing_address,
 			orderDetails.billingPhone
 		);
-		const hasSavedShippingAddress = Object.values(
-			orderDetails.shippingAddress ?? {}
-		).some( Boolean );
+		// WooCommerce uses the saved billing location when there is no shipping country.
+		// Sending the wallet's billing location as shipping can reprice or invalidate the order.
+		const shippingAddress = orderDetails.shippingAddress?.country
+			? orderDetails.shippingAddress
+			: orderDetails.billingAddress;
 
 		const payload = {
 			...paymentData,
 			billing_address: billingAddress,
-			shipping_address:
-				orderDetails.needsShipping && hasSavedShippingAddress
-					? withPhoneFallback(
-							orderDetails.shippingAddress,
-							billingAddress?.phone
-					  )
-					: orderDetails.shippingAddress,
+			shipping_address: orderDetails.needsShipping
+				? withPhoneFallback( shippingAddress, billingAddress?.phone )
+				: orderDetails.shippingAddress,
 		};
 
-		// The Store API uses the billing address when shipping is omitted.
-		if ( orderDetails.needsShipping && ! hasSavedShippingAddress ) {
+		if ( orderDetails.needsShipping && ! shippingAddress?.country ) {
 			delete payload.shipping_address;
 		}
 

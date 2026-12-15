@@ -417,6 +417,15 @@ class WC_Stripe_Express_Checkout_Element {
 				'phone'      => $order->get_shipping_phone(),
 			],
 		];
+
+		if ( $data['orderDetails']['needsShipping'] && ! $data['orderDetails']['shippingAddress']['country'] ) {
+			// Limit the billing fallback to fields accepted by the Store API shipping address.
+			$data['orderDetails']['billingAddress'] = array_intersect_key(
+				(array) $order->get_address( 'billing' ),
+				$data['orderDetails']['shippingAddress']
+			);
+		}
+
 		$data['displayItems']   = $items;
 		$data['currency']       = strtolower( $currency );
 		$data['needs_shipping'] = false; // This should be already entered/prepared.
