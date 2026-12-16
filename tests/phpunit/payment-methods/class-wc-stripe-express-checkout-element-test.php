@@ -1462,6 +1462,7 @@ class WC_Stripe_Express_Checkout_Element_Test extends WP_UnitTestCase {
 	/**
 	 * Covers the saved billing address used as the shipping destination.
 	 *
+	 * @since x.x.x
 	 * @return void
 	 */
 	public function test_localize_pay_for_order_includes_billing_address_when_shipping_has_no_country() {
