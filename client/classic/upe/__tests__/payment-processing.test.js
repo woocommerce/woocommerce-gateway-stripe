@@ -1427,7 +1427,7 @@ describe( 'payment-processing', () => {
 				expect( stripeUtils.showErrorCheckout ).not.toHaveBeenCalled();
 			} );
 
-			it( 'does not call validateElements or appendPaymentMethodIdToForm', async () => {
+			it( 'does not run the standard elements.submit() validation or appendPaymentMethodIdToForm', async () => {
 				const mockActions = {
 					validateElements: mockPassingValidateElements(),
 					getSession: jest.fn().mockResolvedValue( {} ),
@@ -1452,9 +1452,8 @@ describe( 'payment-processing', () => {
 				paymentProcessing.processPayment( api, form, 'card' );
 				await flushPromises();
 
-				// validateElements calls elements.submit() – must NOT happen.
+				// The standard (non-session) flow must not run.
 				expect( checkoutElements.submit ).not.toHaveBeenCalled();
-				// Legacy flow must not run.
 				expect(
 					stripeUtils.appendPaymentMethodIdToForm
 				).not.toHaveBeenCalled();
