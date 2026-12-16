@@ -1471,6 +1471,12 @@ parameters:
 			path: includes/class-wc-stripe-co-branded-cc-compatibility.php
 
 		-
+			message: '#^@param WP_User\|null \$user does not accept actual type of parameter\: WP_User\|false\.$#'
+			identifier: parameter.phpDocType
+			count: 1
+			path: includes/class-wc-stripe-customer.php
+
+		-
 			message: '#^Access to an undefined property object\:\:\$ID\.$#'
 			identifier: property.notFound
 			count: 1
@@ -1533,12 +1539,6 @@ parameters:
 		-
 			message: '#^Method WC_Stripe_Customer\:\:detach_payment_method\(\) has no return type specified\.$#'
 			identifier: missingType.return
-			count: 1
-			path: includes/class-wc-stripe-customer.php
-
-		-
-			message: '#^Method WC_Stripe_Customer\:\:get_user\(\) should return WP_User but returns WP_User\|false\.$#'
-			identifier: return.type
 			count: 1
 			path: includes/class-wc-stripe-customer.php
 

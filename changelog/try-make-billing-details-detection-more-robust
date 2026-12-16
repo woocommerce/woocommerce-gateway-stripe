@@ -1,0 +1,4 @@
+Significance: patch
+Type: update
+
+Add `wc_stripe_customer_data_preferred_source` filter to make it possible to get customer details from WooCommerce customer object
