@@ -989,12 +989,13 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	 * Adds a meta box for orders with flags indicating fraud or risk.
 	 *
 	 * @since x.x.x
-	 * @param string   $post_type     Post type.
+	 * @param string           $post_type Post type on the classic editor or screen ID on HPOS.
 	 * @param WC_Order|WP_Post $order  The order or its post on the classic editor.
 	 * @return void
 	 */
 	public function add_fraud_and_risk_meta_box( $post_type, $order ): void {
-		if ( ! in_array( $post_type, [ 'shop_order', 'woocommerce_page_wc-orders' ], true ) ) {
+		$screen_id = wc_get_page_screen_id( 'shop-order' );
+		if ( 'shop_order' !== $post_type && ( '' === $screen_id || $screen_id !== $post_type ) ) {
 			return;
 		}
 
@@ -1008,8 +1009,6 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 		if ( null === $fraud_flags || null === $fraud_flags->get_adverse_fraud_and_risk_flags() ) {
 			return;
 		}
-
-		$screen_id = wc_get_page_screen_id( 'shop-order' );
 
 		add_meta_box(
 			'wc-stripe-fraud-and-risk',
