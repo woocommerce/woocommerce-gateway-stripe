@@ -13,6 +13,7 @@ class WC_Stripe_Fraud_Risk_Result {
 	/**
 	 * Stripe charge ID.
 	 *
+	 * @since x.x.x
 	 * @var string
 	 */
 	protected string $charge_id = '';
@@ -20,6 +21,7 @@ class WC_Stripe_Fraud_Risk_Result {
 	/**
 	 * API version used to render the source webhook event, if available.
 	 *
+	 * @since x.x.x
 	 * @var string|null
 	 */
 	protected ?string $event_api_version = null;
@@ -27,6 +29,7 @@ class WC_Stripe_Fraud_Risk_Result {
 	/**
 	 * Stripe's payment outcome and risk assessment.
 	 *
+	 * @since x.x.x
 	 * @var object|null
 	 */
 	protected ?object $outcome = null;
@@ -34,6 +37,7 @@ class WC_Stripe_Fraud_Risk_Result {
 	/**
 	 * Fraud reports associated with the charge.
 	 *
+	 * @since x.x.x
 	 * @var object|null
 	 */
 	protected ?object $fraud_details = null;
@@ -41,6 +45,7 @@ class WC_Stripe_Fraud_Risk_Result {
 	/**
 	 * Radar review ID or expanded review object.
 	 *
+	 * @since x.x.x
 	 * @var string|object|null
 	 */
 	protected $review = null;
@@ -48,6 +53,7 @@ class WC_Stripe_Fraud_Risk_Result {
 	/**
 	 * Card verification checks and 3DS authentication details.
 	 *
+	 * @since x.x.x
 	 * @var object|null
 	 */
 	protected ?object $payment_method_details = null;
