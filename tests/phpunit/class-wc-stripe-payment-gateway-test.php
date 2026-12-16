@@ -2219,9 +2219,9 @@ class WC_Stripe_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		$flags         = WC_Stripe_Order_Helper::get_instance()->get_raw_order_transaction_fraud_and_risk_flags( $updated_order );
 		$this->assertSame( $charge->id, $updated_order->get_transaction_id() );
 		$this->assertNotNull( $flags );
-		$this->assertSame( $charge->id, $flags->charge_id );
-		$this->assertSame( 'elevated', $flags->outcome->risk_level );
-		$this->assertSame( 'fraudulent', $flags->fraud_details->stripe_report );
+		$this->assertSame( $charge->id, $flags->get_charge_id() );
+		$this->assertSame( 'elevated', $flags->get_risk_level() );
+		$this->assertSame( 'fraudulent', $flags->get_stripe_risk_report() );
 	}
 
 	public function test_process_response_recovers_retry_fraud_flags_after_webhook_arrives_before_charge_id_is_saved(): void {
@@ -2258,8 +2258,8 @@ class WC_Stripe_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		$this->assertSame( $order->get_id(), WC_Stripe_Helper::get_order_by_intent_id( $charge->payment_intent )->get_id() );
 		$this->assertSame( 'ch_failed_async_attempt', $updated_order->get_transaction_id() );
 		$this->assertNotNull( $flags );
-		$this->assertSame( 'ch_failed_async_attempt', $flags->charge_id );
-		$this->assertSame( 'normal', $flags->outcome->risk_level );
+		$this->assertSame( 'ch_failed_async_attempt', $flags->get_charge_id() );
+		$this->assertSame( 'normal', $flags->get_risk_level() );
 
 		$this->gateway->process_response( $charge, $order );
 
@@ -2267,9 +2267,9 @@ class WC_Stripe_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		$flags         = WC_Stripe_Order_Helper::get_instance()->get_raw_order_transaction_fraud_and_risk_flags( $updated_order );
 		$this->assertSame( $charge->id, $updated_order->get_transaction_id() );
 		$this->assertNotNull( $flags );
-		$this->assertSame( $charge->id, $flags->charge_id );
-		$this->assertSame( 'elevated', $flags->outcome->risk_level );
-		$this->assertSame( 'fraudulent', $flags->fraud_details->stripe_report );
+		$this->assertSame( $charge->id, $flags->get_charge_id() );
+		$this->assertSame( 'elevated', $flags->get_risk_level() );
+		$this->assertSame( 'fraudulent', $flags->get_stripe_risk_report() );
 	}
 
 	/**

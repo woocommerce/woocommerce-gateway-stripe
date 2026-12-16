@@ -77,7 +77,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 		add_filter( 'woocommerce_cancel_unpaid_order', [ $this, 'expire_open_checkout_session_before_cancelling' ], PHP_INT_MAX, 2 );
 
 		add_action( 'add_meta_boxes', [ $this, 'add_fraud_and_risk_meta_box' ], 10, 2 );
-		add_filter( 'is_protected_meta', [ $this, 'hide_fraud_and_risk_meta' ], 10, 3 );
+		add_filter( 'is_protected_meta', [ $this, 'hide_fraud_and_risk_meta_field' ], 10, 3 );
 
 		add_action( 'woocommerce_admin_order_totals_after_total', [ $this, 'show_warning_for_uncaptured_orders' ] );
 	}
@@ -1003,9 +1003,9 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 			return;
 		}
 
-		$fraud_flags = WC_Stripe_Order_Helper::get_instance()->get_validated_order_transaction_fraud_and_risk_flags( $order );
+		$fraud_flags = WC_Stripe_Order_Helper::get_instance()->get_raw_order_transaction_fraud_and_risk_flags( $order );
 
-		if ( ! $fraud_flags ) {
+		if ( null === $fraud_flags || null === $fraud_flags->get_adverse_fraud_and_risk_flags() ) {
 			return;
 		}
 
@@ -1048,43 +1048,43 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 		 *
 		 * @var WC_Order $order
 		 */
-		$fraud_flags = WC_Stripe_Order_Helper::get_instance()->get_validated_order_transaction_fraud_and_risk_flags( $order );
+		$fraud_flags = WC_Stripe_Order_Helper::get_instance()->get_raw_order_transaction_fraud_and_risk_flags( $order );
 
-		if ( ! $fraud_flags ) {
+		if ( null === $fraud_flags || null === $fraud_flags->get_adverse_fraud_and_risk_flags() ) {
 			return;
 		}
 
-		$check = $fraud_flags->outcome->risk_level ?? null;
+		$check = $fraud_flags->get_risk_level();
 		if ( ! is_null( $check ) ) {
 			echo wp_kses_post( '<div>' . esc_html__( 'Outcome risk level:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
 		}
 
-		$check = $fraud_flags->fraud_details->stripe_report ?? null;
+		$check = $fraud_flags->get_stripe_risk_report();
 		if ( ! is_null( $check ) ) {
 			echo wp_kses_post( '<div>' . esc_html__( 'Fraud flags Stripe report:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
 		}
 
-		$check = $fraud_flags->fraud_details->user_report ?? null;
+		$check = $fraud_flags->get_user_risk_report();
 		if ( ! is_null( $check ) ) {
 			echo wp_kses_post( '<div>' . esc_html__( 'Fraud flags user report:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
 		}
 
-		$check = $fraud_flags->payment_method_details->card->checks->cvc_check ?? null;
+		$check = $fraud_flags->get_card_cvc_check();
 		if ( ! is_null( $check ) ) {
 			echo wp_kses_post( '<div>' . esc_html__( 'Payment method details card CVC check:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
 		}
 
-		$check = $fraud_flags->payment_method_details->card->checks->address_line1_check ?? null;
+		$check = $fraud_flags->get_card_address_line1_check();
 		if ( ! is_null( $check ) ) {
 			echo wp_kses_post( '<div>' . esc_html__( 'Payment method details card address line1 check:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
 		}
 
-		$check = $fraud_flags->payment_method_details->card->checks->address_postal_code_check ?? null;
+		$check = $fraud_flags->get_card_address_postal_code_check();
 		if ( ! is_null( $check ) ) {
 			echo wp_kses_post( '<div>' . esc_html__( 'Payment method details card address postal code check:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
 		}
 
-		$check = $fraud_flags->payment_method_details->card->three_d_secure->result ?? null;
+		$check = $fraud_flags->get_card_three_d_secure_result();
 		if ( ! is_null( $check ) ) {
 			echo wp_kses_post( '<div>' . esc_html__( 'Payment method details card 3D secure check:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
 		}
@@ -1099,7 +1099,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	 * @param string $meta_type Meta type.
 	 * @return bool
 	 */
-	public function hide_fraud_and_risk_meta( $protected, $meta_key, $meta_type ) {
+	public function hide_fraud_and_risk_meta_field( $protected, $meta_key, $meta_type ) {
 		if ( WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME === $meta_key ) {
 			return true;
 		}

@@ -6574,9 +6574,9 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		$flags = WC_Stripe_Order_Helper::get_instance()->get_raw_order_transaction_fraud_and_risk_flags( $order );
 		$this->assertEmpty( $order->get_transaction_id() );
 		$this->assertNotNull( $flags );
-		$this->assertSame( 'ch_fraud_flags_without_charge_id', $flags->charge_id );
-		$this->assertSame( 'fraudulent', $flags->fraud_details->stripe_report );
-		$this->assertSame( 'highest', $flags->outcome->risk_level );
+		$this->assertSame( 'ch_fraud_flags_without_charge_id', $flags->get_charge_id() );
+		$this->assertSame( 'fraudulent', $flags->get_stripe_risk_report() );
+		$this->assertSame( 'highest', $flags->get_risk_level() );
 	}
 
 	/**
@@ -6606,12 +6606,12 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 
 		$flags = WC_Stripe_Order_Helper::get_instance()->get_raw_order_transaction_fraud_and_risk_flags( wc_get_order( $order->get_id() ) );
 		$this->assertNotNull( $flags );
-		$this->assertSame( 'ch_event_api_version', $flags->charge_id );
-		$this->assertSame( 'elevated', $flags->outcome->risk_level );
+		$this->assertSame( 'ch_event_api_version', $flags->get_charge_id() );
+		$this->assertSame( 'elevated', $flags->get_risk_level() );
 		if ( null === $expected_version ) {
-			$this->assertObjectNotHasProperty( 'event_api_version', $flags );
+			$this->assertNull( $flags->get_event_api_version() );
 		} else {
-			$this->assertSame( $expected_version, $flags->event_api_version );
+			$this->assertSame( $expected_version, $flags->get_event_api_version() );
 		}
 	}
 
@@ -6673,8 +6673,8 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		$flags = WC_Stripe_Order_Helper::get_instance()->get_raw_order_transaction_fraud_and_risk_flags( $order );
 		$this->assertSame( 'ch_retry_b', $order->get_transaction_id() );
 		$this->assertNotNull( $flags );
-		$this->assertSame( 'ch_retry_b', $flags->charge_id );
-		$this->assertSame( 'elevated', $flags->outcome->risk_level );
+		$this->assertSame( 'ch_retry_b', $flags->get_charge_id() );
+		$this->assertSame( 'elevated', $flags->get_risk_level() );
 	}
 
 	/**

@@ -30,7 +30,7 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 	public function test_fraud_and_risk_meta_box_handlers() {
 		$handler = WC_Stripe_Order_Handler::get_instance();
 		$this->assertSame( 10, has_action( 'add_meta_boxes', [ $handler, 'add_fraud_and_risk_meta_box' ] ) );
-		$this->assertSame( 10, has_action( 'is_protected_meta', [ $handler, 'hide_fraud_and_risk_meta' ] ) );
+		$this->assertSame( 10, has_action( 'is_protected_meta', [ $handler, 'hide_fraud_and_risk_meta_field' ] ) );
 	}
 
 	/**
@@ -73,6 +73,50 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 			} else {
 				$GLOBALS['current_screen'] = $previous_screen;
 			}
+		}
+	}
+
+	public function test_display_fraud_and_risk_meta_box_reads_result_accessors(): void {
+		$order  = WC_Helper_Order::create_order();
+		$charge = (object) [
+			'id'                     => 'ch_display_fraud_risk_result',
+			'outcome'                => (object) [ 'risk_level' => 'highest' ],
+			'fraud_details'          => (object) [
+				'stripe_report' => 'fraudulent',
+				'user_report'   => 'safe',
+			],
+			'payment_method_details' => (object) [
+				'card' => (object) [
+					'checks'         => (object) [
+						'cvc_check'                 => 'fail',
+						'address_line1_check'       => 'pass',
+						'address_postal_code_check' => 'unavailable',
+					],
+					'three_d_secure' => (object) [ 'result' => 'failed' ],
+				],
+			],
+		];
+		$order->set_transaction_id( $charge->id );
+		WC_Stripe_Order_Helper::get_instance()->set_order_transaction_fraud_flags( $order, $charge );
+
+		ob_start();
+		try {
+			$this->order_handler->display_fraud_and_risk_meta_box( $order );
+			$output = (string) ob_get_contents();
+		} finally {
+			ob_end_clean();
+		}
+
+		foreach ( [
+			'Outcome risk level: highest',
+			'Fraud flags Stripe report: fraudulent',
+			'Fraud flags user report: safe',
+			'Payment method details card CVC check: fail',
+			'Payment method details card address line1 check: pass',
+			'Payment method details card address postal code check: unavailable',
+			'Payment method details card 3D secure check: failed',
+		] as $expected ) {
+			$this->assertStringContainsString( $expected, $output );
 		}
 	}
 
