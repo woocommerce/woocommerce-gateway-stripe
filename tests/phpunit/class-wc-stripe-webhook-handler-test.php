@@ -6789,4 +6789,149 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 
 		return $combined_test_cases;
 	}
+
+	/**
+	 * Verifies that a charge notification matched by transaction ID
+	 * schedules a fraud and risk update for that order in the Stripe action group.
+	 */
+	public function test_process_charge_fraud_and_risk_flags(): void {
+		$order     = WC_Helper_Order::create_order();
+		$charge_id = 'ch_test_fraud_update';
+		$order->set_transaction_id( $charge_id );
+		$order->save();
+
+		$notification = $this->build_charge_notification( 'charge.succeeded', 'pi_test', [ 'id' => $charge_id ] );
+		$hook         = 'wc_stripe_update_order_fraud_and_risk_flags';
+		$args         = [ 'order_id' => $order->get_id() ];
+		$group        = WC_Stripe_Action_Scheduler_Service::GROUP_ID;
+
+		$this->assertFalse( as_has_scheduled_action( $hook, $args, $group ) );
+
+		try {
+			$this->mock_webhook_handler->process_charge_fraud_and_risk_flags( $notification );
+
+			$this->assertTrue( as_has_scheduled_action( $hook, $args, $group ) );
+		} finally {
+			as_unschedule_all_actions( $hook, $args, $group );
+		}
+	}
+
+	/**
+	 * Verifies that the webhook can schedule a fraud and risk update by PaymentIntent ID
+	 * when the order does not yet have a transaction ID.
+	 */
+	public function test_process_charge_fraud_and_risk_flags_matches_by_intent_id(): void {
+		$order     = WC_Helper_Order::create_order();
+		$intent_id = 'pi_test_fraud_update';
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $order, $intent_id );
+		$order->save();
+
+		$notification = $this->build_charge_notification( 'charge.succeeded', $intent_id, [ 'id' => 'ch_test_fraud_update_by_intent' ] );
+		$hook         = 'wc_stripe_update_order_fraud_and_risk_flags';
+		$args         = [ 'order_id' => $order->get_id() ];
+		$group        = WC_Stripe_Action_Scheduler_Service::GROUP_ID;
+
+		$this->assertSame( '', $order->get_transaction_id() );
+		$this->assertFalse( as_has_scheduled_action( $hook, $args, $group ) );
+
+		try {
+			$this->mock_webhook_handler->process_charge_fraud_and_risk_flags( $notification );
+
+			$this->assertTrue( as_has_scheduled_action( $hook, $args, $group ) );
+		} finally {
+			as_unschedule_all_actions( $hook, $args, $group );
+		}
+	}
+
+	/**
+	 * Verifies that the webhook can schedule a fraud and risk update using the order ID
+	 * in the charge metadata when neither payment ID has been saved on the order.
+	 */
+	public function test_process_charge_fraud_and_risk_flags_matches_by_charge_metadata(): void {
+		$order        = WC_Helper_Order::create_order();
+		$notification = $this->build_charge_notification(
+			'charge.succeeded',
+			'pi_test_fraud_update_by_metadata',
+			[
+				'id'       => 'ch_test_fraud_update_by_metadata',
+				'metadata' => (object) [ 'order_id' => (string) $order->get_id() ],
+			]
+		);
+		$hook         = 'wc_stripe_update_order_fraud_and_risk_flags';
+		$args         = [ 'order_id' => $order->get_id() ];
+		$group        = WC_Stripe_Action_Scheduler_Service::GROUP_ID;
+
+		$this->assertSame( '', $order->get_transaction_id() );
+		$this->assertEmpty( WC_Stripe_Order_Helper::get_instance()->get_stripe_intent_id( $order ) );
+		$this->assertFalse( as_has_scheduled_action( $hook, $args, $group ) );
+
+		try {
+			$this->mock_webhook_handler->process_charge_fraud_and_risk_flags( $notification );
+
+			$this->assertTrue( as_has_scheduled_action( $hook, $args, $group ) );
+		} finally {
+			as_unschedule_all_actions( $hook, $args, $group );
+		}
+	}
+
+	/**
+	 * Verifies that an unmatched charge notification does not schedule a fraud and risk update.
+	 */
+	public function test_process_charge_fraud_and_risk_flags_does_not_schedule_without_order_match(): void {
+		$order        = WC_Helper_Order::create_order();
+		$notification = $this->build_charge_notification(
+			'charge.succeeded',
+			'pi_test_fraud_update_unmatched',
+			[ 'id' => 'ch_test_fraud_update_unmatched' ]
+		);
+		$hook         = 'wc_stripe_update_order_fraud_and_risk_flags';
+		$args         = [ 'order_id' => $order->get_id() ];
+		$group        = WC_Stripe_Action_Scheduler_Service::GROUP_ID;
+
+		$this->assertSame( '', $order->get_transaction_id() );
+		$this->assertEmpty( WC_Stripe_Order_Helper::get_instance()->get_stripe_intent_id( $order ) );
+		$this->assertFalse( as_has_scheduled_action( $hook, $args, $group ) );
+
+		try {
+			$this->mock_webhook_handler->process_charge_fraud_and_risk_flags( $notification );
+
+			$this->assertFalse( as_has_scheduled_action( $hook, $args, $group ) );
+		} finally {
+			as_unschedule_all_actions( $hook, $args, $group );
+		}
+	}
+
+	/**
+	 * Verifies that matching charge metadata does not schedule a fraud and risk update
+	 * when the order already belongs to a different PaymentIntent.
+	 */
+	public function test_process_charge_fraud_and_risk_flags_does_not_schedule_with_mismatched_intent_id(): void {
+		$order     = WC_Helper_Order::create_order();
+		$intent_id = 'pi_test_fraud_update_stored';
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $order, $intent_id );
+		$order->save();
+
+		$notification = $this->build_charge_notification(
+			'charge.succeeded',
+			'pi_test_fraud_update_mismatch',
+			[
+				'id'       => 'ch_test_fraud_update_mismatch',
+				'metadata' => (object) [ 'order_id' => (string) $order->get_id() ],
+			]
+		);
+		$hook         = 'wc_stripe_update_order_fraud_and_risk_flags';
+		$args         = [ 'order_id' => $order->get_id() ];
+		$group        = WC_Stripe_Action_Scheduler_Service::GROUP_ID;
+
+		$this->assertSame( '', $order->get_transaction_id() );
+		$this->assertFalse( as_has_scheduled_action( $hook, $args, $group ) );
+
+		try {
+			$this->mock_webhook_handler->process_charge_fraud_and_risk_flags( $notification );
+
+			$this->assertFalse( as_has_scheduled_action( $hook, $args, $group ) );
+		} finally {
+			as_unschedule_all_actions( $hook, $args, $group );
+		}
+	}
 }
