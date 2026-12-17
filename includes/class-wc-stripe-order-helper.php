@@ -1,5 +1,6 @@
 <?php
 
+use Automattic\WooCommerce\Checkout\Helpers\ReserveStockException;
 use Automattic\WooCommerce\Enums\OrderStatus;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -100,6 +101,13 @@ class WC_Stripe_Order_Helper {
 	 * @var string
 	 */
 	private const META_STRIPE_PRESENTMENT_AMOUNT = '_stripe_presentment_amount';
+
+	/**
+	 * Meta key holding the ID of the finished (completed or expired) checkout session that was checked and found to have no presentment details.
+	 *
+	 * @var string
+	 */
+	private const META_STRIPE_PRESENTMENT_DETAILS_CHECKED_SESSION_ID = '_stripe_presentment_details_checked_session_id';
 
 	/**
 	 * Meta key flagging the amounts for which an Adaptive Pricing order note was added.
@@ -245,6 +253,15 @@ class WC_Stripe_Order_Helper {
 	 * @var string
 	 */
 	private const META_STRIPE_IPP_CHANNEL = '_stripe_ipp_channel';
+
+	/**
+	 * Stripe's fixed 10-day window for ACH microdeposit verification, in minutes.
+	 *
+	 * @see https://docs.stripe.com/payments/ach-direct-debit
+	 *
+	 * @var int
+	 */
+	private const ACH_MICRODEPOSIT_BANK_VERIFICATION_WINDOW_MINUTES = 10 * 24 * 60;
 
 	/**
 	 * Singleton instance of the class.
@@ -645,7 +662,7 @@ class WC_Stripe_Order_Helper {
 	/**
 	 * Deletes the Stripe setup intent for order.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order|null $order
 	 * @return false|void
@@ -770,9 +787,46 @@ class WC_Stripe_Order_Helper {
 	}
 
 	/**
-	 * Indicates whether an Adaptive Pricing order note was already added to the order for the specified presentment currency and amount.
+	 * Checks whether the order's current checkout session was already checked for presentment details.
+	 *
+	 * The stored value is the ID of the checked session, so the check only applies to that session: after a failed
+	 * payment the order can be linked to a new session, which may have presentment details and must still be looked up.
 	 *
 	 * @since x.x.x
+	 *
+	 * @param WC_Order|null $order
+	 * @return bool
+	 */
+	public function is_stripe_presentment_details_checked( ?WC_Order $order = null ): bool {
+		$checked_session_id = $this->get_order_meta( $order, self::META_STRIPE_PRESENTMENT_DETAILS_CHECKED_SESSION_ID );
+		if ( ! is_string( $checked_session_id ) || '' === $checked_session_id ) {
+			return false;
+		}
+
+		return $checked_session_id === $this->get_stripe_checkout_session_id( $order );
+	}
+
+	/**
+	 * Records that the order's current checkout session was checked and has no presentment details.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order|null $order
+	 * @return void
+	 */
+	public function set_stripe_presentment_details_checked( ?WC_Order $order = null ): void {
+		$checkout_session_id = $this->get_stripe_checkout_session_id( $order );
+		if ( ! is_string( $checkout_session_id ) || '' === $checkout_session_id ) {
+			return;
+		}
+
+		$this->update_order_meta( $order, self::META_STRIPE_PRESENTMENT_DETAILS_CHECKED_SESSION_ID, $checkout_session_id );
+	}
+
+	/**
+	 * Indicates whether an Adaptive Pricing order note was already added to the order for the specified presentment currency and amount.
+	 *
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order|null $order    The order to check.
 	 * @param string        $currency The presentment currency.
@@ -793,7 +847,7 @@ class WC_Stripe_Order_Helper {
 	/**
 	 * Adds a record for an Adaptive Pricing order note for the specified presentment currency and amount.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order|null $order    The order to add the record to.
 	 * @param string        $currency The presentment currency.
@@ -816,7 +870,7 @@ class WC_Stripe_Order_Helper {
 	/**
 	 * Helper function to normalize an Adaptive Pricing note amount.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param string $currency The presentment currency.
 	 * @param string $amount   The presentment amount as a string.
@@ -1334,6 +1388,124 @@ class WC_Stripe_Order_Helper {
 	}
 
 	/**
+	 * Extends the checkout stock hold of an ACH order awaiting microdeposit verification to Stripe's window.
+	 *
+	 * The order can stay pending for up to 10 days, and once the store's hold expires its stock can be sold again.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $order               The order being paid.
+	 * @param object   $intent              The PaymentIntent or SetupIntent confirmed for the order.
+	 * @param string   $payment_method_type The Stripe payment method type the order is paid with.
+	 * @return void
+	 */
+	public function maybe_extend_stock_hold_for_ach_microdeposit_verification( WC_Order $order, object $intent, string $payment_method_type ): void {
+		// The hold is sized for the 10-day window of ACH microdeposit verification, so nothing else is extended.
+		if ( WC_Stripe_Payment_Methods::ACH !== $payment_method_type || 'verify_with_microdeposits' !== ( $intent->next_action->type ?? '' ) ) {
+			return;
+		}
+
+		/**
+		 * Filters how long stock is held for an ACH order while the customer verifies their bank account
+		 * with microdeposits. The store's own hold still applies when it is longer.
+		 *
+		 * @since x.x.x
+		 *
+		 * @param int      $verification_hold_minutes Minutes to hold the stock for. Defaults to Stripe's 10-day
+		 *                                            verification window. Zero or less leaves the store's hold
+		 *                                            as it is.
+		 * @param WC_Order $order                     The order awaiting verification.
+		 */
+		$verification_hold_minutes = apply_filters( 'wc_stripe_ach_microdeposit_stock_hold_minutes', self::ACH_MICRODEPOSIT_BANK_VERIFICATION_WINDOW_MINUTES, $order );
+		$verification_hold_minutes = is_numeric( $verification_hold_minutes ) ? (int) $verification_hold_minutes : self::ACH_MICRODEPOSIT_BANK_VERIFICATION_WINDOW_MINUTES;
+		if ( $verification_hold_minutes <= 0 ) {
+			return;
+		}
+
+		$hold_was_extended = false;
+		$extend_hold       = static function ( $store_hold_minutes ) use ( $verification_hold_minutes, &$hold_was_extended ) {
+			// Judged as the integer WooCommerce casts the filtered value to. Zero means the store does not hold stock.
+			if ( ! is_numeric( $store_hold_minutes ) || (int) $store_hold_minutes <= 0 ) {
+				return $store_hold_minutes;
+			}
+
+			// The store's own hold is kept when it is already long enough.
+			if ( (int) $store_hold_minutes >= $verification_hold_minutes ) {
+				return $store_hold_minutes;
+			}
+
+			$hold_was_extended = true;
+
+			return $verification_hold_minutes;
+		};
+
+		add_filter( 'woocommerce_order_hold_stock_minutes', $extend_hold );
+
+		try {
+			$this->reserve_stock_for_order_with_retry( $order );
+
+			// WooCommerce notes the length of the hold on the order, but not the reason for it.
+			if ( $hold_was_extended ) {
+				$order->add_order_note(
+					sprintf(
+						/* translators: %d is a number of minutes. */
+						_n(
+							'The Stripe gateway requested a stock hold of %d minute for this order while the customer verifies their bank account for ACH Direct Debit, which can take up to 10 days.',
+							'The Stripe gateway requested a stock hold of %d minutes for this order while the customer verifies their bank account for ACH Direct Debit, which can take up to 10 days.',
+							$verification_hold_minutes,
+							'woocommerce-gateway-stripe'
+						),
+						$verification_hold_minutes
+					)
+				);
+			}
+		} catch ( Throwable $error ) {
+			// The intent is already confirmed, so the checkout must not fail over the hold.
+			// Logged as an error so it is recorded on stores that have not turned logging on.
+			WC_Stripe_Logger::error(
+				"Could not extend the stock hold for order {$order->get_id()} while it awaits ACH microdeposit verification.",
+				[
+					'order_id'      => $order->get_id(),
+					'intent_id'     => $intent->id ?? '',
+					'error_code'    => $error instanceof ReserveStockException ? $error->getErrorCode() : $error->getCode(),
+					'error_message' => $error->getMessage(),
+					'hold_minutes'  => $verification_hold_minutes,
+				]
+			);
+			$order->add_order_note( __( 'The Stripe gateway could not extend the stock hold for this order while the customer verifies their bank account for ACH Direct Debit. The items may be sold to other customers before the payment completes.', 'woocommerce-gateway-stripe' ) );
+		} finally {
+			remove_filter( 'woocommerce_order_hold_stock_minutes', $extend_hold );
+		}
+	}
+
+	/**
+	 * Runs WooCommerce's stock reservation for the order, once more if it fails with
+	 * `woocommerce_product_not_enough_stock`.
+	 *
+	 * WooCommerce raises that error for a real shortage and also for a hold that is repeated unchanged, and
+	 * removes the order's holds either way. The retry starts without them, so it fails only when the stock
+	 * is really gone.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $order The order to reserve stock for.
+	 * @return void
+	 *
+	 * @throws ReserveStockException When the stock cannot be reserved.
+	 */
+	private function reserve_stock_for_order_with_retry( WC_Order $order ): void {
+		try {
+			wc_reserve_stock_for_order( $order );
+		} catch ( ReserveStockException $error ) {
+			if ( 'woocommerce_product_not_enough_stock' !== $error->getErrorCode() ) {
+				throw $error;
+			}
+
+			wc_reserve_stock_for_order( $order );
+		}
+	}
+
+	/**
 	 * Returns the payment intent or setup intent ID from a given order object.
 	 *
 	 * @since 10.0.0
@@ -1696,6 +1868,36 @@ class WC_Stripe_Order_Helper {
 	}
 
 	/**
+	 * Reads the order from storage, past the copies this request has cached.
+	 *
+	 * @since 11.3.0
+	 * @internal Not part of the public API; it can change without notice.
+	 *
+	 * @param WC_Order $order The order to read again.
+	 * @return WC_Order|null The stored order, or null when it no longer exists.
+	 */
+	public function get_uncached_order( WC_Order $order ): ?WC_Order {
+		clean_post_cache( $order->get_id() );
+		// This runs while settling payments, so a change in WooCommerce's internals must not stop the order from being read.
+		try {
+			if ( class_exists( \Automattic\WooCommerce\Caches\OrderCache::class ) ) {
+				wc_get_container()->get( \Automattic\WooCommerce\Caches\OrderCache::class )->remove( $order->get_id() );
+			}
+			// With HPOS data caching on, the raw order row has its own cache. The method is internal to WooCommerce, so it's only called when present.
+			$data_store_class = 'Automattic\\WooCommerce\\Internal\\DataStores\\Orders\\OrdersTableDataStore';
+			$data_store       = class_exists( $data_store_class ) ? wc_get_container()->get( $data_store_class ) : null;
+			if ( is_object( $data_store ) && is_callable( [ $data_store, 'clear_cached_data' ] ) ) {
+				$data_store->clear_cached_data( [ $order->get_id() ] );
+			}
+		} catch ( Throwable $e ) {
+			WC_Stripe_Logger::warning( 'Unable to clear the order caches before reading the order again.', [ 'order_id' => $order->get_id() ] );
+		}
+		$stored_order = wc_get_order( $order->get_id() );
+
+		return $stored_order instanceof WC_Order ? $stored_order : null;
+	}
+
+	/**
 	 * Retrieves the existing lock for an order.
 	 *
 	 * Only sees locks held by this request, or written by an older plugin version. Locks held by
@@ -1859,7 +2061,7 @@ class WC_Stripe_Order_Helper {
 	 * Helper function to get an array of order meta data that is intended to accumulate over time. The goal of the function is
 	 * to reduce boilerplate in the helper due to `null` checks everywhere.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order|null $order The order to get meta for.
 	 * @param string        $key   The meta key to get.
@@ -1901,7 +2103,7 @@ class WC_Stripe_Order_Helper {
 	 * Helper function to add an item to an array of order meta data that is intended to accumulate over time. The goal of the function is
 	 * to reduce boilerplate in the helper due to `null` checks everywhere.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order|null $order The order to add meta for.
 	 * @param string        $key   The meta key to add a value to.
