@@ -126,6 +126,8 @@ class WC_Stripe {
 	/**
 	 * The order reconciliation service, set by init() on the main instance.
 	 *
+	 * @since x.x.x
+	 *
 	 * @var WC_Stripe_Order_Reconciliation|null
 	 */
 	private $order_reconciliation = null;
