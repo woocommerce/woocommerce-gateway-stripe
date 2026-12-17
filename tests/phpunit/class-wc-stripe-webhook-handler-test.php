@@ -3249,6 +3249,70 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * With HPOS data caching on, the raw order row is cached too. The status check under the lock
+	 * must read past that cache, or a late payment_failed fails an order another process just paid.
+	 */
+	public function test_process_payment_intent_rechecks_past_the_hpos_row_cache(): void {
+		global $wpdb;
+
+		$previous_hpos_setting    = get_option( 'woocommerce_custom_orders_table_enabled', 'no' );
+		$previous_caching_setting = get_option( 'woocommerce_hpos_datastore_caching_enabled', 'no' );
+		add_filter( 'wc_allow_changing_orders_storage_while_sync_is_pending', '__return_true' );
+		update_option( 'woocommerce_custom_orders_table_enabled', 'yes' );
+		update_option( 'woocommerce_hpos_datastore_caching_enabled', 'yes' );
+
+		try {
+			$this->assertTrue( WC_Stripe_Woo_Compat_Utils::is_custom_orders_table_enabled() );
+
+			$order = WC_Helper_Order::create_order();
+			$order->set_status( OrderStatus::PENDING );
+			$order->save();
+			$orders_table = Automattic\WooCommerce\Internal\DataStores\Orders\OrdersTableDataStore::get_orders_table_name();
+
+			// Stands in for another process: it pays the order in the database, which this request's
+			// caches can't see, just before this one takes the lock.
+			$order_helper = $this->createPartialMock( WC_Stripe_Order_Helper::class, [ 'lock_order_payment' ] );
+			$order_helper->method( 'lock_order_payment' )->willReturnCallback(
+				function ( $locked_order ) use ( $wpdb, $orders_table ) {
+					$wpdb->update( $orders_table, [ 'status' => 'wc-' . OrderStatus::PROCESSING ], [ 'id' => $locked_order->get_id() ] );
+					return false;
+				}
+			);
+			WC_Stripe_Order_Helper::set_instance( $order_helper );
+
+			$notification = json_decode(
+				wp_json_encode(
+					[
+						'type' => 'payment_intent.payment_failed',
+						'data' => [
+							'object' => [
+								'object'               => 'payment_intent',
+								'id'                   => 'pi_mock',
+								'payment_method_types' => [ 'card' ],
+								'metadata'             => [
+									'order_id'  => $order->get_id(),
+									'order_key' => $order->get_order_key(),
+								],
+								'last_payment_error'   => [ 'message' => 'Your card was declined.' ],
+							],
+						],
+					]
+				)
+			);
+
+			$result        = $this->mock_webhook_handler->process_payment_intent( $notification );
+			$stored_status = $wpdb->get_var( $wpdb->prepare( "SELECT status FROM {$orders_table} WHERE id = %d", $order->get_id() ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		} finally {
+			update_option( 'woocommerce_hpos_datastore_caching_enabled', $previous_caching_setting );
+			update_option( 'woocommerce_custom_orders_table_enabled', $previous_hpos_setting );
+			remove_filter( 'wc_allow_changing_orders_storage_while_sync_is_pending', '__return_true' );
+		}
+
+		$this->assertFalse( $result );
+		$this->assertSame( 'wc-' . OrderStatus::PROCESSING, $stored_status );
+	}
+
+	/**
 	 * Data provider for test_process_payment_intent_rechecks_the_order_status_once_locked.
 	 *
 	 * @return array
