@@ -1,4 +1,0 @@
-Significance: patch
-Type: fix
-
-Preserve saved payment method and checkout preferences when reconnecting a Stripe account

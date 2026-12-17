@@ -189,10 +189,10 @@ export const getExpressCheckoutButtonStyleSettings = ( expressPaymentType ) => {
 		}
 	};
 
-	const buttonMethodType =
-		buttonSettings?.type === 'default'
-			? 'plain'
-			: buttonSettings?.type ?? 'buy';
+	const getButtonType = ( wallet ) => {
+		const type = buttonSettings?.[ wallet ]?.type || buttonSettings?.type;
+		return type === 'default' ? 'plain' : type ?? 'buy';
+	};
 
 	const getButtonHeight = () => {
 		// Link and Amazon Pay each carry their own size setting; every other
@@ -221,16 +221,16 @@ export const getExpressCheckoutButtonStyleSettings = ( expressPaymentType ) => {
 		buttonTheme: {
 			googlePay: mapButtonSettingToStripeButtonTheme(
 				EXPRESS_PAYMENT_METHOD_SETTING_GOOGLE_PAY,
-				buttonSettings?.theme ?? 'black'
+				buttonSettings?.google_pay?.theme || buttonSettings?.theme
 			),
 			applePay: mapButtonSettingToStripeButtonTheme(
 				EXPRESS_PAYMENT_METHOD_SETTING_APPLE_PAY,
-				buttonSettings?.theme ?? 'black'
+				buttonSettings?.apple_pay?.theme || buttonSettings?.theme
 			),
 		},
 		buttonType: {
-			googlePay: buttonMethodType,
-			applePay: buttonMethodType,
+			googlePay: getButtonType( 'google_pay' ),
+			applePay: getButtonType( 'apple_pay' ),
 		},
 		// Allowed height must be 40px to 55px.
 		buttonHeight: Math.min( Math.max( height, 40 ), 55 ),

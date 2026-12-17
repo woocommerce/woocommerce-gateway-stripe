@@ -284,7 +284,19 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 			$account_data['capabilities'] = [ 'card_payments' => 'active' ];
 		}
 		$this->mock_stripe_account( $account_data );
-		$this->mock_payment_method_configurations( $preferences['upe_checkout_experience_accepted_payments'] ?? [ 'card' ] );
+		$enabled_payment_method_ids  = $preferences['upe_checkout_experience_accepted_payments'] ?? [ 'card' ];
+		$disabled_payment_method_ids = [];
+		// Matching PMC preferences isolates reconnect persistence from Stripe's authoritative wallet settings.
+		foreach ( [ 'apple_pay', 'google_pay' ] as $wallet ) {
+			if ( array_key_exists( $wallet . '_enabled', $preferences ) ) {
+				if ( 'yes' === $preferences[ $wallet . '_enabled' ] ) {
+					$enabled_payment_method_ids[] = $wallet;
+				} else {
+					$disabled_payment_method_ids[] = $wallet;
+				}
+			}
+		}
+		$this->mock_payment_method_configurations( $enabled_payment_method_ids, $disabled_payment_method_ids );
 		$prefix   = 'test' === $previous_mode ? 'test_' : '';
 		$settings = array_merge(
 			[
@@ -309,7 +321,7 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 				$this->assertSame( 'connect' === $type, $response->get_data()['is_pmc_enabled'] );
 				$snapshots['GET'] = WC_Stripe_Helper::get_stripe_settings();
 				foreach ( $snapshots as $stage => $saved ) {
-					foreach ( [ 'upe_checkout_experience_accepted_payments', 'express_checkout_button_locations', 'express_checkout_button_type', 'express_checkout_button_theme', 'express_checkout_button_size', 'optimized_checkout_element', 'adaptive_pricing' ] as $key ) {
+					foreach ( [ 'apple_pay_enabled', 'google_pay_enabled', 'apple_pay_button_locations', 'google_pay_button_locations', 'upe_checkout_experience_accepted_payments', 'express_checkout_button_locations', 'express_checkout_button_type', 'express_checkout_button_theme', 'express_checkout_button_size', 'optimized_checkout_element', 'adaptive_pricing' ] as $key ) {
 						if ( array_key_exists( $key, $preferences ) ) {
 							$this->assertSame( $preferences[ $key ], $saved[ $key ], $stage . ': ' . $key );
 						} elseif ( 'connect' === $type && 'upe_checkout_experience_accepted_payments' === $key && ( 'GET' === $stage || array_key_exists( $key, $saved ) ) ) {
@@ -320,9 +332,14 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 						}
 					}
 				}
-				foreach ( [ 'express_checkout_button_locations', 'express_checkout_button_type', 'express_checkout_button_theme', 'express_checkout_button_size' ] as $key ) {
+				foreach ( [ 'apple_pay_button_locations', 'google_pay_button_locations', 'express_checkout_button_locations', 'express_checkout_button_type', 'express_checkout_button_theme', 'express_checkout_button_size' ] as $key ) {
 					if ( array_key_exists( $key, $preferences ) ) {
 						$this->assertSame( $preferences[ $key ], $response->get_data()[ $key ], $key );
+					}
+				}
+				foreach ( [ 'apple_pay', 'google_pay' ] as $wallet ) {
+					if ( array_key_exists( $wallet . '_enabled', $preferences ) ) {
+						$this->assertSame( 'yes' === $preferences[ $wallet . '_enabled' ], $response->get_data()[ 'is_' . $wallet . '_enabled' ], $wallet );
 					}
 				}
 				if ( array_key_exists( 'upe_checkout_experience_accepted_payments', $preferences ) ) {
@@ -373,8 +390,19 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 					'adaptive_pricing'                          => 'no',
 				],
 			],
+			'saved split-wallet preferences'           => [
+				[
+					'upe_checkout_experience_accepted_payments' => [ 'card' ],
+					'express_checkout'                          => 'yes',
+					'apple_pay_enabled'                         => 'yes',
+					'google_pay_enabled'                        => 'no',
+					'apple_pay_button_locations'                => [ 'product' ],
+					'google_pay_button_locations'               => [ 'cart', 'checkout' ],
+					'express_checkout_button_locations'         => [ 'product', 'cart', 'checkout' ],
+				],
+			],
 		];
-		foreach ( [ 'missing settings stay missing', 'custom selections' ] as $name ) {
+		foreach ( [ 'missing settings stay missing', 'custom selections', 'saved split-wallet preferences' ] as $name ) {
 			$cases[ 'app: ' . $name ] = [ $cases[ $name ][0], 'test', [ 'country' => 'US' ], 'app' ];
 		}
 		return $cases;
@@ -645,7 +673,7 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	 *
 	 * @dataProvider provide_oauth_webhook_replacement_cases
 	 */
-	public function test_oauth_replaces_webhooks_for_new_credentials( string $path, bool $expired_key ): void {
+	public function test_oauth_replaces_webhooks_for_new_credentials( string $path, bool $expired_key, string $type = 'connect' ): void {
 		$mode     = 'live' === $path ? 'live' : 'test';
 		$prefix   = 'test' === $mode ? 'test_' : '';
 		$old_key  = 'sk_' . $mode . '_old';
@@ -715,7 +743,7 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 					]
 				);
 			} else {
-				$this->invoke_save_stripe_keys( 'pk_' . $mode . '_new', $new_key, $mode );
+				$this->invoke_save_stripe_keys( 'pk_' . $mode . '_new', $new_key, $mode, $type );
 			}
 
 			$settings = WC_Stripe_Helper::get_stripe_settings();
@@ -740,12 +768,14 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 
 	public function provide_oauth_webhook_replacement_cases(): array {
 		return [
-			'live manual setup' => [ 'live', false ],
-			'test manual setup' => [ 'test', false ],
-			'dual manual setup' => [ 'dual-fetch', false ],
-			'live expired key'  => [ 'live', true ],
-			'test expired key'  => [ 'test', true ],
-			'dual expired key'  => [ 'dual-fetch', true ],
+			'live manual setup'  => [ 'live', false ],
+			'test manual setup'  => [ 'test', false ],
+			'dual manual setup'  => [ 'dual-fetch', false ],
+			'live expired key'   => [ 'live', true ],
+			'test expired key'   => [ 'test', true ],
+			'dual expired key'   => [ 'dual-fetch', true ],
+			'app live reconnect' => [ 'live', true, 'app' ],
+			'app test reconnect' => [ 'test', true, 'app' ],
 		];
 	}
 
@@ -937,6 +967,315 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 			$this->assertEmpty( $settings['test_secret_key'] ?? '' );
 			$this->assertNotContains( 'test', $configured_modes );
 		}
+	}
+
+	/**
+	 * @dataProvider provide_refresh_preservation_cases
+	 */
+	public function test_refresh_preserves_settings_and_webhooks( string $mode, ?string $legacy_key ): void {
+		$prefix   = 'test' === $mode ? 'test_' : '';
+		$settings = [
+			'enabled'                         => 'no',
+			'testmode'                        => 'test' === $mode ? 'yes' : 'no',
+			'pmc_enabled'                     => 'no',
+			'upe_checkout_experience_enabled' => 'no',
+			'optimized_checkout_element'      => 'no',
+			'adaptive_pricing'                => 'no',
+			'title'                           => 'Merchant title',
+			'publishable_key'                 => 'pk_live_old',
+			'secret_key'                      => 'rk_live_old',
+			'refresh_token'                   => 'rt_live_old',
+			'connection_type'                 => 'app',
+			'test_publishable_key'            => 'pk_test_old',
+			'test_secret_key'                 => 'rk_test_old',
+			'test_refresh_token'              => 'rt_test_old',
+			'test_connection_type'            => 'app',
+			'webhook_secret'                  => 'whsec_manual_live',
+			'test_webhook_secret'             => 'whsec_manual_test',
+			'account_id'                      => 'acct_legacy_live',
+			'test_account_id'                 => 'acct_legacy_test',
+		];
+		foreach ( [ '', 'test_' ] as $webhook_prefix ) {
+			$settings[ $webhook_prefix . 'webhook_data' ] = [
+				'id'             => 'we_' . $webhook_prefix . 'existing',
+				'url'            => WC_Stripe_Helper::get_webhook_url(),
+				'signing_secret' => 'whsec_generated',
+			];
+		}
+		if ( null !== $legacy_key ) {
+			$settings[ $prefix . 'webhook_data' ]['secret'] = 'duplicate' === $legacy_key ? $settings[ $prefix . 'secret_key' ] : $legacy_key;
+		}
+		WC_Stripe::get_instance()->update_settings( $settings );
+		update_option( 'wc_stripe_optimized_checkout_default_on', 'yes' );
+		update_option( 'wc_stripe_' . $prefix . 'oauth_failed_attempts', 3 );
+		update_option( 'wc_stripe_' . $prefix . 'oauth_last_failed_at', 123 );
+		WC_Stripe_Database_Cache::set( WC_Stripe_API::INVALID_API_KEY_ERROR_COUNT_CACHE_KEY, 5 );
+		WC_Stripe_API::set_secret_key( $settings[ $prefix . 'secret_key' ] );
+		$this->mock_stripe_account()->expects( $this->once() )->method( 'clear_cache' );
+		$this->webhook_settings->expects( $this->never() )->method( 'maybe_autoconfigure_webhooks' );
+
+		$expected                                = $settings;
+		$expected['title']                       = 'Edited during token exchange';
+		$expected[ $prefix . 'publishable_key' ] = 'pk_' . $mode . '_new';
+		$expected[ $prefix . 'secret_key' ]      = 'rk_' . $mode . '_new';
+		$expected[ $prefix . 'refresh_token' ]   = 'rt_' . $mode . '_new';
+		if ( 'duplicate' === $legacy_key ) {
+			unset( $expected[ $prefix . 'webhook_data' ]['secret'] );
+		}
+		$api = $this->getMockBuilder( WC_Stripe_Connect_API::class )->disableOriginalConstructor()->getMock();
+		$api->expects( $this->once() )->method( 'refresh_stripe_app_oauth_keys' )->with( 'rt_' . $mode . '_old', $mode )->willReturnCallback(
+			static function () use ( $settings, $mode ) {
+				$settings['title'] = 'Edited during token exchange';
+				WC_Stripe::get_instance()->update_settings( $settings );
+				return (object) [
+					'publishableKey' => 'pk_' . $mode . '_new',
+					'secretKey'      => 'rk_' . $mode . '_new',
+					'refreshToken'   => 'rt_' . $mode . '_new',
+				];
+			}
+		);
+		$requests = [];
+		$filter   = static function ( $preempt, $args, $url ) use ( &$requests ) {
+			$requests[] = $url;
+			return $preempt;
+		};
+		add_filter( 'pre_http_request', $filter, 1, 3 );
+		$before = time();
+		try {
+			( new WC_Stripe_Connect( $api ) )->refresh_connection();
+			$this->assertSame( $expected, WC_Stripe_Helper::get_stripe_settings() );
+			$this->assertSame( [], $requests );
+			$this->assertSame( 'rk_' . $mode . '_new', WC_Stripe_API::get_secret_key() );
+			$this->assertSame( 'yes', get_option( 'wc_stripe_optimized_checkout_default_on' ) );
+			$this->assertSame( 0, get_option( 'wc_stripe_' . $prefix . 'oauth_failed_attempts' ) );
+			$this->assertSame( '', get_option( 'wc_stripe_' . $prefix . 'oauth_last_failed_at' ) );
+			$this->assertGreaterThanOrEqual( $before, get_option( 'wc_stripe_' . $prefix . 'oauth_updated_at' ) );
+			$this->assertNull( WC_Stripe_Database_Cache::get( WC_Stripe_API::INVALID_API_KEY_ERROR_COUNT_CACHE_KEY ) );
+			$this->assertGreaterThanOrEqual( $before + 55 * MINUTE_IN_SECONDS, as_next_scheduled_action( 'wc_stripe_refresh_connection', [], WC_Stripe_Action_Scheduler_Service::GROUP_ID ) );
+		} finally {
+			remove_filter( 'pre_http_request', $filter, 1 );
+			WC_Stripe_API::set_secret_key( '' );
+		}
+	}
+
+	/**
+	 * Successful rotation diagnostics must be opt-in and must not expose credentials.
+	 *
+	 * @since x.x.x
+	 * @dataProvider provide_refresh_logging_cases
+	 */
+	public function test_refresh_logs_rotated_key_only_in_verbose_mode( string $mode, bool $verbose ): void {
+		$prefix        = 'test' === $mode ? 'test_' : '';
+		$old_key       = 'rk_' . $mode . '_credential_before_rotation';
+		$new_key       = 'rk_' . $mode . '_new_credential_for_logging_test';
+		$refresh_token = 'rt_' . $mode . '_refresh_token_for_logging_test';
+		WC_Stripe::get_instance()->update_settings(
+			[
+				'enabled'                   => 'no',
+				'logging'                   => 'yes',
+				'testmode'                  => 'test' === $mode ? 'yes' : 'no',
+				$prefix . 'secret_key'      => $old_key,
+				$prefix . 'refresh_token'   => 'rt_old',
+				$prefix . 'connection_type' => 'app',
+			]
+		);
+		WC_Stripe_API::set_secret_key( $old_key );
+		$this->mock_stripe_account();
+		$api = $this->getMockBuilder( WC_Stripe_Connect_API::class )->disableOriginalConstructor()->getMock();
+		$api->method( 'refresh_stripe_app_oauth_keys' )->willReturn(
+			(object) [
+				'publishableKey' => 'pk_' . $mode . '_new',
+				'secretKey'      => $new_key,
+				'refreshToken'   => $refresh_token,
+			]
+		);
+		$logged_entries = [];
+		$logger         = $this->createMock( WC_Logger::class );
+		$logger->method( 'debug' )->willReturnCallback(
+			static function ( $message, $context ) use ( &$logged_entries ) {
+				if ( 'OAuth: Refreshed account keys' === $message ) {
+					$logged_entries[] = $context;
+				}
+			}
+		);
+		$previous_logger          = WC_Stripe_Logger::$logger;
+		WC_Stripe_Logger::$logger = $logger;
+		$verbose_filter           = $verbose ? '__return_true' : '__return_false';
+		add_filter( 'wc_stripe_is_verbose_debug_mode_enabled', $verbose_filter );
+		try {
+			( new WC_Stripe_Connect( $api ) )->refresh_connection();
+		} finally {
+			remove_filter( 'wc_stripe_is_verbose_debug_mode_enabled', $verbose_filter );
+			WC_Stripe_Logger::$logger = $previous_logger;
+			WC_Stripe_API::set_secret_key( '' );
+		}
+
+		$this->assertCount( $verbose ? 1 : 0, $logged_entries );
+		if ( $verbose ) {
+			$this->assertSame( 'rk_' . $mode . '_...g_test', $logged_entries[0]['current_stripe_api_key'] );
+			$this->assertSame( $mode, $logged_entries[0]['connect_mode'] );
+			$this->assertSame( 'app', $logged_entries[0]['connect_type'] );
+			$logged_json = wp_json_encode( $logged_entries );
+			$this->assertStringNotContainsString( $old_key, $logged_json );
+			$this->assertStringNotContainsString( $new_key, $logged_json );
+			$this->assertStringNotContainsString( $refresh_token, $logged_json );
+		}
+	}
+
+	public function provide_refresh_logging_cases(): array {
+		return [
+			'live verbose' => [ 'live', true ],
+			'live regular' => [ 'live', false ],
+			'test verbose' => [ 'test', true ],
+			'test regular' => [ 'test', false ],
+		];
+	}
+
+	public function provide_refresh_preservation_cases(): array {
+		$cases = [];
+		foreach ( [ 'live', 'test' ] as $mode ) {
+			$cases[ $mode . ' current format' ]              = [ $mode, null ];
+			$cases[ $mode . ' duplicate credential' ]        = [ $mode, 'duplicate' ];
+			$cases[ $mode . ' retained account credential' ] = [ $mode, 'rk_old_account' ];
+		}
+		return $cases;
+	}
+
+	/**
+	 * @dataProvider provide_invalid_refresh_responses
+	 */
+	public function test_invalid_refresh_response_preserves_credentials( $response ): void {
+		$settings = [
+			'testmode'        => 'no',
+			'publishable_key' => 'pk_live_old',
+			'secret_key'      => 'rk_live_old',
+			'refresh_token'   => 'rt_live_old',
+			'connection_type' => 'app',
+		];
+		WC_Stripe::get_instance()->update_settings( $settings );
+		$this->webhook_settings->expects( $this->never() )->method( 'maybe_autoconfigure_webhooks' );
+		$this->mock_stripe_account()->expects( $this->never() )->method( 'clear_cache' );
+		$api = $this->getMockBuilder( WC_Stripe_Connect_API::class )->disableOriginalConstructor()->getMock();
+		$api->method( 'refresh_stripe_app_oauth_keys' )->willReturn( $response );
+		( new WC_Stripe_Connect( $api ) )->refresh_connection();
+		$this->assertSame( $settings, WC_Stripe_Helper::get_stripe_settings() );
+		$this->assertSame( 1, get_option( 'wc_stripe_oauth_failed_attempts' ) );
+		$this->assertTrue( as_has_scheduled_action( 'wc_stripe_refresh_connection', [], WC_Stripe_Action_Scheduler_Service::GROUP_ID ) );
+	}
+
+	public function provide_invalid_refresh_responses(): array {
+		return [
+			'non-object'                => [ null ],
+			'missing refreshToken'      => [
+				(object) [
+					'publishableKey' => 'pk_new',
+					'secretKey'      => 'rk_new',
+				],
+			],
+			'empty secretKey'           => [
+				(object) [
+					'publishableKey' => 'pk_new',
+					'secretKey'      => '',
+					'refreshToken'   => 'rt_new',
+				],
+			],
+			'non-string publishableKey' => [
+				(object) [
+					'publishableKey' => [],
+					'secretKey'      => 'rk_new',
+					'refreshToken'   => 'rt_new',
+				],
+			],
+		];
+	}
+
+	/**
+	 * @dataProvider provide_refresh_listener_cases
+	 */
+	public function test_refresh_skips_connection_listeners_only_during_its_settings_write( string $mode, bool $throw ): void {
+		$prefix = 'test' === $mode ? 'test_' : '';
+		WC_Stripe::get_instance()->update_settings(
+			[
+				'enabled'                   => 'no',
+				'testmode'                  => 'test' === $mode ? 'yes' : 'no',
+				$prefix . 'publishable_key' => 'pk_old',
+				$prefix . 'secret_key'      => 'rk_old',
+				$prefix . 'refresh_token'   => 'rt_old',
+				$prefix . 'connection_type' => 'app',
+			]
+		);
+		$this->mock_stripe_account();
+		$api = $this->getMockBuilder( WC_Stripe_Connect_API::class )->disableOriginalConstructor()->getMock();
+		$api->method( 'refresh_stripe_app_oauth_keys' )->willReturn(
+			(object) [
+				'publishableKey' => 'pk_new',
+				'secretKey'      => 'rk_new',
+				'refreshToken'   => 'rt_new',
+			]
+		);
+		$apple_pay = $this->getMockBuilder( WC_Stripe_Apple_Pay_Registration::class )
+			->onlyMethods( [ 'register_domain_if_configured' ] )->getMock();
+		$apple_pay->expects( $this->once() )->method( 'register_domain_if_configured' );
+		$apple_pay_callback = [ $apple_pay, 'register_domain_on_updated_settings' ];
+		$sync_callback      = [ WC_Stripe_Remote_Config_Scheduler::class, 'maybe_sync_on_connection_change' ];
+		$had_sync_callback  = has_action( 'update_option_woocommerce_stripe_settings', $sync_callback );
+		add_action( 'update_option_woocommerce_stripe_settings', $sync_callback, 10, 2 );
+		add_action( 'update_option_woocommerce_stripe_settings', $apple_pay_callback, 11, 2 );
+		as_unschedule_all_actions( WC_Stripe_Remote_Config_Scheduler::SYNC_ACTION, [], WC_Stripe_Remote_Config_Scheduler::SCHEDULER_GROUP );
+
+		$observed_writes = 0;
+		$observer        = function () use ( &$observed_writes, $throw ) {
+			++$observed_writes;
+			$this->assertTrue( WC_Stripe_Connect::is_refreshing_connection() );
+			if ( is_multisite() ) {
+				switch_to_blog( get_current_blog_id() + 1 );
+				try {
+					$this->assertFalse( WC_Stripe_Connect::is_refreshing_connection() );
+				} finally {
+					restore_current_blog();
+				}
+			}
+			if ( $throw ) {
+				throw new RuntimeException( 'Settings listener failed' );
+			}
+		};
+		add_action( 'update_option_woocommerce_stripe_settings', $observer, 20 );
+		try {
+			try {
+				( new WC_Stripe_Connect( $api ) )->refresh_connection();
+				$this->assertFalse( $throw );
+			} catch ( RuntimeException $e ) {
+				$this->assertTrue( $throw );
+				$this->assertSame( 'Settings listener failed', $e->getMessage() );
+			}
+			remove_action( 'update_option_woocommerce_stripe_settings', $observer, 20 );
+			$this->assertSame( 1, $observed_writes );
+			$this->assertFalse( WC_Stripe_Connect::is_refreshing_connection() );
+			$this->assertFalse( as_has_scheduled_action( WC_Stripe_Remote_Config_Scheduler::SYNC_ACTION, [], WC_Stripe_Remote_Config_Scheduler::SCHEDULER_GROUP ) );
+			$this->assertSame( 'rk_new', WC_Stripe_API::get_secret_key() );
+
+			$settings                           = WC_Stripe_Helper::get_stripe_settings();
+			$settings[ $prefix . 'secret_key' ] = 'rk_reconnected';
+			WC_Stripe::get_instance()->update_settings( $settings );
+			$this->assertTrue( as_has_scheduled_action( WC_Stripe_Remote_Config_Scheduler::SYNC_ACTION, [], WC_Stripe_Remote_Config_Scheduler::SCHEDULER_GROUP ) );
+		} finally {
+			remove_action( 'update_option_woocommerce_stripe_settings', $observer, 20 );
+			remove_action( 'update_option_woocommerce_stripe_settings', $apple_pay_callback, 11 );
+			if ( false === $had_sync_callback ) {
+				remove_action( 'update_option_woocommerce_stripe_settings', $sync_callback, 10 );
+			}
+			as_unschedule_all_actions( WC_Stripe_Remote_Config_Scheduler::SYNC_ACTION, [], WC_Stripe_Remote_Config_Scheduler::SCHEDULER_GROUP );
+			WC_Stripe_API::set_secret_key( '' );
+		}
+	}
+
+	public function provide_refresh_listener_cases(): array {
+		return [
+			'live refresh'   => [ 'live', false ],
+			'test refresh'   => [ 'test', false ],
+			'live exception' => [ 'live', true ],
+			'test exception' => [ 'test', true ],
+		];
 	}
 
 	/**

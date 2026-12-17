@@ -1453,25 +1453,31 @@ class WC_Stripe_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		$wc_stripe_reflection = new ReflectionClass( WC_Stripe::class );
 		$instance_reflection  = $wc_stripe_reflection->getProperty( 'instance' );
 		$instance_reflection->setAccessible( true );
+		$original_instance = $instance_reflection->getValue();
 		$instance_reflection->setValue( null, null );
 
-		$first = WC_Stripe::get_instance();
+		try {
+			$first = WC_Stripe::get_instance();
 
-		$after_first = [];
-		foreach ( $collaborators as $class => [ $hook, $priority ] ) {
-			$after_first[ $class ] = $this->count_hook_callbacks( $hook, $priority );
-			$this->assertGreaterThan( $before[ $class ], $after_first[ $class ], "{$class} should have been instantiated on the first instance" );
-		}
+			$after_first = [];
+			foreach ( $collaborators as $class => [ $hook, $priority ] ) {
+				$after_first[ $class ] = $this->count_hook_callbacks( $hook, $priority );
+				$this->assertGreaterThan( $before[ $class ], $after_first[ $class ], "{$class} should have been instantiated on the first instance" );
+			}
 
-		$second = new WC_Stripe();
+			$second = new WC_Stripe();
 
-		foreach ( $collaborators as $class => [ $hook, $priority ] ) {
-			$after = $this->count_hook_callbacks( $hook, $priority );
-			$this->assertSame(
-				$after_first[ $class ] ?? -1,
-				$after,
-				"{$class} appears to have been re-instantiated: callback count on {$hook} (priority {$priority}) changed from {$before[ $class ]} to {$after}"
-			);
+			foreach ( $collaborators as $class => [ $hook, $priority ] ) {
+				$after = $this->count_hook_callbacks( $hook, $priority );
+				$this->assertSame(
+					$after_first[ $class ] ?? -1,
+					$after,
+					"{$class} appears to have been re-instantiated: callback count on {$hook} (priority {$priority}) changed from {$before[ $class ]} to {$after}"
+				);
+			}
+		} finally {
+			// WordPress restores the old hooks after each test, so their owning instance must also be restored.
+			$instance_reflection->setValue( null, $original_instance );
 		}
 	}
 
