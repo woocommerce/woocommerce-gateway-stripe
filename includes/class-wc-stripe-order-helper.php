@@ -1261,8 +1261,9 @@ class WC_Stripe_Order_Helper {
 		$note = __( 'Stripe took the payment, but a step after the charge failed. The payment was not charged again. Please review this order, and see the Stripe logs (WooCommerce > Status > Logs) for details.', 'woocommerce-gateway-stripe' );
 
 		if ( $order->has_status( OrderStatus::FAILED ) ) {
-			// Callers release the payment lock and query Stripe before getting here, so a webhook
-			// may have paid the order meanwhile. Writing pending from the stale copy would undo that.
+			// The caller's copy was loaded before the charge, and a webhook may have paid the order
+			// before the caller took the payment lock. Writing pending from that copy would undo it.
+			// Callers must hold the lock, so nothing can pay the order between this read and the write.
 			$order = $this->get_fresh_order( $order );
 		}
 

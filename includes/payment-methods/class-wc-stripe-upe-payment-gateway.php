@@ -3126,12 +3126,12 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			wp_safe_redirect( wp_sanitize_redirect( $redirect_url ) );
 			exit;
 		} catch ( Exception $e ) {
-			$order_helper->unlock_order_payment( $order );
-
 			// A step after the charge (saving the payment method, a pre-order mark) can throw
 			// before the order is marked paid. Failing the order then would send the shopper
 			// back to checkout to pay again, so keep them on the order-received page instead
 			// and leave it to the webhook to finalize the order.
+			// The lock stays held until the finally below, so a webhook can't pay the order
+			// between the re-read and the write in record_failure_after_charge().
 			$payment_taken = $order instanceof WC_Order
 				&& ( $order_helper->is_order_payment_settled( $order ) || $this->is_payment_taken_at_stripe( $order, $intent_id ) );
 			if ( $payment_taken ) {
@@ -3142,6 +3142,9 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 				$order_helper->record_failure_after_charge( $order );
 				return;
 			}
+
+			// exit below skips the finally, so release the lock here.
+			$order_helper->unlock_order_payment( $order );
 
 			WC_Stripe_Logger::error( 'Error processing UPE redirect payment for order: ' . $order_id, [ 'error_message' => $e->getMessage() ] );
 			/* translators: localized exception message */
