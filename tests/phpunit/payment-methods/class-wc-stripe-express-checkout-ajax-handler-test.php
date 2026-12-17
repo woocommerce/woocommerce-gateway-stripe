@@ -35,8 +35,19 @@ class WC_Stripe_Express_Checkout_Ajax_Handler_Test extends WP_UnitTestCase {
 		$stripe_settings['test_secret_key']      = 'sk_test_key';
 		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
 
+		// Mock all methods in WC_Stripe_Express_Checkout_Helper except the constructor
+		// and is_product_available_for_purchase(), as we want to call the real
+		// product availability implementation.
+		$mocked_methods = array_values(
+			array_diff(
+				get_class_methods( WC_Stripe_Express_Checkout_Helper::class ),
+				[ '__construct', 'is_product_available_for_purchase' ]
+			)
+		);
+
 		$this->express_checkout_helper = $this->getMockBuilder( WC_Stripe_Express_Checkout_Helper::class )
 			->disableOriginalConstructor()
+			->onlyMethods( $mocked_methods )
 			->getMock();
 		$this->ajax_handler            = new WC_Stripe_Express_Checkout_Ajax_Handler( $this->express_checkout_helper );
 	}

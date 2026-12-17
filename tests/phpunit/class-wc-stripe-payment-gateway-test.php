@@ -25,6 +25,73 @@ class WC_Stripe_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	}
 
 	/**
+	 * Test when `send_failed_order_email()` sends the admin failed order email itself.
+	 *
+	 * Pending and on-hold to failed are skipped because WooCommerce sends the email on those
+	 * transitions; failed to failed is skipped because the email was sent when the order first failed.
+	 *
+	 * @dataProvider provide_send_failed_order_email_expectations
+	 *
+	 * @param array $status_update   The status update passed to the method.
+	 * @param int   $expected_emails Number of admin failed order emails expected.
+	 * @return void
+	 */
+	public function test_send_failed_order_email( array $status_update, int $expected_emails ): void {
+		$order = WC_Helper_Order::create_order();
+
+		// Make sure WooCommerce's own transition hooks are registered, as they are on a real request.
+		WC()->mailer();
+
+		$failed_order_emails = 0;
+		$count_emails        = function ( $sent, $email_id ) use ( &$failed_order_emails ) {
+			if ( 'failed_order' === $email_id ) {
+				++$failed_order_emails;
+			}
+		};
+		add_action( 'woocommerce_email_sent', $count_emails, 10, 2 );
+
+		try {
+			$this->gateway->send_failed_order_email( $order->get_id(), $status_update );
+		} finally {
+			remove_action( 'woocommerce_email_sent', $count_emails, 10 );
+		}
+
+		$this->assertSame( $expected_emails, $failed_order_emails );
+	}
+
+	/**
+	 * Provider for `test_send_failed_order_email`.
+	 *
+	 * @return array
+	 */
+	public function provide_send_failed_order_email_expectations(): array {
+		return [
+			'no status update'  => [ [], 1 ],
+			'pending to failed' => [
+				[
+					'from' => 'pending',
+					'to'   => 'failed',
+				],
+				0,
+			],
+			'on-hold to failed' => [
+				[
+					'from' => 'on-hold',
+					'to'   => 'failed',
+				],
+				0,
+			],
+			'failed to failed'  => [
+				[
+					'from' => 'failed',
+					'to'   => 'failed',
+				],
+				0,
+			],
+		];
+	}
+
+	/**
 	 * Legacy source callbacks retain their customer context and can still disable forced saving.
 	 *
 	 * @since x.x.x

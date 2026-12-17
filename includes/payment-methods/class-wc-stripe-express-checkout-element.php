@@ -223,9 +223,9 @@ class WC_Stripe_Express_Checkout_Element {
 				'is_express_checkout_enabled' => $this->express_checkout_helper->is_express_checkout_enabled(),
 				'is_amazon_pay_enabled'       => $this->express_checkout_helper->is_amazon_pay_enabled(),
 				// `is_express_checkout_enabled` aggregates all methods, so Apple/Google Pay need their
-				// own flags; per-wallet keys keep the contract stable if the shared setting ever splits.
-				'is_apple_pay_enabled'        => $this->express_checkout_helper->is_apple_google_pay_enabled(),
-				'is_google_pay_enabled'       => $this->express_checkout_helper->is_apple_google_pay_enabled(),
+				// own flags to apply each wallet's enable and location settings.
+				'is_apple_pay_enabled'        => $this->express_checkout_helper->is_apple_pay_enabled(),
+				'is_google_pay_enabled'       => $this->express_checkout_helper->is_google_pay_enabled(),
 			],
 			// Every nonce is fetched on demand (see ajax_get_express_checkout_nonces) so
 			// we can work around page caches that have expired values. We still print these
@@ -630,7 +630,7 @@ class WC_Stripe_Express_Checkout_Element {
 	/**
 	 * Blocks render their own express buttons, but classic forms can share the same page.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @return bool
 	 */
 	private function should_load_classic_express_checkout_script(): bool {

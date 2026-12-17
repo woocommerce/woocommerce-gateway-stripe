@@ -283,7 +283,7 @@ class WC_Stripe_Checkout_Session_Context {
 	 * Unlike validate_for_order() this does not compare amounts, so it has no side effects and is
 	 * safe to call when the Session is about to be expired rather than paid.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param string   $session_id Stripe Checkout Session ID.
 	 * @param WC_Order $order WooCommerce order.

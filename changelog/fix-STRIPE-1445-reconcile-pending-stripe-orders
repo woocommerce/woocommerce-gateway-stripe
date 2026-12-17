@@ -1,4 +1,0 @@
-Significance: patch
-Type: add
-
-Recover pending Stripe orders automatically and add manual payment status checks
