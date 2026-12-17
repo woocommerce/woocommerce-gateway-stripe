@@ -3044,7 +3044,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 
 		$order_helper = WC_Stripe_Order_Helper::get_instance();
 		if ( $order_locked ) {
-			$order->update_meta_data( '_stripe_lock_payment', ( time() + MINUTE_IN_SECONDS ) );
+			WC_Stripe_Option_Lock_Test_Helper::insert_lock( 'wc_stripe_order_payment_lock_' . $order->get_id(), time() + MINUTE_IN_SECONDS );
 		}
 		if ( $order_status_final ) {
 			$order->update_meta_data( '_stripe_status_final', true );
