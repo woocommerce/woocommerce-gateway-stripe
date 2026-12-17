@@ -8,14 +8,6 @@ jest.mock( 'react-dom/client', () => ( {
 	createRoot: jest.fn(),
 } ) );
 
-// Babel's timer polyfill captures native timers before Jest installs fake ones.
-jest.mock(
-	'@babel/runtime-corejs3/core-js-stable/set-timeout',
-	() =>
-		( ...args ) =>
-			Reflect.get( global, 'setTimeout' )( ...args )
-);
-
 describe( 'checkPaymentMethodIsAvailable', () => {
 	let api;
 	const render = jest.fn();
