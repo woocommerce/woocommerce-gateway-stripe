@@ -3313,6 +3313,69 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * The allowed statuses can depend on the order's data, such as its payment type. When the other
+	 * request changes that data too, the check under the lock must ask the filter again.
+	 */
+	public function test_process_payment_intent_asks_for_the_allowed_statuses_again_once_locked(): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_status( OrderStatus::PENDING );
+		$order->update_meta_data( '_test_allow_on_hold', 'yes' );
+		$order->save();
+
+		// Stands in for a callback like the voucher one, which allows on-hold for some payment types only.
+		$allow_on_hold = static function ( $statuses, $filtered_order ) {
+			if ( 'yes' === $filtered_order->get_meta( '_test_allow_on_hold' ) ) {
+				$statuses[] = OrderStatus::ON_HOLD;
+			}
+			return $statuses;
+		};
+		add_filter( 'wc_stripe_allowed_payment_processing_statuses', $allow_on_hold, 10, 2 );
+
+		// Stands in for the other request: it puts the order on hold with data the filter no longer
+		// allows, just before this one takes the lock.
+		$order_helper = $this->createPartialMock( WC_Stripe_Order_Helper::class, [ 'lock_order_payment' ] );
+		$order_helper->method( 'lock_order_payment' )->willReturnCallback(
+			function ( $locked_order ) {
+				$changed_order = wc_get_order( $locked_order->get_id() );
+				$changed_order->update_meta_data( '_test_allow_on_hold', 'no' );
+				$changed_order->set_status( OrderStatus::ON_HOLD );
+				$changed_order->save();
+				return false;
+			}
+		);
+		WC_Stripe_Order_Helper::set_instance( $order_helper );
+
+		$notification = json_decode(
+			wp_json_encode(
+				[
+					'type' => 'payment_intent.payment_failed',
+					'data' => [
+						'object' => [
+							'object'               => 'payment_intent',
+							'id'                   => 'pi_mock',
+							'payment_method_types' => [ 'card' ],
+							'metadata'             => [
+								'order_id'  => $order->get_id(),
+								'order_key' => $order->get_order_key(),
+							],
+							'last_payment_error'   => [ 'message' => 'Your card was declined.' ],
+						],
+					],
+				]
+			)
+		);
+
+		try {
+			$result = $this->mock_webhook_handler->process_payment_intent( $notification );
+		} finally {
+			remove_filter( 'wc_stripe_allowed_payment_processing_statuses', $allow_on_hold, 10 );
+		}
+
+		$this->assertFalse( $result );
+		$this->assertSame( OrderStatus::ON_HOLD, wc_get_order( $order->get_id() )->get_status() );
+	}
+
+	/**
 	 * Data provider for test_process_payment_intent_rechecks_the_order_status_once_locked.
 	 *
 	 * @return array

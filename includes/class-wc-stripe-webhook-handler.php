@@ -1567,6 +1567,14 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 				return true;
 			}
 
+			// Callbacks can decide by the order's data, such as its payment type, which the other
+			// request may have changed as well.
+			/** This filter is documented in includes/class-wc-stripe-webhook-handler.php. */
+			$allowed_statuses = apply_filters(
+				'wc_stripe_allowed_payment_processing_statuses',
+				[ OrderStatus::PENDING, OrderStatus::FAILED ],
+				$order
+			);
 			if ( ! $order->has_status( $allowed_statuses ) ) {
 				return false;
 			}
