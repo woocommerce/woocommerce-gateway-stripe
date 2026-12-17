@@ -3473,18 +3473,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 			return;
 		}
 
-		$current_charge_id = $order->get_transaction_id();
-		if ( is_string( $current_charge_id ) && '' !== $current_charge_id && $current_charge_id !== $charge_id ) {
-			// Retries can share a PaymentIntent, but an older attempt must not replace the current charge's snapshot.
-			return;
-		}
-
-		$event_api_version = $notification->api_version ?? null;
-		WC_Stripe_Order_Helper::get_instance()->set_order_transaction_fraud_flags(
-			$order,
-			$charge,
-			is_string( $event_api_version ) ? $event_api_version : null
-		);
+		WC_Stripe_Order_Handler::get_instance()->schedule_order_fraud_and_risk_flags_update( $order );
 	}
 	/**
 	 * Helper function to run the `wc_stripe_webhook_received` action consistently.

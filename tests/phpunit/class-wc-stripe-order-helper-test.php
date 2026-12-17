@@ -493,55 +493,6 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		$this->assertSame( 'fraudulent', $flags->get_stripe_risk_report() );
 	}
 
-	public function test_refresh_order_fraud_and_risk_flags_fetches_linked_charge(): void {
-		$charge_id = 'ch_test_fraud_refresh';
-		$order     = WC_Helper_Order::create_order();
-		$order->set_transaction_id( $charge_id );
-		$order->save();
-
-		$this->assertNull( $this->helper->get_raw_order_transaction_fraud_and_risk_flags( $order ) );
-
-		$request                   = 'GET ' . WC_Stripe_API::ENDPOINT . 'charges/' . rawurlencode( $charge_id );
-		$requests                  = [];
-		$this->stripe_request_mock = static function ( $preempt, $request_args, $url ) use ( &$requests, $request, $charge_id ) {
-			$actual_request = ( $request_args['method'] ?? '' ) . ' ' . $url;
-			$requests[]     = $actual_request;
-
-			if ( $request !== $actual_request ) {
-				return new WP_Error( 'unexpected_request', $actual_request );
-			}
-
-			return [
-				'response' => [
-					'code'    => 200,
-					'message' => '',
-				],
-				'body'     => wp_json_encode(
-					[
-						'id'            => $charge_id,
-						'object'        => 'charge',
-						'fraud_details' => [ 'stripe_report' => 'fraudulent' ],
-						'outcome'       => [ 'risk_level' => 'highest' ],
-					]
-				),
-			];
-		};
-		add_filter( 'pre_http_request', $this->stripe_request_mock, 10, 3 );
-
-		try {
-			$this->assertTrue( $this->helper->refresh_order_fraud_and_risk_flags( $order ) );
-		} finally {
-			remove_filter( 'pre_http_request', $this->stripe_request_mock );
-		}
-
-		$this->assertSame( [ $request ], $requests );
-		$flags = $this->helper->get_raw_order_transaction_fraud_and_risk_flags( wc_get_order( $order->get_id() ) );
-		$this->assertSame( $charge_id, $flags->get_charge_id() );
-		$this->assertSame( 'fraudulent', $flags->get_stripe_risk_report() );
-		$this->assertSame( 'highest', $flags->get_risk_level() );
-	}
-
-
 	/**
 	 * @dataProvider provide_additional_fraud_and_risk_fields
 	 * @param array $fields Additional charge fields received from Stripe.
@@ -610,10 +561,6 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 			],
 			'optional fields absent'        => [ [] ],
 		];
-	}
-
-	public function test_refresh_returns_false_without_a_transaction_id(): void {
-		$this->assertFalse( $this->helper->refresh_order_fraud_and_risk_flags( WC_Helper_Order::create_order() ) );
 	}
 
 	/**

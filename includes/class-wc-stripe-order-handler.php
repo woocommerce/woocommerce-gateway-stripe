@@ -38,6 +38,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	 */
 	private const TEMPORARY_STRIPE_ERROR_CODES = [ 'rate_limit', 'lock_timeout' ];
 
+	private const UPDATE_ORDER_FRAUD_AND_RISK_FLAGS_JOB_DELAY = 2 * MINUTE_IN_SECONDS;
 	/**
 	 * Open Checkout Sessions of orders the hold-stock cron is about to cancel, keyed by order ID.
 	 *
@@ -80,6 +81,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 		add_filter( 'is_protected_meta', [ $this, 'hide_fraud_and_risk_meta_field' ], 10, 3 );
 
 		add_action( 'woocommerce_admin_order_totals_after_total', [ $this, 'show_warning_for_uncaptured_orders' ] );
+		add_action( 'wc_stripe_update_order_fraud_and_risk_flags', [ self::class, 'update_order_fraud_and_risk_flags' ] );
 	}
 
 	/**
@@ -1006,7 +1008,11 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 
 		$fraud_flags = WC_Stripe_Order_Helper::get_instance()->get_raw_order_transaction_fraud_and_risk_flags( $order );
 
-		if ( null === $fraud_flags || null === $fraud_flags->get_adverse_fraud_and_risk_flags() ) {
+		if ( null === $fraud_flags ) {
+			return;
+		}
+
+		if ( null === $fraud_flags->get_adverse_fraud_and_risk_flags() ) {
 			return;
 		}
 
@@ -1016,7 +1022,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 			[ $this, 'display_fraud_and_risk_meta_box' ],
 			$screen_id,
 			'normal',
-			'high'
+			'high',
 		);
 
 		// Force the Stripe fraud and risk meta box to stay open.
@@ -1104,5 +1110,39 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 		}
 
 		return $protected;
+	}
+
+	/**
+	 * A charge can gain fraud data after its webhook snapshot, so reload it before reading the order's flags.
+	 *
+	 * @since x.x.x
+	 * @param int $order_id The order ID.
+	 * @return bool Whether the flags were refreshed.
+	 */
+	public static function update_order_fraud_and_risk_flags( $order_id ): bool {
+		$order     = wc_get_order( $order_id );
+		$charge_id = $order->get_transaction_id();
+		if ( ! is_string( $charge_id ) || '' === $charge_id ) {
+			return false;
+		}
+
+		$charge = WC_Stripe_API::retrieve( 'charges/' . rawurlencode( $charge_id ) );
+		if ( ! is_object( $charge ) || is_wp_error( $charge ) || ( $charge->id ?? null ) !== $charge_id ) {
+			return false;
+		}
+
+		WC_Stripe_Order_Helper::get_instance()->set_order_transaction_fraud_flags( $order, $charge );
+		return true;
+	}
+
+	public function schedule_order_fraud_and_risk_flags_update( $order ) {
+		$order_id                 = $order->get_id();
+		$action_scheduler_service = new WC_Stripe_Action_Scheduler_Service();
+
+		$action_scheduler_service->schedule_job(
+			time() + self::UPDATE_ORDER_FRAUD_AND_RISK_FLAGS_JOB_DELAY,
+			'wc_stripe_update_order_fraud_and_risk_flags',
+			[ 'order_id' => $order_id ]
+		);
 	}
 }
