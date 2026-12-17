@@ -46,14 +46,22 @@ git -C "$REPO" fetch origin --tags          # skip in backtest mode
 git -C "$REPO" rev-parse --verify "<head>^{commit}"
 docker info > /dev/null
 docker exec wcstripe_db mariadb -uroot -pwordpress -e 'SELECT 1' > /dev/null
-docker image inspect "${RR_BASE_IMAGE:-wcstripe_wp_default}" > /dev/null
 node --version
+git -C "$REPO" show "<head>:.nvmrc"
+git -C "$REPO" show "<head>:package.json"   # the engines field
 ```
 
 - If the database check fails, the shared development infrastructure is not usable. Tell the user to run `npm run infra:up` from the main checkout; do not start or restart it yourself.
-- If the image check fails, there is no built development image for lanes to start from. Tell the user to run `npm run up` once in the main checkout, or to set `RR_BASE_IMAGE` to an image that exists.
-- `node --version` must satisfy `$REPO/.nvmrc` (same major version) and the `engines` range in `$REPO/package.json`. If the default `node` does not, look for one that does under the user's version manager (`fnm`, `nvm`) and put its directory first on `PATH` for the `lane.sh create` calls in Step 4. Stop if there is none. Only `create` needs this: a lane remembers the node it was installed with.
+- `node --version` must satisfy the head's `.nvmrc` (same major version) and the `engines` range in the head's `package.json`. Read both from the head, not from the checkout: lanes install the head's dependencies, and a release branch can pin a different node than the branch this skill runs from. If the default `node` does not satisfy them, look for one that does under the user's version manager (`fnm`, `nvm`) and put its directory first on `PATH` for the `lane.sh create` calls in Step 4. Stop if there is none. Only `create` needs this: a lane remembers the node it was installed with.
 - Only one release review can run on a machine at a time, because every run uses the same lane directories and container names. Run `docker ps -a --filter 'name=wcstripe_wp_rr_lane_' --format '{{.Names}}'`. If it lists anything, ask the user to confirm that no other release review is running before you go on: Step 4 removes those containers and their worktrees.
+
+Then check for a built development image. Do not stop if it is missing:
+
+```bash
+docker image inspect "${RR_BASE_IMAGE:-wcstripe_wp_default}" > /dev/null
+```
+
+If this fails, `lane.sh create` builds the image for each lane, which is slower and needs the package mirrors to be reachable. Tell the user, and suggest running `npm run up` once in the main checkout, or setting `RR_BASE_IMAGE` to an image that exists, before the next run.
 
 ## Step 2: Start or resume the run
 

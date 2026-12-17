@@ -18,8 +18,8 @@ A full run takes a few hours. Keeping the machine awake is up to you, not the ag
 
 ## Requirements
 
-- Docker running, with the shared database up (`npm run infra:up`) and the development image built (`npm run up` once).
-- Node matching `.nvmrc`.
+- Docker running, with the shared database up (`npm run infra:up`). A development image built with `npm run up` makes lanes much faster to create; without one, each lane builds its own.
+- Node matching the `.nvmrc` of the release under review, which can differ from the branch you run the skill from.
 - Optional, for browser tests: `tests/e2e/config/local.env` with Stripe test-mode keys.
 
 ## How it works
