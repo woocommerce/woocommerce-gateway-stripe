@@ -11,6 +11,8 @@ if [[ "$*" == *"--base_url"* ]]; then
 	exit
 fi
 
+use_isolated_e2e_stack
+
 # If no --base_url received, run the tests against the E2E docker containers.
 
 TEST_ENV="NODE_CONFIG_DIR='tests/e2e/test-data'"
@@ -29,12 +31,12 @@ for arg in "$@"; do
 	fi
 done
 
-if [[ "wordpress" != "$(docker compose -p wcstripe-e2e ps --services --filter "status=running" | grep wordpress)" ]]; then
+if [[ "wordpress" != "$(docker compose -p "$E2E_COMPOSE_PROJECT" ps --services --filter "status=running" | grep wordpress)" ]]; then
 	error "Docker E2E containers are not running, please start them with 'npm run test:e2e-up' or 'npm run test:e2e-setup' and try again."
 	exit 1
 fi
 
-TEST_ENV="$TEST_ENV DOCKER=true E2E_ROOT=${E2E_ROOT} BASE_URL='http://localhost:8088'"
+TEST_ENV="$TEST_ENV DOCKER=true E2E_ROOT=${E2E_ROOT} BASE_URL='http://localhost:${E2E_WP_PORT}'"
 TEST_ENV="$TEST_ENV ADMIN_USER='admin' ADMIN_PASSWORD='admin'"
 
 # A reused local Docker store must not keep another project's availability stub.

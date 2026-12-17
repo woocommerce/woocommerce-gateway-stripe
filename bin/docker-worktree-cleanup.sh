@@ -23,6 +23,10 @@ if [[ -n "$GIT_DIR" && "$GIT_DIR" == "$GIT_COMMON_DIR" ]]; then
     exit 1
 fi
 
+# Use only what .env says: a variable exported in the calling shell would
+# otherwise point the teardown at another worktree's containers.
+unset WORKTREE_ID WORDPRESS_PORT E2E_COMPOSE_PROJECT E2E_WP_PORT E2E_DB_PORT
+
 WORKTREE_ID="default"
 if [[ -f ".env" ]]; then
     source .env
@@ -50,6 +54,21 @@ if docker ps --format '{{.Names}}' | grep -q "wcstripe_db"; then
     fi
 else
     echo "Database container not running, skipping test database cleanup."
+fi
+
+# Only an e2e stack this worktree reserved in .env is its own to tear down.
+source "$(dirname "${BASH_SOURCE[0]}")/../tests/e2e/bin/e2e-stack-defaults.sh"
+if [[ -z "$E2E_COMPOSE_PROJECT" ]]; then
+    echo "No e2e stack reserved for this worktree, skipping e2e teardown."
+elif [[ "$E2E_COMPOSE_PROJECT" == "$E2E_DEFAULT_COMPOSE_PROJECT" ]]; then
+    echo "Skipping e2e stack teardown: E2E_COMPOSE_PROJECT is the main-checkout default ($E2E_DEFAULT_COMPOSE_PROJECT)."
+else
+    echo "Tearing down e2e Docker stack: ${E2E_COMPOSE_PROJECT}"
+    # -p selects containers and volumes by label, so no compose file is needed.
+    docker compose -p "$E2E_COMPOSE_PROJECT" down --volumes --remove-orphans
+
+    # The site and database files are folders on disk, which `down --volumes` leaves.
+    rm -rf tests/e2e/env/docker
 fi
 
 if [[ -f ".env" ]]; then
