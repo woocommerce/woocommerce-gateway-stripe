@@ -3206,6 +3206,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	 * Callers run inside an exception handler, so a failed lookup must not throw. It counts as not
 	 * reversed: Stripe did take the money, and failing the order would invite a second payment.
 	 *
+	 * @since x.x.x
 	 * @param object $intent The payment intent.
 	 * @return bool
 	 */

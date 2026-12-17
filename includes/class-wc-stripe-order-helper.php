@@ -1326,6 +1326,7 @@ class WC_Stripe_Order_Helper {
 	 * doesn't, and the webhook can hit the charge lock left by the failed attempt and give up.
 	 * Callers run inside an exception handler, so a scheduling failure is only logged.
 	 *
+	 * @since x.x.x
 	 * @param WC_Order $order The order moved back to pending.
 	 */
 	private function schedule_payment_status_check( WC_Order $order ): void {
