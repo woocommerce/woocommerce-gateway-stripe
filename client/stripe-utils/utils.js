@@ -877,12 +877,8 @@ export const showErrorCheckout = (
 		}
 	}
 
-	// The caller says which checkout the error belongs to, because the page can't tell us.
-	// wcSettings.wcBlocksConfig and the core/notices store are also present on a classic checkout
-	// whenever a WooCommerce block or anything else loading wp-notices is on the page, and
-	// nothing on a classic checkout renders that store, so an error written to it is never shown.
-	// dispatch() can still return null and StoreNotice can be absent, so both are guarded to fall
-	// through to the classic notice below instead of throwing and dropping the message.
+	// The caller decides, because the core/notices store can also exist on a classic checkout
+	// (anything loading wp-notices registers it), and nothing there renders it.
 	const noticesStore = isBlocksCheckout ? dispatch( 'core/notices' ) : null;
 
 	if ( noticesStore?.createErrorNotice && ! isMyAccountPage ) {
