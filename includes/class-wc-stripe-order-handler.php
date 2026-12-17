@@ -1117,26 +1117,26 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	 *
 	 * @since x.x.x
 	 * @param int $order_id The order ID.
-	 * @return bool Whether the flags were refreshed.
+	 * @return void.
 	 */
 	public static function update_order_fraud_and_risk_flags( $order_id ) {
 		$order = wc_get_order( $order_id );
 
 		if ( ! ( $order instanceof WC_Order ) ) {
-			return false;
+			return;
 		}
 		$charge_id = $order->get_transaction_id();
 		if ( ! is_string( $charge_id ) || '' === $charge_id ) {
-			return false;
+			return;
 		}
 
 		$charge = WC_Stripe_API::retrieve( 'charges/' . rawurlencode( $charge_id ) );
 		if ( ! is_object( $charge ) || is_wp_error( $charge ) || ( $charge->id ?? null ) !== $charge_id ) {
-			return false;
+			return;
 		}
 
 		WC_Stripe_Order_Helper::get_instance()->set_order_transaction_fraud_flags( $order, $charge );
-		return true;
+		return;
 	}
 
 	/**
