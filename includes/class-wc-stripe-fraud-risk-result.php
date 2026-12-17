@@ -67,11 +67,14 @@ class WC_Stripe_Fraud_Risk_Result {
 	 * @return self
 	 */
 	public static function create_from_charge( object $charge, ?string $event_api_version = null ): self {
+		$fraud_details = $charge->fraud_details ?? null;
+		$review        = $charge->review ?? null;
+
 		$result                    = new self();
 		$result->charge_id         = (string) ( $charge->id ?? '' );
 		$result->event_api_version = $event_api_version;
-		$result->fraud_details     = $charge->fraud_details ?? null;
-		$result->review            = $charge->review ?? null;
+		$result->fraud_details     = is_object( $fraud_details ) ? $fraud_details : null;
+		$result->review            = ( is_string( $review ) || is_object( $review ) ) ? $review : null;
 
 		$outcome = $charge->outcome ?? null;
 		if ( is_object( $outcome ) ) {
@@ -157,6 +160,48 @@ class WC_Stripe_Fraud_Risk_Result {
 			return null;
 		}
 
+		$outcome = $data->outcome ?? null;
+		if ( ! self::has_valid_optional_strings(
+			$outcome,
+			[ 'risk_level', 'type', 'reason', 'seller_message', 'network_status', 'advice_code', 'network_advice_code', 'network_decline_code' ]
+		) ) {
+			return null;
+		}
+
+		if ( isset( $outcome->risk_score ) && ! is_int( $outcome->risk_score ) ) {
+			return null;
+		}
+
+		if ( isset( $outcome->rule ) && ! is_string( $outcome->rule ) && ! is_object( $outcome->rule ) ) {
+			return null;
+		}
+
+		if ( ! self::has_valid_optional_strings( $data->fraud_details ?? null, [ 'stripe_report', 'user_report' ] ) ) {
+			return null;
+		}
+
+		$card = $data->payment_method_details->card ?? null;
+		if ( null !== $card && ! is_object( $card ) ) {
+			return null;
+		}
+
+		foreach ( [ 'checks', 'three_d_secure' ] as $field ) {
+			if ( isset( $card->$field ) && ! is_object( $card->$field ) ) {
+				return null;
+			}
+		}
+
+		if ( ! self::has_valid_optional_strings( $card->checks ?? null, [ 'cvc_check', 'address_line1_check', 'address_postal_code_check' ] ) ) {
+			return null;
+		}
+
+		if ( ! self::has_valid_optional_strings(
+			$card->three_d_secure ?? null,
+			[ 'authentication_flow', 'electronic_commerce_indicator', 'exemption_indicator', 'result', 'result_reason', 'transaction_id', 'version' ]
+		) ) {
+			return null;
+		}
+
 		$charge = (object) [
 			'id'                     => $data->charge_id ?? '',
 			'outcome'                => $data->outcome ?? null,
@@ -166,6 +211,24 @@ class WC_Stripe_Fraud_Risk_Result {
 		];
 
 		return self::create_from_charge( $charge, $data->event_api_version ?? null );
+	}
+
+	/**
+	 * Checks known string fields without rejecting missing or null values.
+	 *
+	 * @since x.x.x
+	 * @param object|null $data Optional stored data.
+	 * @param string[]    $fields Fields to validate.
+	 * @return bool Whether every present, non-null field is a string.
+	 */
+	private static function has_valid_optional_strings( ?object $data, array $fields ): bool {
+		foreach ( $fields as $field ) {
+			if ( isset( $data->$field ) && ! is_string( $data->$field ) ) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**

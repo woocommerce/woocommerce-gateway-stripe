@@ -179,6 +179,37 @@ class WC_Stripe_Fraud_Risk_Result_Test extends WP_UnitTestCase {
 		$this->assertEquals( $result, WC_Stripe_Fraud_Risk_Result::unserialize( $json ) );
 	}
 
+	/**
+	 * A malformed optional field must not prevent valid risk data from being stored and read.
+	 *
+	 * @dataProvider provide_malformed_charge_fields
+	 * @param array $fields Optional charge fields with incompatible values.
+	 */
+	public function test_malformed_charge_fields_do_not_discard_valid_risk_data( array $fields ): void {
+		$charge = (object) ( $fields + [
+			'id'      => 'ch_malformed_optional_fields',
+			'outcome' => (object) [ 'risk_level' => 'highest' ],
+		] );
+		$result = WC_Stripe_Fraud_Risk_Result::create_from_charge( $charge );
+
+		$json = WC_Stripe_Fraud_Risk_Result::serialize( $result );
+		$this->assertNotNull( $json );
+
+		$restored = WC_Stripe_Fraud_Risk_Result::unserialize( $json );
+		$this->assertNotNull( $restored );
+		$this->assertNull( $restored->get_fraud_details() );
+		$this->assertNull( $restored->get_review() );
+		$this->assertSame( 'highest', $restored->get_risk_level() );
+	}
+
+	public function provide_malformed_charge_fields(): array {
+		return [
+			'boolean fraud details' => [ [ 'fraud_details' => false ] ],
+			'array fraud details'   => [ [ 'fraud_details' => [] ] ],
+			'integer review'        => [ [ 'review' => 42 ] ],
+		];
+	}
+
 	public function test_serialize_returns_null_for_recursive_data(): void {
 		$fraud_details         = new stdClass();
 		$fraud_details->report = $fraud_details;
@@ -208,17 +239,46 @@ class WC_Stripe_Fraud_Risk_Result_Test extends WP_UnitTestCase {
 
 	public function provide_invalid_serialized_results(): array {
 		return [
-			'malformed JSON'        => [ '{' ],
-			'null'                  => [ 'null' ],
-			'array'                 => [ '[]' ],
-			'scalar'                => [ '42' ],
-			'invalid charge ID'     => [ '{"charge_id":42}' ],
-			'invalid event version' => [ '{"event_api_version":[]}' ],
-			'invalid outcome'       => [ '{"outcome":[]}' ],
-			'invalid fraud reports' => [ '{"fraud_details":false}' ],
-			'invalid method data'   => [ '{"payment_method_details":"card"}' ],
-			'invalid review'        => [ '{"review":42}' ],
+			'malformed JSON'            => [ '{' ],
+			'null'                      => [ 'null' ],
+			'array'                     => [ '[]' ],
+			'scalar'                    => [ '42' ],
+			'invalid charge ID'         => [ '{"charge_id":42}' ],
+			'invalid event version'     => [ '{"event_api_version":[]}' ],
+			'invalid outcome'           => [ '{"outcome":[]}' ],
+			'invalid risk level'        => [ '{"outcome":{"risk_level":[]}}' ],
+			'invalid risk score'        => [ '{"outcome":{"risk_score":"42"}}' ],
+			'invalid outcome rule'      => [ '{"outcome":{"rule":false}}' ],
+			'invalid network code'      => [ '{"outcome":{"network_decline_code":5}}' ],
+			'invalid fraud reports'     => [ '{"fraud_details":false}' ],
+			'invalid Stripe report'     => [ '{"fraud_details":{"stripe_report":[]}}' ],
+			'invalid user report'       => [ '{"fraud_details":{"user_report":{}}}' ],
+			'invalid method data'       => [ '{"payment_method_details":"card"}' ],
+			'invalid card data'         => [ '{"payment_method_details":{"card":[]}}' ],
+			'invalid card checks'       => [ '{"payment_method_details":{"card":{"checks":[]}}}' ],
+			'invalid card check value'  => [ '{"payment_method_details":{"card":{"checks":{"cvc_check":false}}}}' ],
+			'invalid 3DS data'          => [ '{"payment_method_details":{"card":{"three_d_secure":[]}}}' ],
+			'invalid 3DS result'        => [ '{"payment_method_details":{"card":{"three_d_secure":{"result":[]}}}}' ],
+			'invalid 3DS result reason' => [ '{"payment_method_details":{"card":{"three_d_secure":{"result_reason":42}}}}' ],
+			'invalid review'            => [ '{"review":42}' ],
 		];
+	}
+
+	public function test_unserialize_accepts_valid_and_null_nested_values(): void {
+		$result = WC_Stripe_Fraud_Risk_Result::unserialize(
+			'{"outcome":{"risk_level":null,"risk_score":0,"rule":{"id":"rule_test"}},'
+			. '"fraud_details":{"stripe_report":null,"user_report":"fraudulent"},'
+			. '"payment_method_details":{"card":{"checks":{"cvc_check":null},"three_d_secure":{"result":"authenticated","result_reason":null}}}}'
+		);
+
+		$this->assertNotNull( $result );
+		$this->assertNull( $result->get_risk_level() );
+		$this->assertSame( 0, $result->get_risk_score() );
+		$this->assertEquals( (object) [ 'id' => 'rule_test' ], $result->get_outcome_rule() );
+		$this->assertNull( $result->get_stripe_risk_report() );
+		$this->assertSame( 'fraudulent', $result->get_user_risk_report() );
+		$this->assertNull( $result->get_card_cvc_check() );
+		$this->assertSame( 'authenticated', $result->get_card_three_d_secure_result() );
 	}
 
 	/**
