@@ -11,6 +11,8 @@ if ( ! defined( 'ABSPATH' ) ) {
  * WC_Stripe_Order_Helper class.
  */
 class WC_Stripe_Order_Helper {
+	public const STRIPE_CHARGE_FRAUD_FLAGS_META_NAME = 'stripe_charge_fraud_and_risk_flags';
+
 	/**
 	 * Meta key for Stripe currency.
 	 *
@@ -2116,5 +2118,56 @@ class WC_Stripe_Order_Helper {
 		}
 
 		$order->add_meta_data( $key, $value, false );
+	}
+
+	/**
+	 * Sets an order fraud and risk meta from a charge object.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order    $order             The order.
+	 * @param object      $charge            The charge.
+	 * @param string|null $event_api_version API version used to render the webhook event, if available.
+	 * @return void
+	 */
+	public function set_order_transaction_fraud_flags( $order, $charge, ?string $event_api_version = null ): void {
+		$result           = WC_Stripe_Fraud_Risk_Result::create_from_charge( $charge, '' === $event_api_version ? null : $event_api_version );
+		$fraud_flags_json = WC_Stripe_Fraud_Risk_Result::serialize( $result );
+		if ( null === $fraud_flags_json ) {
+			return;
+		}
+
+		$order->update_meta_data( self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME, $fraud_flags_json );
+		$order->save();
+	}
+
+	/**
+	 * Return an order fraud and risk flags.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order $order The order.
+	 * @return WC_Stripe_Fraud_Risk_Result|null
+	 */
+	public function get_raw_order_transaction_fraud_and_risk_flags( $order ): ?WC_Stripe_Fraud_Risk_Result {
+		if ( ! $order->meta_exists( self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME ) ) {
+			return null;
+		}
+
+		$fraud_flags_as_json = $order->get_meta( self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME, true );
+		if ( ! is_string( $fraud_flags_as_json ) ) {
+			return null;
+		}
+
+		$fraud_flags = WC_Stripe_Fraud_Risk_Result::unserialize( $fraud_flags_as_json );
+		if ( null === $fraud_flags ) {
+			return null;
+		}
+
+		$transaction_id = $order->get_transaction_id();
+		// Failed-charge webhooks can store flags without populating WooCommerce's transaction ID.
+		if ( is_string( $transaction_id ) && '' !== $transaction_id && $fraud_flags->has_charge_id() && $fraud_flags->get_charge_id() !== $transaction_id ) {
+			return null;
+		}
+
+		return $fraud_flags;
 	}
 }

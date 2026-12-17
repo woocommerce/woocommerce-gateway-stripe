@@ -38,6 +38,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	 */
 	private const TEMPORARY_STRIPE_ERROR_CODES = [ 'rate_limit', 'lock_timeout' ];
 
+	private const UPDATE_ORDER_FRAUD_AND_RISK_FLAGS_JOB_DELAY = 2 * MINUTE_IN_SECONDS;
 	/**
 	 * Open Checkout Sessions of orders the hold-stock cron is about to cancel, keyed by order ID.
 	 *
@@ -76,7 +77,11 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 		add_action( 'woocommerce_cancel_unpaid_order', [ $this, 'prevent_cancelling_orders_awaiting_action' ], 10, 2 );
 		add_filter( 'woocommerce_cancel_unpaid_order', [ $this, 'expire_open_checkout_session_before_cancelling' ], PHP_INT_MAX, 2 );
 
+		add_action( 'add_meta_boxes', [ $this, 'add_fraud_and_risk_meta_box' ], 10, 2 );
+		add_filter( 'is_protected_meta', [ $this, 'hide_fraud_and_risk_meta_field' ], 10, 3 );
+
 		add_action( 'woocommerce_admin_order_totals_after_total', [ $this, 'show_warning_for_uncaptured_orders' ] );
+		add_action( 'wc_stripe_update_order_fraud_and_risk_flags', [ self::class, 'update_order_fraud_and_risk_flags' ] );
 	}
 
 	/**
@@ -1073,5 +1078,185 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 		 * @param WC_Order $order The paid order whose cancellation was prevented.
 		 */
 		do_action( 'wc_stripe_paid_order_cancellation_prevented', $order );
+	}
+
+	/**
+	 * Adds a meta box for orders with flags indicating fraud or risk.
+	 *
+	 * @since x.x.x
+	 * @param string           $post_type Post type on the classic editor or screen ID on HPOS.
+	 * @param WC_Order|WP_Post $order  The order or its post on the classic editor.
+	 * @return void
+	 */
+	public function add_fraud_and_risk_meta_box( $post_type, $order ): void {
+		$screen_id = wc_get_page_screen_id( 'shop-order' );
+		if ( 'shop_order' !== $post_type && ( '' === $screen_id || $screen_id !== $post_type ) ) {
+			return;
+		}
+
+		$order = wc_get_order( $order );
+		if ( ! ( $order instanceof WC_Order ) ) {
+			return;
+		}
+
+		$fraud_flags = WC_Stripe_Order_Helper::get_instance()->get_raw_order_transaction_fraud_and_risk_flags( $order );
+
+		if ( null === $fraud_flags ) {
+			return;
+		}
+
+		if ( null === $fraud_flags->get_adverse_fraud_and_risk_flags() ) {
+			return;
+		}
+
+		add_meta_box(
+			'wc-stripe-fraud-and-risk',
+			__( 'Stripe fraud and risk', 'woocommerce-gateway-stripe' ),
+			[ $this, 'display_fraud_and_risk_meta_box' ],
+			$screen_id,
+			'normal',
+			'high',
+		);
+
+		// Force the Stripe fraud and risk meta box to stay open.
+		add_filter(
+			'postbox_classes_' . $screen_id . '_wc-stripe-fraud-and-risk',
+			function ( $classes ) {
+				return array_diff( $classes, [ 'closed' ] );
+			}
+		);
+	}
+
+	/**
+	 * Displays a meta box for orders with flags indicating fraud or risk.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order $order The order.
+	 * @return void
+	 */
+	public function display_fraud_and_risk_meta_box( $order ): void {
+		$order = wc_get_order( $order );
+
+		if ( ! $order ) {
+			return;
+		}
+
+		/**
+		 * The order.
+		 *
+		 * @var WC_Order $order
+		 */
+		$fraud_flags = WC_Stripe_Order_Helper::get_instance()->get_raw_order_transaction_fraud_and_risk_flags( $order );
+
+		if ( null === $fraud_flags || null === $fraud_flags->get_adverse_fraud_and_risk_flags() ) {
+			return;
+		}
+
+		$check = $fraud_flags->get_risk_level();
+		if ( ! is_null( $check ) ) {
+			echo wp_kses_post( '<div>' . esc_html__( 'Outcome risk level:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
+		}
+
+		$check = $fraud_flags->get_stripe_risk_report();
+		if ( ! is_null( $check ) ) {
+			echo wp_kses_post( '<div>' . esc_html__( 'Fraud flags Stripe report:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
+		}
+
+		$check = $fraud_flags->get_user_risk_report();
+		if ( ! is_null( $check ) ) {
+			echo wp_kses_post( '<div>' . esc_html__( 'Fraud flags user report:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
+		}
+
+		$check = $fraud_flags->get_card_cvc_check();
+		if ( ! is_null( $check ) ) {
+			echo wp_kses_post( '<div>' . esc_html__( 'Payment method details card CVC check:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
+		}
+
+		$check = $fraud_flags->get_card_address_line1_check();
+		if ( ! is_null( $check ) ) {
+			echo wp_kses_post( '<div>' . esc_html__( 'Payment method details card address line1 check:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
+		}
+
+		$check = $fraud_flags->get_card_address_postal_code_check();
+		if ( ! is_null( $check ) ) {
+			echo wp_kses_post( '<div>' . esc_html__( 'Payment method details card address postal code check:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
+		}
+
+		$check = $fraud_flags->get_card_three_d_secure_result();
+		if ( ! is_null( $check ) ) {
+			echo wp_kses_post( '<div>' . esc_html__( 'Payment method details card 3D secure check:', 'woocommerce-gateway-stripe' ) . ' ' . esc_html( $check ) . '</div>' );
+		}
+	}
+
+	/**
+	 * Hides orders fraud and risk meta.
+	 *
+	 * @since x.x.x
+	 * @param bool   $protected True if meta is protected.
+	 * @param string $meta_key  Meta key name.
+	 * @param string $meta_type Meta type.
+	 * @return bool
+	 */
+	public function hide_fraud_and_risk_meta_field( $protected, $meta_key, $meta_type ) {
+		if ( WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME === $meta_key ) {
+			return true;
+		}
+
+		return $protected;
+	}
+
+	/**
+	 * Update an order fraud and risk flags.
+	 *
+	 * @since x.x.x
+	 * @param int $order_id The order ID.
+	 * @return void
+	 */
+	public static function update_order_fraud_and_risk_flags( $order_id ) {
+		$order = wc_get_order( $order_id );
+
+		if ( ! ( $order instanceof WC_Order ) ) {
+			return;
+		}
+
+		$payment_intent_id = WC_Stripe_Order_Helper::get_instance()->get_stripe_intent_id( $order );
+
+		if ( ! $payment_intent_id ) {
+			return;
+		}
+
+		$payment_intent = WC_Stripe_API::retrieve( 'payment_intents/' . rawurlencode( $payment_intent_id ) . '?expand[]=latest_charge' );
+
+		if ( ! $payment_intent ) {
+			return;
+		}
+
+		$charge = $payment_intent->latest_charge ?? null;
+
+		if ( ! is_object( $charge ) || is_wp_error( $charge ) ) {
+			return;
+		}
+
+		WC_Stripe_Order_Helper::get_instance()->set_order_transaction_fraud_flags( $order, $charge );
+
+		return;
+	}
+
+	/**
+	 * Schedule an order for fraud and risk flags update.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order $order The order.
+	 * @return void
+	 */
+	public function schedule_order_fraud_and_risk_flags_update( $order ) {
+		$order_id                 = $order->get_id();
+		$action_scheduler_service = new WC_Stripe_Action_Scheduler_Service();
+
+		$action_scheduler_service->schedule_job(
+			time() + self::UPDATE_ORDER_FRAUD_AND_RISK_FLAGS_JOB_DELAY,
+			'wc_stripe_update_order_fraud_and_risk_flags',
+			[ 'order_id' => $order_id ]
+		);
 	}
 }

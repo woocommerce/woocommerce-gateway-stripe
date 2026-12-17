@@ -805,6 +805,8 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 			$order->save();
 		}
 
+		WC_Stripe_Order_Handler::get_instance()->schedule_order_fraud_and_risk_flags_update( $order );
+
 		/**
 		 * Fires after a Stripe charge response is processed.
 		 *
