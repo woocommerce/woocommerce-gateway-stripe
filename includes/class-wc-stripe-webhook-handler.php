@@ -3471,7 +3471,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 				if ( ! is_null( $metadata_order_id ) ) {
 					$order = wc_get_order( $metadata_order_id );
 
-					if ( $order ) {
+					if ( $order && $order instanceof WC_Order ) {
 						$existing_intent_id = WC_Stripe_Order_Helper::get_instance()->get_stripe_intent_id( $order );
 
 						if ( $existing_intent_id && $existing_intent_id !== $intent_id ) {
