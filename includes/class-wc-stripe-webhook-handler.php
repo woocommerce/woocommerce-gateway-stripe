@@ -1856,6 +1856,8 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Whether a payment event arrived for a cancelled order, which only the deferred job may refund or void.
 	 *
+	 * @since x.x.x
+	 *
 	 * @param WC_Order $order      The order the event is for.
 	 * @param string   $event_type The webhook event type.
 	 * @return bool
