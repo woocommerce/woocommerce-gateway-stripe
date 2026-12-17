@@ -872,7 +872,9 @@ describe( 'showErrorCheckout', () => {
 		dispatch.mockReturnValue( { createErrorNotice } );
 		global.wcSettings = { wcBlocksConfig: { foo: true } };
 
-		showErrorCheckout( 'Your card was declined.' );
+		showErrorCheckout( 'Your card was declined.', {
+			isBlocksCheckout: true,
+		} );
 
 		expect( createErrorNotice ).toHaveBeenCalledWith(
 			'Your card was declined.',
@@ -880,6 +882,37 @@ describe( 'showErrorCheckout', () => {
 		);
 		// The classic notice markup must not also be prepended.
 		expect( container.prepend ).not.toHaveBeenCalled();
+	} );
+
+	// Regression: wcBlocksConfig is truthy on a classic checkout too, and anything that loads
+	// wp-notices registers core/notices. Nothing on a classic page renders that store, so an error
+	// written to it is never shown to the shopper.
+	it( 'renders the classic notice on a classic checkout even when core/notices is registered', () => {
+		const createErrorNotice = jest.fn();
+		dispatch.mockReturnValue( { createErrorNotice } );
+		global.wcSettings = { wcBlocksConfig: { foo: true } };
+
+		showErrorCheckout( 'Your card number is incomplete.' );
+
+		expect( createErrorNotice ).not.toHaveBeenCalled();
+		expect( container.prepend ).toHaveBeenCalledWith(
+			expect.stringContaining( 'Your card number is incomplete.' )
+		);
+	} );
+
+	it( 'renders the classic notice when the caller says it is not the Blocks checkout', () => {
+		const createErrorNotice = jest.fn();
+		dispatch.mockReturnValue( { createErrorNotice } );
+		global.wcSettings = { wcBlocksConfig: { foo: true } };
+
+		showErrorCheckout( 'Your card number is incomplete.', {
+			isBlocksCheckout: false,
+		} );
+
+		expect( createErrorNotice ).not.toHaveBeenCalled();
+		expect( container.prepend ).toHaveBeenCalledWith(
+			expect.stringContaining( 'Your card number is incomplete.' )
+		);
 	} );
 
 	// Regression: on a woocommerce/classic-shortcode page wcBlocksConfig is truthy but the
@@ -890,7 +923,9 @@ describe( 'showErrorCheckout', () => {
 		global.wcSettings = { wcBlocksConfig: { foo: true } };
 
 		expect( () =>
-			showErrorCheckout( 'Your card was declined.' )
+			showErrorCheckout( 'Your card was declined.', {
+				isBlocksCheckout: true,
+			} )
 		).not.toThrow();
 
 		expect( container.prepend ).toHaveBeenCalledWith(

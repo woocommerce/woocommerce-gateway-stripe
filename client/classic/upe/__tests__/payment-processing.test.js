@@ -355,7 +355,8 @@ describe( 'payment-processing', () => {
 
 				expect( result ).toBe( false );
 				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					'Payment failed. Please try again.'
+					'Payment failed. Please try again.',
+					{ isBlocksCheckout: false }
 				);
 				expect( form.trigger ).not.toHaveBeenCalled();
 			} );
@@ -1205,7 +1206,8 @@ describe( 'payment-processing', () => {
 				expect( form.removeClass ).toHaveBeenCalledWith( 'processing' );
 				expect( form.unblock ).toHaveBeenCalled();
 				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					errorHtml
+					errorHtml,
+					{ isBlocksCheckout: false }
 				);
 				expect( mockActions.confirm ).not.toHaveBeenCalled();
 			} );
@@ -1224,7 +1226,8 @@ describe( 'payment-processing', () => {
 				await flushPromises();
 
 				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					'AP payment error'
+					'AP payment error',
+					{ isBlocksCheckout: false }
 				);
 				expect(
 					stripeUtils.appendCheckoutSessionIdToForm
@@ -1302,7 +1305,8 @@ describe( 'payment-processing', () => {
 				).not.toHaveBeenCalled();
 				expect( mockActions.confirm ).not.toHaveBeenCalled();
 				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					'Your payment information is incomplete.'
+					'Your payment information is incomplete.',
+					{ isBlocksCheckout: false }
 				);
 				expect( form.unblock ).toHaveBeenCalled();
 			} );
@@ -1350,7 +1354,8 @@ describe( 'payment-processing', () => {
 				await flushPromises();
 
 				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					'Payment could not be completed. Please try again.'
+					'Payment could not be completed. Please try again.',
+					{ isBlocksCheckout: false }
 				);
 				expect(
 					stripeUtils.appendCheckoutSessionIdToForm
@@ -1385,7 +1390,8 @@ describe( 'payment-processing', () => {
 
 				expect( mockActions.confirm ).toHaveBeenCalled();
 				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					'Card declined'
+					'Card declined',
+					{ isBlocksCheckout: false }
 				);
 			} );
 
@@ -1478,7 +1484,8 @@ describe( 'payment-processing', () => {
 				await flushPromises();
 
 				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					'Invalid or missing payment details. Please ensure the provided payment method is correctly entered.'
+					'Invalid or missing payment details. Please ensure the provided payment method is correctly entered.',
+					{ isBlocksCheckout: false }
 				);
 				expect( form.trigger ).not.toHaveBeenCalledWith( 'submit' );
 			} );
@@ -1559,7 +1566,9 @@ describe( 'payment-processing', () => {
 
 					expect(
 						stripeUtils.showErrorCheckout
-					).toHaveBeenCalledWith( STALE_TOTAL_MESSAGE );
+					).toHaveBeenCalledWith( STALE_TOTAL_MESSAGE, {
+						isBlocksCheckout: false,
+					} );
 				}
 			);
 
@@ -1590,7 +1599,8 @@ describe( 'payment-processing', () => {
 				await paymentProcessing.maybeUpdateAdaptivePricingCheckoutSession();
 
 				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					STALE_TOTAL_MESSAGE
+					STALE_TOTAL_MESSAGE,
+					{ isBlocksCheckout: false }
 				);
 				expect(
 					checkoutElements.checkoutActions.runServerUpdate
@@ -1622,7 +1632,8 @@ describe( 'payment-processing', () => {
 				await paymentProcessing.maybeUpdateAdaptivePricingCheckoutSession();
 
 				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					STALE_TOTAL_MESSAGE
+					STALE_TOTAL_MESSAGE,
+					{ isBlocksCheckout: false }
 				);
 
 				paymentProcessing.processPayment(
@@ -1764,7 +1775,8 @@ describe( 'payment-processing', () => {
 				await replaceSession( { status: 'error' } );
 
 				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					STALE_TOTAL_MESSAGE
+					STALE_TOTAL_MESSAGE,
+					{ isBlocksCheckout: false }
 				);
 
 				// Without a usable replacement the existing element must be kept.
@@ -1958,7 +1970,8 @@ describe( 'payment-processing', () => {
 				await flushPromises();
 
 				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					STALE_TOTAL_MESSAGE
+					STALE_TOTAL_MESSAGE,
+					{ isBlocksCheckout: false }
 				);
 				expect(
 					stripeUtils.appendCheckoutSessionIdToForm
