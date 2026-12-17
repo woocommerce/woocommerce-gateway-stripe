@@ -1119,8 +1119,12 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	 * @param int $order_id The order ID.
 	 * @return bool Whether the flags were refreshed.
 	 */
-	public static function update_order_fraud_and_risk_flags( $order_id ): bool {
-		$order     = wc_get_order( $order_id );
+	public static function update_order_fraud_and_risk_flags( $order_id ) {
+		$order = wc_get_order( $order_id );
+
+		if ( ! ( $order instanceof WC_Order ) ) {
+			return false;
+		}
 		$charge_id = $order->get_transaction_id();
 		if ( ! is_string( $charge_id ) || '' === $charge_id ) {
 			return false;
@@ -1135,6 +1139,13 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 		return true;
 	}
 
+	/**
+	 * Schedule an order for fraud and risk flags update.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order $order The order.
+	 * @return void
+	 */
 	public function schedule_order_fraud_and_risk_flags_update( $order ) {
 		$order_id                 = $order->get_id();
 		$action_scheduler_service = new WC_Stripe_Action_Scheduler_Service();
