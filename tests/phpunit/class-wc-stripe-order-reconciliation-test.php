@@ -220,6 +220,63 @@ class WC_Stripe_Order_Reconciliation_Test extends WP_UnitTestCase {
 		$this->assertSame( 'pending', wc_get_order( $order->get_id() )->get_status() );
 	}
 
+	/** @dataProvider provide_missing_sessions */
+	public function test_missing_session_falls_back_to_the_stored_intent( string $session_error, ?string $stored_intent_status, bool $expect_paid, bool $expect_retry ): void {
+		$order = $this->create_pending_stripe_order( true );
+		$this->use_real_settlement();
+		$objects = $this->successful_stripe_objects( $order );
+		if ( null !== $stored_intent_status ) {
+			$order->update_meta_data( '_stripe_intent_id', 'pi_recovery' );
+			$order->save();
+			$objects['/payment_intents/pi_recovery']->status = $stored_intent_status;
+		}
+		// resource_missing is what Stripe returns for a session created with the other mode's keys or another account.
+		$objects['/checkout/sessions/cs_recovery'] = (object) [
+			'error' => (object) [
+				'code'    => $session_error,
+				'type'    => 'invalid_request_error',
+				'message' => "No such checkout.session: 'cs_recovery'",
+			],
+		];
+		$this->mock_stripe_objects( $objects );
+
+		$warnings = [];
+		$logger   = $this->getMockBuilder( WC_Logger::class )->getMock();
+		$logger->method( 'warning' )->willReturnCallback(
+			static function ( $message ) use ( &$warnings ) {
+				$warnings[] = $message;
+			}
+		);
+		WC_Stripe_Logger::$logger = $logger;
+		add_filter( 'wc_stripe_logger_can_log', '__return_true' );
+
+		try {
+			$this->reconciliation->reconcile_order_payment( $order->get_id() );
+		} finally {
+			remove_filter( 'wc_stripe_logger_can_log', '__return_true' );
+			WC_Stripe_Logger::$logger = null;
+		}
+
+		$checked = wc_get_order( $order->get_id() );
+		$this->assertSame( $expect_paid, $checked->is_paid() );
+		$this->assertSame( $expect_paid ? 'ch_recovery' : '', $checked->get_transaction_id() );
+		$this->assertCount( $expect_retry ? 1 : 0, $this->scheduled_checks( $order->get_id() ) );
+		// Only a settled fallback warns, so a pending intent doesn't repeat the warning on every check.
+		$double_payment_warnings = preg_grep( '/Checkout Session no longer exists.*does not pay twice/', $warnings );
+		$this->assertCount( $expect_paid ? 1 : 0, $double_payment_warnings );
+		// Without a stored intent, a missing session still stops the checks for good rather than ending quietly.
+		$this->assertCount( $expect_paid || $expect_retry ? 0 : 1, preg_grep( '/^Stopped reconciling/', $warnings ) );
+	}
+
+	public static function provide_missing_sessions(): array {
+		return [
+			'stored intent succeeded'                => [ 'resource_missing', WC_Stripe_Intent_Status::SUCCEEDED, true, false ],
+			'stored intent processing'               => [ 'resource_missing', WC_Stripe_Intent_Status::PROCESSING, false, true ],
+			'no stored intent'                       => [ 'resource_missing', null, false, false ],
+			'other session error with a paid intent' => [ 'api_error', WC_Stripe_Intent_Status::SUCCEEDED, false, true ],
+		];
+	}
+
 	public function test_paid_session_with_another_intent_settles_and_warns(): void {
 		$order = $this->create_pending_stripe_order( true );
 		$order->update_meta_data( '_stripe_intent_id', 'pi_other_attempt' );
@@ -659,6 +716,9 @@ class WC_Stripe_Order_Reconciliation_Test extends WP_UnitTestCase {
 			add_action( 'woocommerce_after_order_object_save', $save_listener );
 			add_filter( 'woocommerce_orders_table_datastore_should_save_after_meta_change', $force_save );
 			$this->reconciliation->reconcile_order_payment( $order->get_id() );
+
+			// Read while HPOS is still on: after the option is restored, this would read the posts copy instead.
+			$this->assertSame( '', wc_get_order( $order->get_id() )->get_meta( '_stripe_lock_payment', true ) );
 		} finally {
 			remove_action( 'woocommerce_after_order_object_save', $save_listener );
 			remove_action( 'woocommerce_before_order_object_save', $before_save );
@@ -669,7 +729,6 @@ class WC_Stripe_Order_Reconciliation_Test extends WP_UnitTestCase {
 
 		$this->assertNotEmpty( $saved_statuses );
 		$this->assertSame( 'processing', end( $saved_statuses ) );
-		$this->assertSame( '', wc_get_order( $order->get_id() )->get_meta( '_stripe_lock_payment', true ) );
 	}
 
 	public static function provide_settlement_paths(): array {
