@@ -1113,7 +1113,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	}
 
 	/**
-	 * A charge can gain fraud data after its webhook snapshot, so reload it before reading the order's flags.
+	 * Update an order fraud and risk flags.
 	 *
 	 * @since x.x.x
 	 * @param int $order_id The order ID.
@@ -1125,17 +1125,23 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 		if ( ! ( $order instanceof WC_Order ) ) {
 			return;
 		}
-		$charge_id = $order->get_transaction_id();
-		if ( ! is_string( $charge_id ) || '' === $charge_id ) {
+
+		$payment_intent_id = WC_Stripe_Order_Helper::get_instance()->get_stripe_intent_id( $order );
+
+		$payment_intent = WC_Stripe_API::retrieve( 'payment_intents/' . rawurlencode( $payment_intent_id ) . '?expand[]=latest_charge' );
+
+		if ( ! $payment_intent ) {
 			return;
 		}
 
-		$charge = WC_Stripe_API::retrieve( 'charges/' . rawurlencode( $charge_id ) );
-		if ( ! is_object( $charge ) || is_wp_error( $charge ) || ( $charge->id ?? null ) !== $charge_id ) {
+		$charge = $payment_intent->latest_charge ?? null;
+
+		if ( ! is_object( $charge ) || is_wp_error( $charge ) ) {
 			return;
 		}
 
 		WC_Stripe_Order_Helper::get_instance()->set_order_transaction_fraud_flags( $order, $charge );
+
 		return;
 	}
 
