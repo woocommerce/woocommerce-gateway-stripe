@@ -1117,7 +1117,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	 *
 	 * @since x.x.x
 	 * @param int $order_id The order ID.
-	 * @return void.
+	 * @return void
 	 */
 	public static function update_order_fraud_and_risk_flags( $order_id ) {
 		$order = wc_get_order( $order_id );
