@@ -1120,7 +1120,7 @@ class WC_Stripe_Intent_Controller {
 				} else {
 					// Re-check after taking the lock: a concurrent request may have
 					// settled the order between the first check and the lock.
-					$order = $order_helper->get_fresh_order( $order );
+					$order = $order_helper->get_uncached_order( $order ) ?? $order;
 
 					try {
 						$this->validate_order_not_refunded_after_cancellation( $order );
@@ -1137,7 +1137,7 @@ class WC_Stripe_Intent_Controller {
 								// method, a pre-order mark) can throw before the order is marked paid,
 								// while Stripe has already taken the money. So also treat the payment as
 								// done when the intent itself reports success at Stripe.
-								$order = $order_helper->get_fresh_order( $order );
+								$order = $order_helper->get_uncached_order( $order ) ?? $order;
 								if (
 									$order_helper->is_order_payment_settled( $order )
 									|| $gateway->is_payment_taken_at_stripe( $order, $intent_id_received )

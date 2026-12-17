@@ -94,7 +94,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		try {
 			$this->helper->record_failure_after_charge( $order );
 
-			$this->assertSame( $expected_status, $this->helper->get_fresh_order( $order )->get_status() );
+			$this->assertSame( $expected_status, $this->helper->get_uncached_order( $order )->get_status() );
 			$this->assertSame(
 				$expect_check,
 				as_has_scheduled_action( WC_Stripe_Order_Reconciliation::ORDER_HOOK, $check_args, WC_Stripe_Order_Reconciliation::GROUP )

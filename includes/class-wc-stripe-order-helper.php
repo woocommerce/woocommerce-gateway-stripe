@@ -1290,7 +1290,7 @@ class WC_Stripe_Order_Helper {
 			// The caller's copy was loaded before the charge, and a webhook may have paid the order
 			// before the caller took the payment lock. Writing pending from that copy would undo it.
 			// Callers must hold the lock, so nothing can pay the order between this read and the write.
-			$order = $this->get_fresh_order( $order );
+			$order = $this->get_uncached_order( $order ) ?? $order;
 		}
 
 		if ( $order->has_status( OrderStatus::FAILED ) ) {
@@ -1300,23 +1300,6 @@ class WC_Stripe_Order_Helper {
 		}
 
 		$order->add_order_note( $note );
-	}
-
-	/**
-	 * Reloads an order from storage, bypassing the copy cached in this request, so changes made by a concurrent request are visible.
-	 *
-	 * @since x.x.x
-	 * @param WC_Order $order The order to reload.
-	 * @return WC_Order The fresh order, or the given one if it could not be loaded.
-	 */
-	public function get_fresh_order( WC_Order $order ): WC_Order {
-		clean_post_cache( $order->get_id() );
-		if ( class_exists( \Automattic\WooCommerce\Caches\OrderCache::class ) ) {
-			wc_get_container()->get( \Automattic\WooCommerce\Caches\OrderCache::class )->remove( $order->get_id() );
-		}
-		$fresh_order = wc_get_order( $order->get_id() );
-
-		return $fresh_order instanceof WC_Order ? $fresh_order : $order;
 	}
 
 	/**
