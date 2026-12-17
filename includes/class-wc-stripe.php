@@ -110,7 +110,7 @@ class WC_Stripe {
 	/**
 	 * Webhook settings.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @var WC_Stripe_Webhook_Settings
 	 */
@@ -129,6 +129,15 @@ class WC_Stripe {
 	 * @var WC_Stripe_Order_Reconciliation|null
 	 */
 	private $order_reconciliation = null;
+
+	/**
+	 * Request-scoped checkout state. Use {@see get_checkout_state()} to access it.
+	 *
+	 * @since 11.3.0
+	 *
+	 * @var WC_Stripe_Checkout_State|null
+	 */
+	private ?WC_Stripe_Checkout_State $checkout_state = null;
 
 	/**
 	 * Private clone method to prevent cloning of the instance of the
@@ -320,7 +329,7 @@ class WC_Stripe {
 			require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-stripe-settings-controller.php';
 
 			$area = isset( $_GET['area'] ) ? sanitize_key( wp_unslash( $_GET['area'] ) ) : '';
-			if ( in_array( $area, [ 'express_checkout', 'payment_requests' ], true ) ) {
+			if ( in_array( $area, [ 'express_checkout', 'payment_requests', 'apple_pay', 'google_pay' ], true ) ) {
 				require_once WC_STRIPE_PLUGIN_PATH . '/includes/admin/class-wc-stripe-express-checkout-controller.php';
 				if ( self::$instance === $this ) {
 					new WC_Stripe_Express_Checkout_Controller();
@@ -540,7 +549,7 @@ class WC_Stripe {
 	/**
 	 * Records a Tracks event for a change of the installed plugin version, including downgrades.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param mixed $previous_version The previously stored `wc_stripe_version` option value.
 	 * @return void
@@ -1191,6 +1200,21 @@ class WC_Stripe {
 		}
 
 		return $this->stripe_gateway;
+	}
+
+	/**
+	 * Returns the checkout state for the current request.
+	 *
+	 * @since 11.3.0
+	 *
+	 * @return WC_Stripe_Checkout_State
+	 */
+	public function get_checkout_state(): WC_Stripe_Checkout_State {
+		if ( null === $this->checkout_state ) {
+			$this->checkout_state = new WC_Stripe_Checkout_State();
+		}
+
+		return $this->checkout_state;
 	}
 
 	/**

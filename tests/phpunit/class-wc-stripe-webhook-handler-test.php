@@ -1874,17 +1874,18 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * When a completed Checkout Session's PaymentIntent has no charge yet, settlement must defer
-	 * instead of fataling on `$charge->is_webhook_response = true`, and must leave the
-	 * save-payment-method flag in place so the retry can save the SEPA mandate from the charge.
+	 * When a completed Checkout Session's PaymentIntent can't be fetched or has no charge yet, settlement
+	 * must defer instead of fataling on `$charge->is_webhook_response = true` or giving up, and must leave
+	 * the save-payment-method flag in place so the retry can save the SEPA mandate from the charge.
 	 *
 	 * @dataProvider provide_missing_charge_values
 	 *
 	 * @param mixed $missing_charge What get_latest_charge_from_intent() returns when there is no charge.
+	 * @param bool  $intent_found   Whether get_intent_from_order() finds the PaymentIntent.
 	 * @return void
 	 */
-	public function test_handle_checkout_session_success_defers_when_charge_missing( $missing_charge ): void {
-		$checkout_session_id = 'cs_test_missing_charge_' . gettype( $missing_charge );
+	public function test_handle_checkout_session_success_defers_when_charge_missing( $missing_charge, bool $intent_found = true ): void {
+		$checkout_session_id = 'cs_test_missing_charge_' . gettype( $missing_charge ) . ( $intent_found ? '' : '_no_intent' );
 		$intent_id           = 'pi_test_missing_charge';
 		$order_helper        = WC_Stripe_Order_Helper::get_instance();
 
@@ -1952,19 +1953,18 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 			->onlyMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'process_response' ] )
 			->getMock();
 
-		$handler->method( 'get_intent_from_order' )
-			->willReturn(
-				(object) array_merge(
-					self::MOCK_PAYMENT_INTENT,
-					[
-						'id'             => $intent_id,
-						'payment_method' => (object) [
-							'id'   => 'pm_test_ideal',
-							'type' => WC_Stripe_Payment_Methods::IDEAL,
-						],
-					]
-				)
-			);
+		$intent = (object) array_merge(
+			self::MOCK_PAYMENT_INTENT,
+			[
+				'id'             => $intent_id,
+				'payment_method' => (object) [
+					'id'   => 'pm_test_ideal',
+					'type' => WC_Stripe_Payment_Methods::IDEAL,
+				],
+			]
+		);
+		// get_intent_from_order() returns false when Stripe answers the lookup with an error.
+		$handler->method( 'get_intent_from_order' )->willReturn( $intent_found ? $intent : false );
 		$handler->method( 'get_latest_charge_from_intent' )->willReturn( $missing_charge );
 		$handler->expects( $this->never() )->method( 'process_response' );
 
@@ -1991,23 +1991,27 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	 * `get_latest_charge_from_intent()` returns null when the intent has no charge, and an empty
 	 * string when `get_charge_object()` is given an empty charge ID.
 	 *
-	 * @return array<string, array{0: mixed}>
+	 * @return array<string, array{0: mixed, 1?: bool}>
 	 */
 	public function provide_missing_charge_values(): array {
 		return [
-			'null charge'         => [ null ],
-			'empty string charge' => [ '' ],
+			'null charge'          => [ null ],
+			'empty string charge'  => [ '' ],
+			'intent lookup failed' => [ null, false ],
 		];
 	}
 
 	/**
 	 * The Adaptive Pricing order note is recorded on the first pass, even when settlement defers
-	 * for a missing charge, and is not repeated when the retry settles the order.
+	 * for a failed intent lookup or a missing charge, and is not repeated when the retry settles the order.
 	 *
+	 * @dataProvider provide_first_pass_intent_lookup_fails
+	 *
+	 * @param bool $first_intent_lookup_fails Whether the first pass defers on the intent lookup rather than the charge.
 	 * @return void
 	 */
-	public function test_adaptive_pricing_note_added_once_across_missing_charge_retry(): void {
-		$checkout_session_id = 'cs_test_ap_note_once';
+	public function test_adaptive_pricing_note_added_once_across_missing_charge_retry( bool $first_intent_lookup_fails ): void {
+		$checkout_session_id = 'cs_test_ap_note_once' . ( $first_intent_lookup_fails ? '_no_intent' : '' );
 		$order_helper        = WC_Stripe_Order_Helper::get_instance();
 
 		$order = WC_Helper_Order::create_order();
@@ -2039,21 +2043,26 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 			->onlyMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'process_response' ] )
 			->getMock();
 
-		$handler->method( 'get_intent_from_order' )
-			->willReturn(
-				(object) array_merge(
-					self::MOCK_PAYMENT_INTENT,
-					[
-						'payment_method' => null,
-					]
-				)
-			);
-		$handler->method( 'get_latest_charge_from_intent' )
-			->willReturnOnConsecutiveCalls( null, (object) self::MOCK_PAYMENT_INTENT['charges']['data'][0] );
+		$intent = (object) array_merge(
+			self::MOCK_PAYMENT_INTENT,
+			[
+				'payment_method' => null,
+			]
+		);
+		$charge = (object) self::MOCK_PAYMENT_INTENT['charges']['data'][0];
+		if ( $first_intent_lookup_fails ) {
+			$handler->method( 'get_intent_from_order' )->willReturnOnConsecutiveCalls( false, $intent );
+			$handler->method( 'get_latest_charge_from_intent' )->willReturn( $charge );
+		} else {
+			$handler->method( 'get_intent_from_order' )->willReturn( $intent );
+			$handler->method( 'get_latest_charge_from_intent' )->willReturnOnConsecutiveCalls( null, $charge );
+		}
 		$handler->expects( $this->once() )->method( 'process_response' );
 
+		// One job re-queues the deferred event, the other backfills the intent metadata once the retry settles.
 		$mock_scheduler = $this->createMock( WC_Stripe_Action_Scheduler_Service::class );
-		$prop           = new ReflectionProperty( WC_Stripe_Webhook_Handler::class, 'action_scheduler_service' );
+		$mock_scheduler->expects( $this->exactly( 2 ) )->method( 'schedule_job' );
+		$prop = new ReflectionProperty( WC_Stripe_Webhook_Handler::class, 'action_scheduler_service' );
 		$prop->setAccessible( true );
 		$prop->setValue( $handler, $mock_scheduler );
 
@@ -2078,8 +2087,21 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Data provider for test_adaptive_pricing_note_added_once_across_missing_charge_retry.
+	 *
+	 * @return array<string, array{0: bool}>
+	 */
+	public function provide_first_pass_intent_lookup_fails(): array {
+		return [
+			'charge missing on first pass'      => [ false ],
+			'intent lookup fails on first pass' => [ true ],
+		];
+	}
+
+	/**
 	 * A deferred missing-charge retry must bump only the charge retry count, stop once that limit is
-	 * reached, and neither consume nor be blocked by the order lookup retry count.
+	 * reached, and neither consume nor be blocked by the order lookup retry count. The webhook action
+	 * waits while the event is re-queued, and fires once the retries give up.
 	 *
 	 * @dataProvider provide_missing_charge_deferred_retry_counts
 	 *
@@ -2184,6 +2206,8 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 
 		if ( $expect_requeue ) {
 			$this->assertSame( 0, $received );
+		} else {
+			$this->assertSame( 1, $received );
 		}
 
 		$this->assertTrue( wc_get_order( $order->get_id() )->has_status( OrderStatus::PENDING ) );
@@ -3634,6 +3658,82 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Test how many admin failed order emails a `payment_intent.payment_failed` event sends.
+	 *
+	 * @dataProvider provide_payment_intent_payment_failed_admin_email_expectations
+	 *
+	 * @param string $initial_status  Status the order is in when the webhook arrives.
+	 * @param int    $expected_emails Number of admin failed order emails expected.
+	 * @return void
+	 */
+	public function test_payment_intent_payment_failed_sends_admin_failed_order_email( string $initial_status, int $expected_emails ): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_status( $initial_status );
+		$order->save();
+
+		WC_Stripe_Order_Helper::set_instance( null );
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_upe_payment_type( $order, WC_Stripe_Payment_Methods::CARD );
+		$order->save_meta_data();
+
+		$failed_order_emails = 0;
+		$count_emails        = function ( $sent, $email_id ) use ( &$failed_order_emails ) {
+			if ( 'failed_order' === $email_id ) {
+				++$failed_order_emails;
+			}
+		};
+		add_action( 'woocommerce_email_sent', $count_emails, 10, 2 );
+
+		$notification = json_decode(
+			wp_json_encode(
+				[
+					'type' => 'payment_intent.payment_failed',
+					'data' => [
+						'object' => [
+							'object'               => 'payment_intent',
+							'amount'               => 5000,
+							'currency'             => 'usd',
+							'payment_method_types' => [ 'card' ],
+							'id'                   => 'pi_mock',
+							'charges'              => [
+								[
+									'metadata' => [
+										'order_id'  => $order->get_id(),
+										'order_key' => $order->get_order_key(),
+									],
+								],
+							],
+							'last_payment_error'   => [
+								'message' => 'Your card was declined.',
+							],
+						],
+					],
+				]
+			)
+		);
+
+		try {
+			$this->mock_webhook_handler->process_payment_intent( $notification );
+		} finally {
+			remove_action( 'woocommerce_email_sent', $count_emails, 10 );
+		}
+
+		$this->assertSame( OrderStatus::FAILED, wc_get_order( $order->get_id() )->get_status() );
+		$this->assertSame( $expected_emails, $failed_order_emails );
+	}
+
+	/**
+	 * Data provider for {@see test_payment_intent_payment_failed_sends_admin_failed_order_email()}.
+	 *
+	 * @return array
+	 */
+	public function provide_payment_intent_payment_failed_admin_email_expectations(): array {
+		return [
+			'pending order, webhook fails it' => [ OrderStatus::PENDING, 1 ],
+			'order already failed'            => [ OrderStatus::FAILED, 0 ],
+		];
+	}
+
+	/**
 	 * Test for `process_webhook_charge_succeeded`, that it is skipped for synchronous payment methods.
 	 *
 	 * @param string $payment_method_type The payment method type.
@@ -4042,6 +4142,160 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		}
 
 		$this->assert_order_has_note_matching( $expected_note, $order->get_id() );
+	}
+
+	/**
+	 * A failed or canceled refund must not undo the outcome of a dispute or release a dispute/review hold.
+	 *
+	 * @param string $order_status                Order status when the refund update arrives.
+	 * @param bool   $order_status_final          Whether a closed dispute has made the status final.
+	 * @param string $status_before_hold          Stored pre-hold status, or an empty string when there is none.
+	 * @param string $refund_status               Refund status in the notification.
+	 * @param string $failure_reason              Refund failure reason in the notification.
+	 * @param string $expected_status             Expected order status afterwards.
+	 * @param string $expected_status_before_hold Expected stored pre-hold status afterwards.
+	 * @return void
+	 *
+	 * @dataProvider provide_test_process_webhook_refund_updated_with_dispute_or_hold
+	 */
+	public function test_process_webhook_refund_updated_with_dispute_or_hold(
+		string $order_status,
+		bool $order_status_final,
+		string $status_before_hold,
+		string $refund_status,
+		string $failure_reason,
+		string $expected_status,
+		string $expected_status_before_hold
+	): void {
+		$refund_id = 'refund_123';
+		$charge_id = 'ch_123';
+
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( 'stripe' );
+		$order->set_transaction_id( $charge_id );
+		$order->set_status( $order_status );
+		if ( '' !== $status_before_hold ) {
+			$order->update_meta_data( '_stripe_status_before_hold', $status_before_hold );
+		}
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$order_helper->update_stripe_refund_id( $order, $refund_id );
+		if ( $order_status_final ) {
+			$order_helper->set_stripe_status_final( $order, true );
+		}
+		$order->save();
+
+		// WooCommerce already creates a full refund when the status becomes refunded.
+		if ( ! wc_get_order( $order->get_id() )->get_refunds() ) {
+			wc_create_refund(
+				[
+					'order_id' => $order->get_id(),
+					'amount'   => 10,
+				]
+			);
+		}
+
+		$notification = (object) [
+			'data' => (object) [
+				'object' => (object) [
+					'id'             => $refund_id,
+					'charge'         => $charge_id,
+					'amount'         => 1000,
+					'failure_reason' => $failure_reason,
+					'status'         => $refund_status,
+				],
+			],
+		];
+
+		$this->mock_webhook_handler
+			->expects( $this->once() )
+			->method( 'send_failed_refund_emails' );
+
+		$this->mock_webhook_handler->process_webhook_refund_updated( $notification );
+
+		$updated_order = wc_get_order( $order->get_id() );
+
+		$this->assertSame( $expected_status, $updated_order->get_status() );
+		$this->assertSame( $expected_status_before_hold, $updated_order->get_meta( '_stripe_status_before_hold' ) );
+		$this->assertSame( $refund_status, $updated_order->get_meta( '_stripe_refund_status' ) );
+		$this->assertSame( $failure_reason, $updated_order->get_meta( '_stripe_refund_failure_reason' ) );
+		$this->assertSame( 0.0, (float) $updated_order->get_total_refunded() );
+		$this->assert_order_has_note_matching(
+			'/Refund ' . $refund_status . ' for .* - Refund ID: ' . $refund_id . ' - Reason: /',
+			$order->get_id()
+		);
+	}
+
+	/**
+	 * Provider for `test_process_webhook_refund_updated_with_dispute_or_hold`.
+	 *
+	 * @return array
+	 */
+	public function provide_test_process_webhook_refund_updated_with_dispute_or_hold() {
+		return [
+			'lost dispute keeps the order failed'                  => [
+				'order status'                => OrderStatus::FAILED,
+				'order status final'          => true,
+				'status before hold'          => OrderStatus::REFUNDED,
+				'refund status'               => 'failed',
+				'failure reason'              => 'charge_for_pending_refund_disputed',
+				'expected status'             => OrderStatus::FAILED,
+				'expected status before hold' => OrderStatus::REFUNDED,
+			],
+			'won dispute reverts the refund that failed'           => [
+				'order status'                => OrderStatus::REFUNDED,
+				'order status final'          => true,
+				'status before hold'          => OrderStatus::REFUNDED,
+				'refund status'               => 'failed',
+				'failure reason'              => 'charge_for_pending_refund_disputed',
+				'expected status'             => OrderStatus::PROCESSING,
+				'expected status before hold' => OrderStatus::REFUNDED,
+			],
+			'later refund after a won dispute still reverts'       => [
+				'order status'                => OrderStatus::REFUNDED,
+				'order status final'          => true,
+				'status before hold'          => OrderStatus::COMPLETED,
+				'refund status'               => 'failed',
+				'failure reason'              => 'expired_or_canceled_card',
+				'expected status'             => OrderStatus::PROCESSING,
+				'expected status before hold' => OrderStatus::COMPLETED,
+			],
+			'open dispute keeps the hold after a failed refund'    => [
+				'order status'                => OrderStatus::ON_HOLD,
+				'order status final'          => false,
+				'status before hold'          => OrderStatus::REFUNDED,
+				'refund status'               => 'failed',
+				'failure reason'              => 'charge_for_pending_refund_disputed',
+				'expected status'             => OrderStatus::ON_HOLD,
+				'expected status before hold' => OrderStatus::PROCESSING,
+			],
+			'open dispute keeps the hold after a canceled refund'  => [
+				'order status'                => OrderStatus::ON_HOLD,
+				'order status final'          => false,
+				'status before hold'          => OrderStatus::REFUNDED,
+				'refund status'               => 'canceled',
+				'failure reason'              => 'charge_for_pending_refund_disputed',
+				'expected status'             => OrderStatus::ON_HOLD,
+				'expected status before hold' => OrderStatus::PROCESSING,
+			],
+			'hold keeps a pre-hold status that was not a refund'   => [
+				'order status'                => OrderStatus::ON_HOLD,
+				'order status final'          => false,
+				'status before hold'          => OrderStatus::COMPLETED,
+				'refund status'               => 'failed',
+				'failure reason'              => 'charge_for_pending_refund_disputed',
+				'expected status'             => OrderStatus::ON_HOLD,
+				'expected status before hold' => OrderStatus::COMPLETED,
+			],
+			'no dispute or hold still reverts the refunded status' => [
+				'order status'                => OrderStatus::REFUNDED,
+				'order status final'          => false,
+				'status before hold'          => '',
+				'refund status'               => 'failed',
+				'failure reason'              => 'charge_for_pending_refund_disputed',
+				'expected status'             => OrderStatus::PROCESSING,
+				'expected status before hold' => '',
+			],
+		];
 	}
 
 	/**

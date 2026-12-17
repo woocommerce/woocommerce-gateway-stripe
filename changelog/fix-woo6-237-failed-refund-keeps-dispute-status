@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Keep an order's disputed or on-hold status when its refund fails, instead of marking the order as paid again

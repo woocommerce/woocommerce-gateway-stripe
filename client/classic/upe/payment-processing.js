@@ -41,6 +41,7 @@ import {
 } from 'wcstripe/stripe-utils/constants';
 import { handleDisplayOfPaymentInstructions } from 'wcstripe/optimized-checkout/handle-display-of-payment-instructions';
 import { handleDisplayOfSavingCheckbox } from 'wcstripe/optimized-checkout/handle-display-of-saving-checkbox';
+import { getAlreadyPaidOrderUrl } from 'wcstripe/stripe-utils/get-already-paid-order-url';
 
 export {
 	confirmVoucherPayment,
@@ -180,6 +181,12 @@ export async function maybeUpdateAdaptivePricingCheckoutSession() {
 	}
 
 	const generation = ++adaptivePricingSyncGeneration;
+	// WooCommerce's expired-session response removes the form, so there is nothing to resync.
+	// Checked after the bump so an in-flight resync is discarded too.
+	if ( ! document.querySelector( 'form.checkout' ) ) {
+		return;
+	}
+
 	const nativeSession = getNativeCheckoutSessionData();
 	// Only an element that actually holds a session can go stale. A store that fell back to
 	// standard elements has nothing to resync, so it must not be warned about a stale total.
@@ -1331,6 +1338,19 @@ export const processPayment = (
 				}
 
 				const { actions } = loadActionsResult;
+
+				// Validate payment details before creating the order.
+				const validationResult = await actions.validateElements();
+
+				if ( validationResult.type === 'error' ) {
+					throw new Error(
+						__(
+							'Your payment information is incomplete.',
+							'woocommerce-gateway-stripe'
+						)
+					);
+				}
+
 				const session = await actions.getSession();
 
 				// Get the session ID stored during mount.
@@ -1412,6 +1432,15 @@ export const processPayment = (
 				const confirmResult = await actions.confirm( confirmArgs );
 
 				if ( confirmResult.type === 'error' ) {
+					const alreadyPaidOrderUrl = await getAlreadyPaidOrderUrl(
+						checkoutResponse.redirect,
+						jQueryForm.find( '#billing_email' ).val()
+					);
+					if ( alreadyPaidOrderUrl ) {
+						navigateTo( alreadyPaidOrderUrl );
+						return;
+					}
+
 					throw new Error(
 						confirmResult.error?.message ??
 							__(

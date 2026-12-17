@@ -172,7 +172,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 * Constructor.
 	 *
 	 * @since 4.0.0
-	 * @since x.x.x Added the $event_reconciler parameter.
+	 * @since 11.3.0 Added the $event_reconciler parameter.
 	 * @version 5.0.0
 	 *
 	 * @param WC_Stripe_Event_Reconciler|null $event_reconciler Event reconciler. Defaults to a new instance.
@@ -476,7 +476,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 *
 	 * @see https://docs.stripe.com/webhooks?verify=verify-manually#verify-manually
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @param mixed $signature_header The raw header value.
 	 * @return array{timestamp: int, signatures: string[]}|null Null when the header has no usable timestamp or no `v1` signature.
 	 */
@@ -728,7 +728,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 		/**
 		 * Decide whether to send a failed order email when a dispute is received.
 		 *
-		 * @since x.x.x
+		 * @since 11.3.0
 		 *
 		 * @param bool $should_send_email Whether we should send the failed order email. Default is false.
 		 * @param int  $order_id          The order ID.
@@ -1271,9 +1271,21 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 						$status_before_refund = apply_filters( 'woocommerce_payment_complete_order_status', $default_status, $order->get_id(), $order );
 					}
 
-					// If the order has the same status before refund, just add a note.
-					if ( $order->has_status( $status_before_refund ) ) {
+					$is_lost_dispute = $order_helper->is_stripe_status_final( $order ) && $order->has_status( OrderStatus::FAILED );
+					if ( $is_lost_dispute || $order->has_status( $status_before_refund ) ) {
+						// A lost dispute already returned the funds, so the failed refund must not make the order paid again.
 						$order->add_order_note( $note );
+						$order->save();
+					} elseif ( $order->has_status( OrderStatus::ON_HOLD ) ) {
+						// An on-hold order is waiting on something this refund doesn't settle (an open dispute or
+						// review, or a merchant's own hold), so the hold stays. If the hold was placed on a refunded
+						// order, releasing it would restore "refunded" for a refund that no longer exists, so point
+						// it at the pre-refund status instead.
+						if ( OrderStatus::REFUNDED === $this->get_stripe_order_status_before_hold( $order ) ) {
+							$this->set_stripe_order_status_before_hold( $order, $status_before_refund );
+						}
+						$order->add_order_note( $note );
+						$order->save();
 					} else {
 						$order->update_status( $status_before_refund, $note );
 					}
@@ -2735,7 +2747,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 *
 	 * The caller must hold the order payment lock while this method settles the session.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @internal Shared by the checkout.session.completed webhook and order reconciliation. Not part of
 	 *           the public API; it can change without notice.
 	 *
@@ -2744,7 +2756,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 * @param string      $api_version      API version of the webhook event, if any.
 	 * @param object|null $intent           The session's PaymentIntent, when the caller already fetched it.
 	 * @param object|null $charge           The intent's latest charge, when the caller already fetched it.
-	 * @return bool False when the PaymentIntent has no charge yet, so the caller can retry later; true otherwise.
+	 * @return bool False when the PaymentIntent can't be fetched or has no charge yet, so the caller can retry later; true otherwise.
 	 */
 	public function process_checkout_session_payment( WC_Order $order, object $checkout_session, string $api_version = '', ?object $intent = null, ?object $charge = null ): bool {
 		$session_id   = $checkout_session->id;
@@ -2844,9 +2856,12 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 
 		$intent = $intent ?? $this->get_intent_from_order( $order );
 
+		// Stripe error responses come back as false; some, like a rate limit, clear up, so let the caller retry
+		// within its limit. Outages and timeouts throw instead and are handled by the caller's catch.
 		if ( ! $intent ) {
 			WC_Stripe_Logger::error( 'Could not find intent for order: ' . $order->get_id() );
-			return true;
+			$order->save();
+			return false;
 		}
 
 		$payment_method    = $intent->payment_method;
@@ -2933,13 +2948,13 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	}
 
 	/**
-	 * Re-queues a Checkout Session event until its PaymentIntent has a charge, up to a limit.
+	 * Re-queues a Checkout Session event until its PaymentIntent can be fetched and has a charge, up to a limit.
 	 *
 	 * @param object   $notification       The Checkout Session event.
 	 * @param string   $session_id         ID of the Checkout Session.
 	 * @param WC_Order $order              Order linked to the session.
 	 * @param int      $retry_count        Order lookup retries used so far, carried over to the retry.
-	 * @param int      $charge_retry_count Missing-charge retries used so far.
+	 * @param int      $charge_retry_count Missing intent or charge retries used so far.
 	 * @return bool True when the event was re-queued, false when the retries ran out.
 	 */
 	private function defer_checkout_session_until_charge( object $notification, string $session_id, WC_Order $order, int $retry_count, int $charge_retry_count ): bool {
@@ -2950,10 +2965,10 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 			'charge_retry_count' => $charge_retry_count,
 		];
 
-		WC_Stripe_Logger::info( 'Checkout session settlement deferred: no charge on PaymentIntent yet.', $log_context );
+		WC_Stripe_Logger::info( 'Checkout session settlement deferred: PaymentIntent could not be fetched or has no charge yet.', $log_context );
 
 		if ( $charge_retry_count >= self::CHECKOUT_SESSION_CHARGE_FETCH_MAX_RETRIES ) {
-			WC_Stripe_Logger::error( 'Checkout session settlement skipped: PaymentIntent still has no charge after retries.', $log_context );
+			WC_Stripe_Logger::error( 'Checkout session settlement skipped: PaymentIntent still could not be fetched or has no charge after retries.', $log_context );
 			return false;
 		}
 
@@ -2972,7 +2987,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Settle a PaymentIntent found by reconciliation using the same pre-order lifecycle as a webhook.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @internal Used by order reconciliation. Not part of the public API; it can change without notice.
 	 *
 	 * Unlike Checkout Sessions, nothing else compares a PaymentIntent payment with the order before settling
@@ -3068,7 +3083,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 * waiting for the PaymentIntent charge), so a meta flag keeps the note from repeating. The
 	 * flag is saved immediately so it stays in step with the note on every early return.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order $order               The order the session settled.
 	 * @param mixed    $presentment_details The Checkout Session's presentment_details, if any.

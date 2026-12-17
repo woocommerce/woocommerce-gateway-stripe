@@ -18,6 +18,25 @@ if ( ! class_exists( 'WC_Stripe_Connect' ) ) {
 		private $api;
 
 		/**
+		 * Scope settings listeners to the site whose credentials are being rotated.
+		 *
+		 * @since x.x.x
+		 * @var int|null
+		 */
+		private static $refreshing_blog_id = null;
+
+		/**
+		 * Identifies credential rotation even when refresh_connection() is called outside Action Scheduler.
+		 *
+		 * @since x.x.x
+		 * @internal
+		 * @return bool
+		 */
+		public static function is_refreshing_connection(): bool {
+			return get_current_blog_id() === self::$refreshing_blog_id;
+		}
+
+		/**
 		 * Constructor.
 		 *
 		 * @param WC_Stripe_Connect_API $api stripe connect api.
@@ -533,7 +552,7 @@ if ( ! class_exists( 'WC_Stripe_Connect' ) ) {
 		 * Local disconnection can proceed on failure, but the caller must surface any
 		 * unconfirmed revocations before the credentials needed to retry are cleared.
 		 *
-		 * @since x.x.x
+		 * @since 11.3.0
 		 *
 		 * @return array<string, bool> Whether revocation was confirmed for the current Connect mode.
 		 */
@@ -658,7 +677,7 @@ if ( ! class_exists( 'WC_Stripe_Connect' ) ) {
 
 			$response = $this->api->refresh_stripe_app_oauth_keys( $refresh_token, $mode );
 			if ( ! is_wp_error( $response ) ) {
-				$response = $this->save_stripe_keys( $response, 'app', $mode );
+				$response = $this->save_refreshed_stripe_keys( $response, $mode );
 			}
 
 			if ( is_wp_error( $response ) ) {
@@ -681,8 +700,75 @@ if ( ! class_exists( 'WC_Stripe_Connect' ) ) {
 				}
 			}
 
-			// save_stripe_keys() schedules a connection_refresh after saving the keys,
+			// save_refreshed_stripe_keys() schedules a connection_refresh after saving the keys,
 			// we don't need to do it explicitly here.
+		}
+
+		/**
+		 * Token rotation must not change merchant preferences or replace webhook endpoints.
+		 *
+		 * @since x.x.x
+		 * @param mixed  $result Refresh response from the Connect server.
+		 * @param string $mode Connection mode.
+		 * @return stdClass|WP_Error
+		 */
+		private function save_refreshed_stripe_keys( $result, string $mode ) {
+			if ( ! $result instanceof stdClass ) {
+				return new WP_Error( 'invalid_credentials', 'Invalid credentials received from WooCommerce Connect server' );
+			}
+
+			$credential_fields = [
+				'publishable_key' => 'publishableKey',
+				'secret_key'      => 'secretKey',
+				'refresh_token'   => 'refreshToken',
+			];
+			foreach ( $credential_fields as $field ) {
+				if ( ! isset( $result->$field ) || ! is_string( $result->$field ) || '' === $result->$field ) {
+					return new WP_Error( 'invalid_credentials', 'Invalid credentials received from WooCommerce Connect server' );
+				}
+			}
+
+			$prefix = 'test' === $mode ? 'test_' : '';
+			// The token exchange can be slow; preserve settings saved while it was in flight.
+			$settings           = WC_Stripe_Helper::get_stripe_settings();
+			$webhook_data       = $settings[ $prefix . 'webhook_data' ] ?? null;
+			$current_secret_key = $settings[ $prefix . 'secret_key' ] ?? '';
+			if ( is_array( $webhook_data ) && ( $webhook_data['secret'] ?? null ) === $current_secret_key ) {
+				// Status checks must use the rotated key. A differing key may belong to an old account awaiting cleanup.
+				unset( $settings[ $prefix . 'webhook_data' ]['secret'] );
+			}
+			foreach ( $credential_fields as $setting => $field ) {
+				$settings[ $prefix . $setting ] = $result->$field;
+			}
+
+			WC_Stripe_Database_Cache::delete( WC_Stripe_API::INVALID_API_KEY_ERROR_COUNT_CACHE_KEY );
+			$previous_refreshing_blog_id = self::$refreshing_blog_id;
+			self::$refreshing_blog_id    = get_current_blog_id();
+			try {
+				WC_Stripe::get_instance()->update_settings( $settings );
+			} finally {
+				self::$refreshing_blog_id = $previous_refreshing_blog_id;
+				WC_Stripe_API::set_secret_key( '' );
+			}
+
+			update_option( 'wc_stripe_' . $prefix . 'oauth_updated_at', time() );
+			update_option( 'wc_stripe_' . $prefix . 'oauth_failed_attempts', 0 );
+			update_option( 'wc_stripe_' . $prefix . 'oauth_last_failed_at', '' );
+			$this->clear_caches_after_key_update();
+			$this->schedule_connection_refresh();
+
+			if ( WC_Stripe_Helper::is_verbose_debug_mode_enabled() ) {
+				WC_Stripe_Logger::debug(
+					'OAuth: Refreshed account keys',
+					[
+						'current_stripe_api_key' => WC_Stripe_API::get_masked_secret_key(),
+						'connect_mode'           => $mode,
+						'connect_type'           => 'app',
+					]
+				);
+			}
+
+			return $result;
 		}
 
 		/**
