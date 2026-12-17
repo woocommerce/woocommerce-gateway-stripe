@@ -1128,6 +1128,10 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 
 		$payment_intent_id = WC_Stripe_Order_Helper::get_instance()->get_stripe_intent_id( $order );
 
+		if ( ! $payment_intent_id ) {
+			return;
+		}
+
 		$payment_intent = WC_Stripe_API::retrieve( 'payment_intents/' . rawurlencode( $payment_intent_id ) . '?expand[]=latest_charge' );
 
 		if ( ! $payment_intent ) {
