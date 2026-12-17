@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Keep the customer's default saved card preselected in the Checkout block on WooCommerce 11.4 and later
