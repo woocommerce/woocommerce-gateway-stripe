@@ -398,8 +398,8 @@ class WC_Stripe_Express_Checkout_Element {
 			$items[] = $item;
 		}
 
-		$data['order']          = $order->get_id();
-		$data['orderDetails']   = [
+		$data['order']        = $order->get_id();
+		$data['orderDetails'] = [
 			'orderKey'        => $order->get_order_key(),
 			'billingEmail'    => $order->get_billing_email(),
 			'billingPhone'    => $order->get_billing_phone(),

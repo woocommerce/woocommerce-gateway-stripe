@@ -737,6 +737,7 @@ export default class WCStripeAPI {
 				: orderDetails.shippingAddress,
 		};
 
+		// Omit shipping_address when neither saved address has a country so WooCommerce can fall back to the wallet billing address.
 		if ( orderDetails.needsShipping && ! shippingAddress?.country ) {
 			delete payload.shipping_address;
 		}
