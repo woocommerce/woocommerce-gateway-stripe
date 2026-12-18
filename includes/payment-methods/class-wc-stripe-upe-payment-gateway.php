@@ -488,7 +488,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		WC_Stripe_Helper::register_stripe_js();
 		wp_enqueue_script( 'stripe' );
 
-		$this->enqueue_bnpl_scripts();
+		$this->enqueue_payment_method_messaging_script();
 
 		if ( $this->should_skip_full_payment_scripts() ) {
 			return;
@@ -569,7 +569,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	 *
 	 * @return void
 	 */
-	public function enqueue_bnpl_scripts() {
+	public function enqueue_payment_method_messaging_script() {
 		$enabled_payment_methods = array_filter( $this->get_upe_enabled_payment_method_ids(), [ $this, 'is_enabled_at_checkout' ] );
 
 		$enabled_bnpl_payment_methods = array_values(
