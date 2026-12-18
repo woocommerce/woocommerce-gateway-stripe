@@ -1116,9 +1116,10 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 				$order->save();
 			}
 
-			$refund_id  = $order_helper->get_stripe_refund_id( $order );
-			$currency   = $order->get_currency();
-			$raw_amount = $refund_object->amount;
+			$latest_refund_id = $order_helper->get_stripe_refund_id( $order );
+			$stripe_refund_id = $refund_object->id;
+			$currency         = $order->get_currency();
+			$raw_amount       = $refund_object->amount;
 
 			if ( ! in_array( strtoupper( $currency ), WC_Stripe_Currency_Code::NO_DECIMAL_CURRENCY_CODES, true ) ) {
 				$raw_amount /= 100;
@@ -1139,16 +1140,17 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 				return;
 			}
 
-			if ( $order_helper->lock_order_refund( $order ) ) {
-				return;
-			}
-
-			// If the refund ID matches, don't continue to prevent double refunding.
-			if ( $refund_object->id === $refund_id ) {
+			// Stripe delivers events at least once, and the parent meta only tracks the latest refund.
+			// Checked before locking so a skipped duplicate never blocks the next refund event.
+			if ( $stripe_refund_id === $latest_refund_id || $order_helper->get_refund_by_stripe_refund_id( $order, $stripe_refund_id ) ) {
 				return;
 			}
 
 			if ( $charge ) {
+				if ( $order_helper->lock_order_refund( $order ) ) {
+					return;
+				}
+
 				$reason = __( 'Refunded via Stripe Dashboard', 'woocommerce-gateway-stripe' );
 
 				$this->set_stripe_order_status_before_refund( $order, $order->get_status() );
@@ -1161,8 +1163,6 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 						'reason'   => $reason,
 					]
 				);
-
-				$stripe_refund_id = $refund_object->id;
 
 				if ( is_wp_error( $refund ) ) {
 					WC_Stripe_Logger::error( 'Error creating refund for order: ' . $order_id, [ 'error_message' => $refund->get_error_message() ] );
@@ -1208,7 +1208,6 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 		$order_helper = WC_Stripe_Order_Helper::get_instance();
 		if ( $order_helper->is_stripe_gateway_order( $order ) ) {
 			$charge     = $order->get_transaction_id();
-			$refund_id  = $order_helper->get_stripe_refund_id( $order );
 			$currency   = $order->get_currency();
 			$raw_amount = $refund_object->amount;
 
@@ -1218,81 +1217,89 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 
 			$amount = wc_price( $raw_amount, [ 'currency' => $currency ] );
 
-			// If the refund IDs do not match stop.
-			if ( $refund_object->id !== $refund_id ) {
+			if ( ! $charge ) {
 				return;
 			}
 
-			if ( $charge ) {
-				$refunds = wc_get_orders(
-					[
-						'limit'  => 1,
-						'parent' => $order_id,
-					]
-				);
-
-				if ( empty( $refunds ) ) {
-					// No existing refunds nothing to update.
-					return;
-				}
-
-				$refund = $refunds[0];
-
-				if ( in_array( $refund_object->status, [ 'failed', 'canceled' ], true ) ) {
-					if ( isset( $refund_object->failure_balance_transaction ) ) {
-						$this->update_fees( $order, $refund_object->failure_balance_transaction );
-					}
-					$refund->delete( true );
-					do_action( 'woocommerce_refund_deleted', $refund_id, $order_id );
-
-					$order_helper->update_stripe_refund_status( $order, $refund_object->status );
-
-					$friendly_failure_reason = WC_Stripe_Helper::get_refund_reason_description( $refund_object->failure_reason );
-					if ( 'failed' === $refund_object->status ) {
-						/* translators: 1) amount (including currency symbol) 2) transaction id 3) refund failure code */
-						$note = sprintf( __( 'Refund failed for %1$s - Refund ID: %2$s - Reason: %3$s', 'woocommerce-gateway-stripe' ), $amount, $refund_object->id, $friendly_failure_reason );
-					} else {
-						/* translators: 1) amount (including currency symbol) 2) transaction id 3) refund failure code */
-						$note = sprintf( __( 'Refund canceled for %1$s - Refund ID: %2$s - Reason: %3$s', 'woocommerce-gateway-stripe' ), $amount, $refund_object->id, $friendly_failure_reason );
-					}
-
-					// Store the raw failure reason
-					if ( isset( $refund_object->failure_reason ) ) {
-						$order_helper->update_stripe_refund_failure_reason( $order, $refund_object->failure_reason );
-					} else {
-						$order_helper->delete_stripe_refund_failure_reason( $order );
-					}
-
-					// Revert to previous status
-					$status_before_refund            = $this->get_stripe_order_status_before_refund( $order );
-					$valid_payment_complete_statuses = apply_filters( 'woocommerce_valid_order_statuses_for_payment_complete', [ OrderStatus::ON_HOLD, OrderStatus::PENDING, OrderStatus::FAILED, OrderStatus::CANCELLED ], $order );
-					if ( ! in_array( $status_before_refund, $valid_payment_complete_statuses, true ) ) {
-						$default_status       = $order->needs_processing() ? OrderStatus::PROCESSING : OrderStatus::COMPLETED;
-						$status_before_refund = apply_filters( 'woocommerce_payment_complete_order_status', $default_status, $order->get_id(), $order );
-					}
-
-					$is_lost_dispute = $order_helper->is_stripe_status_final( $order ) && $order->has_status( OrderStatus::FAILED );
-					if ( $is_lost_dispute || $order->has_status( $status_before_refund ) ) {
-						// A lost dispute already returned the funds, so the failed refund must not make the order paid again.
-						$order->add_order_note( $note );
-						$order->save();
-					} elseif ( $order->has_status( OrderStatus::ON_HOLD ) ) {
-						// An on-hold order is waiting on something this refund doesn't settle (an open dispute or
-						// review, or a merchant's own hold), so the hold stays. If the hold was placed on a refunded
-						// order, releasing it would restore "refunded" for a refund that no longer exists, so point
-						// it at the pre-refund status instead.
-						if ( OrderStatus::REFUNDED === $this->get_stripe_order_status_before_hold( $order ) ) {
-							$this->set_stripe_order_status_before_hold( $order, $status_before_refund );
-						}
-						$order->add_order_note( $note );
-						$order->save();
-					} else {
-						$order->update_status( $status_before_refund, $note );
-					}
-
-					$this->send_failed_refund_emails( $order );
-				}
+			if ( ! in_array( $refund_object->status, [ 'failed', 'canceled' ], true ) ) {
+				return;
 			}
+
+			$stripe_refund_id = $refund_object->id;
+			$refund           = $order_helper->get_refund_by_stripe_refund_id( $order, $stripe_refund_id );
+
+			// Only the record carrying this refund's ID is ever removed. Without one, the failure
+			// was either handled already or belongs to a record created before 10.9.0, which
+			// carries no ID, and the two cannot be told apart.
+			if ( ! $refund ) {
+				// A record without an ID may be this refund's, and WooCommerce still counts it as refunded.
+				// When every record carries an ID, none of them is this refund's.
+				if ( count( $order->get_refunds() ) > count( $order_helper->get_refunds_with_stripe_refund_ids( $order ) ) ) {
+					WC_Stripe_Logger::error( "Refund {$stripe_refund_id} for order {$order_id} failed or was canceled, but no refund record carries its ID. A refund record without a Stripe refund ID may need to be removed manually." );
+				} else {
+					WC_Stripe_Logger::debug( "No refund record to update for failed refund {$stripe_refund_id} on order {$order_id}" );
+				}
+
+				return;
+			}
+
+			if ( isset( $refund_object->failure_balance_transaction ) ) {
+				$this->update_fees( $order, $refund_object->failure_balance_transaction );
+			}
+
+			$refund->delete( true );
+			do_action( 'woocommerce_refund_deleted', $stripe_refund_id, $order_id );
+
+			$order_helper->update_stripe_refund_status( $order, $refund_object->status );
+
+			$friendly_failure_reason = WC_Stripe_Helper::get_refund_reason_description( $refund_object->failure_reason );
+			if ( 'failed' === $refund_object->status ) {
+				/* translators: 1) amount (including currency symbol) 2) transaction id 3) refund failure code */
+				$note = sprintf( __( 'Refund failed for %1$s - Refund ID: %2$s - Reason: %3$s', 'woocommerce-gateway-stripe' ), $amount, $refund_object->id, $friendly_failure_reason );
+			} else {
+				/* translators: 1) amount (including currency symbol) 2) transaction id 3) refund failure code */
+				$note = sprintf( __( 'Refund canceled for %1$s - Refund ID: %2$s - Reason: %3$s', 'woocommerce-gateway-stripe' ), $amount, $refund_object->id, $friendly_failure_reason );
+			}
+
+			// Store the raw failure reason
+			if ( isset( $refund_object->failure_reason ) ) {
+				$order_helper->update_stripe_refund_failure_reason( $order, $refund_object->failure_reason );
+			} else {
+				$order_helper->delete_stripe_refund_failure_reason( $order );
+			}
+
+			// A note alone does not save the order, so the refund status and failure reason would
+			// be lost whenever the order status stays the same.
+			$order->save_meta_data();
+
+			// Revert to previous status
+			$status_before_refund            = $this->get_stripe_order_status_before_refund( $order );
+			$valid_payment_complete_statuses = apply_filters( 'woocommerce_valid_order_statuses_for_payment_complete', [ OrderStatus::ON_HOLD, OrderStatus::PENDING, OrderStatus::FAILED, OrderStatus::CANCELLED ], $order );
+			if ( ! in_array( $status_before_refund, $valid_payment_complete_statuses, true ) ) {
+				$default_status       = $order->needs_processing() ? OrderStatus::PROCESSING : OrderStatus::COMPLETED;
+				$status_before_refund = apply_filters( 'woocommerce_payment_complete_order_status', $default_status, $order->get_id(), $order );
+			}
+
+			$is_lost_dispute = $order_helper->is_stripe_status_final( $order ) && $order->has_status( OrderStatus::FAILED );
+			if ( $is_lost_dispute || $order->has_status( $status_before_refund ) ) {
+				// A lost dispute already returned the funds, so the failed refund must not make the order paid again.
+				$order->add_order_note( $note );
+				$order->save();
+			} elseif ( $order->has_status( OrderStatus::ON_HOLD ) ) {
+				// An on-hold order is waiting on something this refund doesn't settle (an open dispute or
+				// review, or a merchant's own hold), so the hold stays. If the hold was placed on a refunded
+				// order, releasing it would restore "refunded" for a refund that no longer exists, so point
+				// it at the pre-refund status instead.
+				if ( OrderStatus::REFUNDED === $this->get_stripe_order_status_before_hold( $order ) ) {
+					$this->set_stripe_order_status_before_hold( $order, $status_before_refund );
+				}
+				$order->add_order_note( $note );
+				$order->save();
+			} else {
+				$order->update_status( $status_before_refund, $note );
+			}
+
+			$this->send_failed_refund_emails( $order );
 		}
 	}
 
