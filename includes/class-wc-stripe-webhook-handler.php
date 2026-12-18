@@ -266,10 +266,10 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 
 			WC_Stripe_Webhook_State::set_last_error_reason( $validation_result );
 
-			// A webhook endpoint must return a 2xx HTTP status code to prevent future webhook
-			// delivery failures.
-			// @see https://docs.stripe.com/webhooks#acknowledge-events-immediately
-			status_header( 204 );
+			// Both modes share this URL, but only the active mode's secret is checked.
+			// Keep acknowledging inactive-mode events; reject other failures so Stripe retries them.
+			$is_inactive_mode_event = is_bool( $event->livemode ?? null ) && WC_Stripe_Mode::is_live() !== $event->livemode;
+			status_header( $is_inactive_mode_event ? 204 : 400 );
 			exit;
 		}
 
