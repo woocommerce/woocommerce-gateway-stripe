@@ -41,6 +41,14 @@ final class WC_Stripe_Duplicate_Payment_Prevention {
 	private const RECORD_PREFIX = 'paid_cart_';
 
 	/**
+	 * Snapshot used after checkout has emptied the cart or an async return has lost the session.
+	 *
+	 * @since x.x.x
+	 * @var string
+	 */
+	private const CHECKOUT_CONTEXT_META = '_stripe_duplicate_payment_context';
+
+	/**
 	 * Default detection window, in seconds.
 	 *
 	 * @var int
@@ -86,9 +94,8 @@ final class WC_Stripe_Duplicate_Payment_Prevention {
 	/**
 	 * Builds the key a resubmit of the same cart shares with the original attempt.
 	 *
-	 * Scoped by cart hash, billing email, and customer ID so a resubmit matches but a different
-	 * shopper's identical cart does not. Empty when the guard cannot apply (no window, cart hash,
-	 * or email).
+	 * Checkout snapshots exclude email and totals, which can change on a retry. Orders without a
+	 * snapshot retain their original key so async returns can still record and clear them.
 	 *
 	 * @param WC_Order $order The order being processed.
 	 * @return string The md5 cart key, or '' when the guard does not apply.
@@ -98,6 +105,11 @@ final class WC_Stripe_Duplicate_Payment_Prevention {
 			return '';
 		}
 
+		$context = $order->get_meta( self::CHECKOUT_CONTEXT_META );
+		if ( is_array( $context ) && isset( $context['key'] ) && is_string( $context['key'] ) && '' !== $context['key'] ) {
+			return $context['key'];
+		}
+
 		$cart_hash = (string) $order->get_cart_hash();
 		$email     = strtolower( trim( (string) $order->get_billing_email() ) );
 		if ( '' === $cart_hash || '' === $email ) {
@@ -105,6 +117,56 @@ final class WC_Stripe_Duplicate_Payment_Prevention {
 		}
 
 		return md5( $cart_hash . '|' . $email . '|' . (int) $order->get_customer_id() );
+	}
+
+	/**
+	 * Captures the identity of an order already verified to represent the live checkout cart.
+	 *
+	 * Cart item keys include variations and customizations but not calculated totals. Together with
+	 * quantities and a shopper identity, they match retries after email or pricing changes without
+	 * treating another guest's identical cart as the same purchase.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order $order The checkout order.
+	 * @param WC_Cart  $cart  The matching live cart.
+	 * @return string The cart key, or the original key when a snapshot cannot be built.
+	 */
+	public static function prepare_cart_key( WC_Order $order, WC_Cart $cart ): string {
+		if ( 0 === self::get_detection_window() ) {
+			return '';
+		}
+
+		$session = self::get_current_session_id();
+		$shopper = $order->get_customer_id() > 0 ? 'customer:' . $order->get_customer_id() : 'session:' . $session;
+		$items   = $cart->get_cart();
+		if ( ( 0 === (int) $order->get_customer_id() && '' === $session ) || ! is_array( $items ) || [] === $items ) {
+			return self::get_cart_key( $order );
+		}
+
+		$quantities = [];
+		foreach ( $items as $item_key => $item ) {
+			if ( ! is_string( $item_key ) || ! is_array( $item ) || ! isset( $item['quantity'] ) || ! is_numeric( $item['quantity'] ) || $item['quantity'] <= 0 ) {
+				return self::get_cart_key( $order );
+			}
+			$quantities[ $item_key ] = (string) (float) $item['quantity'];
+		}
+		ksort( $quantities );
+
+		$fingerprint = wp_json_encode( [ $shopper, $order->get_currency(), $quantities ] );
+		if ( false === $fingerprint ) {
+			return self::get_cart_key( $order );
+		}
+
+		$context = [
+			'key'     => md5( $fingerprint ),
+			'session' => $session,
+		];
+		if ( $context !== $order->get_meta( self::CHECKOUT_CONTEXT_META ) ) {
+			$order->update_meta_data( self::CHECKOUT_CONTEXT_META, $context );
+			$order->save_meta_data();
+		}
+
+		return $context['key'];
 	}
 
 	/**
@@ -173,10 +235,9 @@ final class WC_Stripe_Duplicate_Payment_Prevention {
 	/**
 	 * Whether the current request comes from the shopper who paid the recorded order for this cart.
 	 *
-	 * The cart key only holds the cart, email, and customer ID, so two guests with the same email
-	 * and cart share it. Redirecting a different guest to the paid order would show them its
-	 * details, so a guest must also be in the browser session that paid. A logged-in customer is
-	 * already scoped by customer ID.
+	 * Orders without a checkout snapshot can share a key across guest sessions. Redirecting a
+	 * different guest would expose the paid order's details, so require the paying session too.
+	 * A logged-in customer is already scoped by customer ID.
 	 *
 	 * @param WC_Order $order The order being processed.
 	 * @return bool
@@ -218,7 +279,7 @@ final class WC_Stripe_Duplicate_Payment_Prevention {
 	/**
 	 * Returns the WooCommerce session customer ID of the current request, or '' without a session.
 	 *
-	 * Webhooks and other server-side contexts have no session; their records then never match a guest.
+	 * Webhooks and other server-side contexts have no session; checkout snapshots retain its identity.
 	 *
 	 * @return string
 	 */
@@ -267,8 +328,8 @@ final class WC_Stripe_Duplicate_Payment_Prevention {
 	/**
 	 * Records that this cart produced a paid order.
 	 *
-	 * A no-op unless the order was charged or authorized. Safe on both the sync charge and the async
-	 * return; it reads the order's stored cart hash, not the live cart.
+	 * A no-op unless the order was charged or authorized. The order's stored identity also works
+	 * after the cart has been emptied and on sessionless async returns.
 	 *
 	 * @param WC_Order $order The order that was paid.
 	 * @return void
@@ -291,12 +352,17 @@ final class WC_Stripe_Duplicate_Payment_Prevention {
 			return;
 		}
 
+		$context = $order->get_meta( self::CHECKOUT_CONTEXT_META );
+		$session = is_array( $context ) && isset( $context['session'] ) && is_string( $context['session'] )
+			? $context['session']
+			: self::get_current_session_id();
+
 		WC_Stripe_Database_Cache::set(
 			self::RECORD_PREFIX . $cart_key,
 			[
 				'order_id' => $order->get_id(),
 				'paid_at'  => time(),
-				'session'  => self::get_current_session_id(),
+				'session'  => $session,
 			],
 			self::get_detection_window()
 		);
