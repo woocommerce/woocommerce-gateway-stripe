@@ -506,10 +506,11 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		}
 
 		WC_Stripe_Helper::register_checkout_settings_script();
+		$jquery_blockui_handle = WC_Stripe_Helper::maybe_register_jquery_blockui_script();
 		wp_register_script(
 			'wc-stripe-upe-classic',
 			WC_STRIPE_PLUGIN_URL . '/build/upe-classic.js',
-			array_merge( [ 'stripe', 'wc-checkout', 'jquery-blockui', 'wc-stripe-checkout-settings' ], $dependencies ),
+			array_merge( [ 'stripe', 'wc-checkout', $jquery_blockui_handle, 'wc-stripe-checkout-settings' ], $dependencies ),
 			$version,
 			true
 		);

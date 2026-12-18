@@ -222,10 +222,11 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 
 		$asset = $this->get_upe_blocks_asset();
 
+		$jquery_blockui_handle = WC_Stripe_Helper::maybe_register_jquery_blockui_script();
 		wp_register_script(
 			self::BLOCKS_SCRIPT_HANDLE,
 			WC_STRIPE_PLUGIN_URL . '/build/upe-blocks.js',
-			array_merge( [ 'stripe', 'jquery-blockui', 'wc-stripe-checkout-settings' ], $asset['dependencies'] ),
+			array_merge( [ 'stripe', $jquery_blockui_handle, 'wc-stripe-checkout-settings' ], $asset['dependencies'] ),
 			$asset['version'],
 			true
 		);

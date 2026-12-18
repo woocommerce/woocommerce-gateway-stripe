@@ -465,10 +465,11 @@ class WC_Stripe_Express_Checkout_Element {
 
 		WC_Stripe_Helper::register_stripe_js();
 		WC_Stripe_Helper::register_checkout_settings_script();
+		$jquery_blockui_handle = WC_Stripe_Helper::maybe_register_jquery_blockui_script();
 		wp_register_script(
 			'wc_stripe_express_checkout',
 			WC_STRIPE_PLUGIN_URL . '/build/express-checkout.js',
-			array_merge( [ 'jquery', 'stripe', 'jquery-blockui', 'wc-stripe-checkout-settings' ], $asset_data['dependencies'] ),
+			array_merge( [ 'jquery', 'stripe', $jquery_blockui_handle, 'wc-stripe-checkout-settings' ], $asset_data['dependencies'] ),
 			$asset_data['version'],
 			true
 		);

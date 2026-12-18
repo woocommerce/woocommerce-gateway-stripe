@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Fix a missing BlockUI dependency that could deactivate Stripe in the Cart and Checkout blocks

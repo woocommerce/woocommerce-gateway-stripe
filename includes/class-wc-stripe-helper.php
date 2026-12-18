@@ -100,6 +100,31 @@ class WC_Stripe_Helper {
 	}
 
 	/**
+	 * Ensure that the jQuery Block UI Javascript is registered.
+	 *
+	 * This secondary logic is needed because some blocks script checks run on
+	 * requests where WooCommerce doesn't register scripts.
+	 *
+	 * @since x.x.x
+	 * @return string Returns the registered script handle.
+	 */
+	public static function maybe_register_jquery_blockui_script(): string {
+		$handle = 'wc-jquery-blockui';
+
+		if ( ! wp_script_is( $handle, 'registered' ) ) {
+			$suffix = defined( 'SCRIPT_DEBUG' ) && SCRIPT_DEBUG ? '' : '.min';
+			$path   = 'assets/js/jquery-blockui/jquery.blockUI' . $suffix . '.js';
+			$url    = WC()->plugin_url() . '/' . $path;
+			$src    = apply_filters( 'woocommerce_get_asset_url', $url, $path );
+			$src    = is_string( $src ) && '' !== $src ? $src : $url;
+
+			wp_register_script( $handle, $src, [ 'jquery' ], WC_VERSION, [ 'strategy' => 'defer' ] );
+		}
+
+		return $handle;
+	}
+
+	/**
 	 * Validates a value against the expected Stripe object ID shape: `{prefix}_{token}`,
 	 * word characters only, at most 255 characters (Stripe's documented ceiling).
 	 *
