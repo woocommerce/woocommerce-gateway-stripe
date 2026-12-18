@@ -153,6 +153,7 @@ const PaymentRequestSection = () => {
 						>
 							<div className="express-checkout__checkbox">
 								<CheckboxControl
+									__nextHasNoMarginBottom
 									label={ wallet.label }
 									checked={ wallet.enabled }
 									onChange={ wallet.onChange }
@@ -220,6 +221,7 @@ const PaymentRequestSection = () => {
 					<li className="express-checkout has-icon-border">
 						<div className="express-checkout__checkbox loadable-checkbox label-hidden">
 							<CheckboxControl
+								__nextHasNoMarginBottom
 								label={ __(
 									'Link by Stripe Input',
 									'woocommerce-gateway-stripe'
@@ -295,6 +297,7 @@ const PaymentRequestSection = () => {
 						<li className="express-checkout has-icon-border">
 							<div className="express-checkout__checkbox">
 								<CheckboxControl
+									__nextHasNoMarginBottom
 									label={ __(
 										'Amazon Pay Input',
 										'woocommerce-gateway-stripe'
