@@ -488,58 +488,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		WC_Stripe_Helper::register_stripe_js();
 		wp_enqueue_script( 'stripe' );
 
-		if ( is_product() ) {
-			$product = wc_get_product( get_queried_object_id() );
-
-			if ( $product instanceof WC_Product ) {
-				$messaging_asset_path  = WC_STRIPE_PLUGIN_PATH . '/build/payment-method-messaging.asset.php';
-				$messaging_bundle_path = WC_STRIPE_PLUGIN_PATH . '/build/payment-method-messaging.js';
-
-				if ( is_file( $messaging_asset_path ) && is_file( $messaging_bundle_path ) ) {
-					$currency = get_woocommerce_currency();
-					$amount   = null;
-
-					// phpcs:disable Generic.CodeAnalysis.EmptyStatement.DetectedCatch
-					try {
-						$amount = WC_Stripe_Helper::get_stripe_amount( wc_get_price_to_display( $product ), $currency );
-					} catch ( WC_Stripe_Exception $exception ) {
-						// An unsupported product amount should disable optional messaging without interrupting payment script setup.
-					}
-					// phpcs:enable Generic.CodeAnalysis.EmptyStatement.DetectedCatch
-
-					if ( null !== $amount ) {
-						$asset = include $messaging_asset_path;
-
-						wp_enqueue_script(
-							'wc-stripe-payment-method-messaging',
-							WC_STRIPE_PLUGIN_URL . '/build/payment-method-messaging.js',
-							array_merge( [ 'stripe', 'jquery' ], $asset['dependencies'] ),
-							$asset['version'],
-							true
-						);
-
-						wp_localize_script(
-							'wc-stripe-payment-method-messaging',
-							'wc_stripe_payment_method_messaging',
-							[
-								'locale'             => WC_Stripe_Helper::convert_wc_locale_to_stripe_locale( get_locale() ),
-								'key'                => $this->publishable_key,
-								'amount'             => $amount,
-								'currency'           => $currency,
-								'currencyDecimals'   => WC_Stripe_Helper::get_currency_decimals( $currency ),
-								'countryCode'        => WC()->customer instanceof WC_Customer ? WC()->customer->get_billing_country() : '',
-								'paymentMethodTypes' => array_values(
-									array_intersect(
-										$this->get_upe_enabled_payment_method_ids(),
-										WC_Stripe_Payment_Methods::BNPL_PAYMENT_METHODS
-									)
-								),
-							]
-						);
-					}
-				}
-			}
-		}
+		$this->enqueue_bnpl_scripts();
 
 		if ( $this->should_skip_full_payment_scripts() ) {
 			return;
@@ -615,6 +564,68 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		}
 	}
 
+	public function enqueue_bnpl_scripts() {
+		$enabled_payment_methods = array_filter( $this->get_upe_enabled_payment_method_ids(), [ $this, 'is_enabled_at_checkout' ] );
+
+		$enabled_bnpl_payment_methods = array_values(
+			array_intersect(
+				$enabled_payment_methods,
+				WC_Stripe_Payment_Methods::BNPL_PAYMENT_METHODS
+			)
+		);
+
+		if ( ! $enabled_bnpl_payment_methods ) {
+			return;
+		}
+
+		if ( is_product() ) {
+			$product = wc_get_product( get_queried_object_id() );
+
+			if ( $product instanceof WC_Product ) {
+				$messaging_asset_path  = WC_STRIPE_PLUGIN_PATH . '/build/payment-method-messaging.asset.php';
+				$messaging_bundle_path = WC_STRIPE_PLUGIN_PATH . '/build/payment-method-messaging.js';
+
+				if ( is_file( $messaging_asset_path ) && is_file( $messaging_bundle_path ) ) {
+					$currency = get_woocommerce_currency();
+					$amount   = null;
+
+					// phpcs:disable Generic.CodeAnalysis.EmptyStatement.DetectedCatch
+					try {
+						$amount = WC_Stripe_Helper::get_stripe_amount( wc_get_price_to_display( $product ), $currency );
+					} catch ( WC_Stripe_Exception $exception ) {
+						// An unsupported product amount should disable optional messaging without interrupting payment script setup.
+					}
+					// phpcs:enable Generic.CodeAnalysis.EmptyStatement.DetectedCatch
+
+					if ( null !== $amount ) {
+						$asset = include $messaging_asset_path;
+
+						wp_enqueue_script(
+							'wc-stripe-payment-method-messaging',
+							WC_STRIPE_PLUGIN_URL . '/build/payment-method-messaging.js',
+							array_merge( [ 'stripe', 'jquery' ], $asset['dependencies'] ),
+							$asset['version'],
+							true
+						);
+
+						wp_localize_script(
+							'wc-stripe-payment-method-messaging',
+							'wc_stripe_payment_method_messaging',
+							[
+								'locale'             => WC_Stripe_Helper::convert_wc_locale_to_stripe_locale( get_locale() ),
+								'key'                => $this->publishable_key,
+								'amount'             => $amount,
+								'currency'           => $currency,
+								'currencyDecimals'   => WC_Stripe_Helper::get_currency_decimals( $currency ),
+								'countryCode'        => WC()->customer instanceof WC_Customer ? WC()->customer->get_billing_country() : '',
+								'paymentMethodTypes' => $enabled_bnpl_payment_methods,
+							]
+						);
+					}
+				}
+			}
+		}
+	}
 	/**
 	 * Returns the JavaScript configuration object used on the product, cart, and checkout pages.
 	 *

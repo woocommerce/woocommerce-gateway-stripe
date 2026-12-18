@@ -430,7 +430,7 @@ class WC_Stripe {
 		}
 
 		$product_id  = get_queried_object_id();
-		$placeholder = '<div class="wc-stripe-bnpl-messaging"></div>';
+		$placeholder = '<div class="wc-stripe-bnpl-messaging" style="margin: 0; padding: 0; height: auto; min-height: 0;"></div>';
 
 		add_action(
 			'woocommerce_after_template_part',
