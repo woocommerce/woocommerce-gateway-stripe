@@ -1318,7 +1318,8 @@ class WC_Stripe_Intent_Controller {
 				} else {
 					$intent = WC_Stripe_API::retrieve( "setup_intents/$intent_id" );
 				}
-				$error = $intent->last_payment_error || $intent->error;
+				// Setup intents report a failure in last_setup_error, payment intents in last_payment_error.
+				$error = $intent->last_payment_error ?? $intent->last_setup_error ?? $intent->error ?? null;
 
 				if ( ! empty( $error ) ) {
 					WC_Stripe_Logger::error( 'Error when processing payment: ' . $error->message );
