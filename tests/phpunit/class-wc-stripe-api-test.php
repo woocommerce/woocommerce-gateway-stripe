@@ -592,8 +592,7 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 		$expected_logged_body['client_secret'] = 'pi_examp...mation';
 		$expected_logged_body['error']['payment_intent']['client_secret'] = 'pi_neste...mation';
 		$expected_logged_body['data'][0]['secret']                        = 'pst_exam..._token';
-		$expected_logged_body['error']['code']                            = 'car...ned';
-		$expected_logged_body['address']['state']                         = 'Cal...nia';
+		$expected_logged_body['address']                                  = '[REDACTED]';
 		$this->assertSame( $expected_logged_body, $logged_responses[0]['response'] );
 	}
 
@@ -611,6 +610,413 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 			'verbose retrieval'      => [ 'retrieve', 'payment_intents/pi_example', false, 200, 'verbose' ],
 			'filtered request'       => [ 'request', 'webhook_endpoints', false, 200, 'filter' ],
 			'filtered retrieval'     => [ 'retrieve', 'payment_intents/pi_example', false, 200, 'filter' ],
+		];
+	}
+
+	/**
+	 * Log entries must not expose personal or payment details, and
+	 * redacting them must not change what is sent to Stripe or returned to the caller.
+	 *
+	 * @dataProvider provide_personal_data_logging_cases
+	 */
+	public function test_logging_redacts_personal_data( string $api_method, int $status, bool $empty_body = false, bool $with_headers = false, string $logging = 'yes' ) {
+		$this->update_stripe_setting( 'logging', $logging );
+
+		$method = 'retrieve' === $api_method ? 'GET' : 'POST';
+		$api    = 'retrieve' === $api_method ? 'payment_intents/pi_example' : 'payment_intents';
+
+		// The legacy payment request translates its customer metadata keys.
+		$translate = function ( $translation, $text, $domain ) {
+			$translations = [
+				'customer_name'  => 'nombre_del_cliente',
+				'customer_email' => 'correo_del_cliente',
+			];
+			return 'woocommerce-gateway-stripe' === $domain ? ( $translations[ $text ] ?? $translation ) : $translation;
+		};
+		add_filter( 'gettext', $translate, 10, 3 );
+		$translated_name  = __( 'customer_name', 'woocommerce-gateway-stripe' );
+		$translated_email = __( 'customer_email', 'woocommerce-gateway-stripe' );
+
+		$request          = [
+			'amount'              => 1000,
+			'currency'            => 'usd',
+			'customer'            => 'cus_example',
+			'description'         => 'Name: Jenny Rosen, Guest',
+			'receipt_email'       => 'jenny.rosen@example.com',
+			'shipping'            => [
+				'name'    => 'Jenny Rosen',
+				'phone'   => '+15555550123',
+				'address' => [
+					'line1'       => '510 Townsend St',
+					'postal_code' => 'SW1A 1AA',
+				],
+			],
+			'payment_method_data' => [
+				'type'            => 'card',
+				'billing_details' => [
+					'name'  => 'Jenny Rosen',
+					'email' => 'jenny.rosen@example.com',
+				],
+			],
+			'mandate_data'        => [
+				'customer_acceptance' => [
+					'type'   => 'online',
+					'online' => [ 'ip_address' => '203.0.113.7' ],
+				],
+			],
+			'metadata'            => [
+				'customer_name'   => 'Jenny Rosen',
+				'customer_email'  => 'jenny.rosen@example.com',
+				$translated_name  => 'Jenny Rosen',
+				$translated_email => 'jenny.rosen@example.com',
+				'order_id'        => '123',
+			],
+		];
+		$expected_request = [
+			'amount'              => 1000,
+			'currency'            => 'usd',
+			'customer'            => 'cus_example',
+			'description'         => '[REDACTED]',
+			'receipt_email'       => '[REDACTED]',
+			'shipping'            => '[REDACTED]',
+			'payment_method_data' => [
+				'type'            => 'card',
+				'billing_details' => '[REDACTED]',
+			],
+			'mandate_data'        => [
+				'customer_acceptance' => [
+					'type'   => 'online',
+					'online' => [ 'ip_address' => '[REDACTED]' ],
+				],
+			],
+			'metadata'            => [
+				'customer_name'      => '[REDACTED]',
+				'customer_email'     => '[REDACTED]',
+				'nombre_del_cliente' => '[REDACTED]',
+				'correo_del_cliente' => '[REDACTED]',
+				'order_id'           => '123',
+			],
+		];
+
+		$response_body     = (object) [
+			'id'            => 'pi_example',
+			'status'        => 'requires_payment_method',
+			'amount'        => 1000,
+			'currency'      => 'usd',
+			'receipt_email' => 'jenny.rosen@example.com',
+			'shipping'      => null,
+			'customer'      => (object) [
+				'id'          => 'cus_example',
+				'name'        => 'Jenny Rosen',
+				'email'       => 'jenny.rosen@example.com',
+				'phone'       => '+15555550123',
+				'description' => 'Name: Jenny Rosen, Guest',
+				'address'     => (object) [ 'line1' => '510 Townsend St' ],
+			],
+			'metadata'      => (object) [
+				'nombre_del_cliente' => 'Jenny Rosen',
+				'order_id'           => '123',
+			],
+			'error'         => (object) [
+				'type'           => 'card_error',
+				'message'        => 'Your card was declined.',
+				'payment_method' => (object) [
+					'id'              => 'pm_example',
+					'billing_details' => (object) [ 'name' => 'Jenny Rosen' ],
+					'card'            => (object) [
+						'brand'       => 'visa',
+						'last4'       => '4242',
+						'exp_month'   => 12,
+						'exp_year'    => 2034,
+						'fingerprint' => 'Xt5EWLLDS7FJjR1c',
+					],
+				],
+			],
+			'data'          => [
+				(object) [
+					'id'              => 'ch_example',
+					'billing_details' => (object) [ 'email' => 'jenny.rosen@example.com' ],
+				],
+			],
+		];
+		$expected_response = [
+			'id'            => 'pi_example',
+			'status'        => 'requires_payment_method',
+			'amount'        => 1000,
+			'currency'      => 'usd',
+			'receipt_email' => '[REDACTED]',
+			'shipping'      => null,
+			'customer'      => [
+				'id'          => 'cus_example',
+				'name'        => '[REDACTED]',
+				'email'       => '[REDACTED]',
+				'phone'       => '[REDACTED]',
+				'description' => '[REDACTED]',
+				'address'     => '[REDACTED]',
+			],
+			'metadata'      => [
+				'nombre_del_cliente' => '[REDACTED]',
+				'order_id'           => '123',
+			],
+			'error'         => [
+				'type'           => 'card_error',
+				'message'        => 'Your card was declined.',
+				'payment_method' => [
+					'id'              => 'pm_example',
+					'billing_details' => '[REDACTED]',
+					'card'            => [
+						'brand'       => 'visa',
+						'last4'       => '[REDACTED]',
+						'exp_month'   => '[REDACTED]',
+						'exp_year'    => '[REDACTED]',
+						'fingerprint' => '[REDACTED]',
+					],
+				],
+			],
+			'data'          => [
+				[
+					'id'              => 'ch_example',
+					'billing_details' => '[REDACTED]',
+				],
+			],
+		];
+
+		// A real HTTP response repeats the raw body inside the 'http_response' object.
+		$raw_body                = $empty_body ? '' : wp_json_encode( $response_body );
+		$requests_response       = new \WpOrg\Requests\Response();
+		$requests_response->body = $raw_body;
+		$requests_response->raw  = "HTTP/1.1 {$status}\r\n\r\n{$raw_body}";
+		$http_response           = [
+			'headers'       => new \WpOrg\Requests\Utility\CaseInsensitiveDictionary( [ 'request-id' => 'req_example' ] ),
+			'body'          => $raw_body,
+			'response'      => [
+				'code'    => $status,
+				'message' => get_status_header_desc( $status ),
+			],
+			'cookies'       => [],
+			'filename'      => null,
+			'http_response' => new \WP_HTTP_Requests_Response( $requests_response ),
+		];
+		$expected_error_response = [
+			'response' => $http_response['response'],
+			'body'     => $empty_body ? null : $expected_response,
+		];
+		$is_failure              = 503 === $status || $empty_body;
+		$sent_body               = null;
+		$http_filter             = function ( $return_value, $parsed_args ) use ( $http_response, &$sent_body ) {
+			$sent_body = $parsed_args['body'];
+			return $http_response;
+		};
+		$logged                  = [];
+		$logger                  = $this->createMock( WC_Logger::class );
+		foreach ( [ 'debug', 'error' ] as $level ) {
+			$logger->method( $level )->willReturnCallback(
+				function ( $message, $context ) use ( &$logged, $level ) {
+					$logged[ "$level: $message" ] = $context;
+				}
+			);
+		}
+		WC_Stripe_Logger::$logger = $logger;
+		add_filter( 'pre_http_request', $http_filter, 10, 2 );
+
+		$result    = null;
+		$exception = null;
+		try {
+			$result = 'retrieve' === $api_method
+				? WC_Stripe_API::retrieve( $api )
+				: WC_Stripe_API::request( $request, $api, 'POST', $with_headers );
+		} catch ( WC_Stripe_Exception $e ) {
+			$exception = $e;
+		} finally {
+			remove_filter( 'pre_http_request', $http_filter );
+			remove_filter( 'gettext', $translate );
+			WC_Stripe_Logger::$logger = null;
+		}
+
+		// Logged entries, limited to the request and response each one carries.
+		$logged_request  = 'POST' === $method ? [ 'request' => $expected_request ] : [];
+		$expected_logged = [];
+		if ( 'yes' === $logging ) {
+			$expected_logged[ "debug: Stripe API request: $method $api" ] = $logged_request;
+		}
+		if ( $is_failure ) {
+			$expected_logged[ "error: Stripe API error: $method $api" ] = $logged_request + [ 'response' => $expected_error_response ];
+		} elseif ( 401 === $status ) {
+			$expected_logged[ "error: Stripe API error: $method $api returned a 401" ] = [ 'response' => $expected_response ];
+		} elseif ( 'yes' === $logging ) {
+			$expected_logged[ "debug: Stripe API response: $method $api" ] = [ 'response' => $expected_response ];
+		}
+		$this->assertSame( array_keys( $expected_logged ), array_keys( $logged ) );
+		foreach ( $expected_logged as $entry => $expected_context ) {
+			$this->assertSame( $expected_context, array_intersect_key( $logged[ $entry ], $expected_context ), $entry );
+		}
+
+		// Inspect the entire context, including any duplicate transport data.
+		$output = print_r( $logged, true );
+		foreach ( [ 'Jenny Rosen', 'jenny.rosen@example.com', '+15555550123', '510 Townsend St', 'SW1A 1AA', '203.0.113.7', 'Xt5EWLLDS7FJjR1c' ] as $personal_data ) {
+			$this->assertStringNotContainsString( $personal_data, $output );
+		}
+
+		if ( 'POST' === $method ) {
+			$this->assertSame( $request, $sent_body );
+		}
+
+		if ( $is_failure && 'POST' === $method ) {
+			$this->assertInstanceOf( WC_Stripe_Exception::class, $exception );
+			$this->assertSame( print_r( $http_response, true ), $exception->getMessage() );
+			$this->assertSame(
+				$empty_body
+					? __( 'There was a problem sending a request to the Stripe API endpoint.', 'woocommerce-gateway-stripe' )
+					: __( 'The Stripe API is temporarily unavailable. Please try again in a few minutes.', 'woocommerce-gateway-stripe' ),
+				$exception->getLocalizedMessage()
+			);
+			return;
+		}
+
+		$this->assertNull( $exception );
+		if ( $is_failure ) {
+			$this->assertWPError( $result );
+			$this->assertSame( 'stripe_api_outage', $result->get_error_code() );
+		} elseif ( 401 === $status ) {
+			$this->assertNull( $result );
+		} elseif ( $with_headers ) {
+			$this->assertEquals( $response_body, $result['body'] );
+			$this->assertSame( $http_response['headers'], $result['headers'] );
+		} else {
+			$this->assertEquals( $response_body, $result );
+		}
+	}
+
+	/**
+	 * @dataProvider provide_filtered_card_requests
+	 */
+	public function test_logging_redacts_filtered_card_requests( array $card_request, array $redacted_card_request ) {
+		$this->update_stripe_setting( 'logging', 'yes' );
+		$request          = [ 'type' => 'card' ];
+		$filtered_request = $request + $card_request;
+		$request_filter   = function ( $body ) use ( $card_request ) {
+			return $body + $card_request;
+		};
+		$logged_request   = null;
+		$logger           = $this->createMock( WC_Logger::class );
+		$logger->method( 'debug' )->willReturnCallback(
+			function ( $message, $context ) use ( &$logged_request ) {
+				if ( 'Stripe API request: POST payment_methods' === $message ) {
+					$logged_request = $context['request'];
+				}
+			}
+		);
+		WC_Stripe_Logger::$logger = $logger;
+		add_filter( 'wc_stripe_request_body', $request_filter );
+
+		try {
+			$captured = $this->capture_stripe_request(
+				function () use ( $request ) {
+					$this->assertSame( 'success', WC_Stripe_API::request( $request, 'payment_methods' ) );
+				}
+			);
+		} finally {
+			remove_filter( 'wc_stripe_request_body', $request_filter );
+			WC_Stripe_Logger::$logger = null;
+		}
+
+		$this->assertSame( $request + $redacted_card_request, $logged_request );
+		$this->assertSame( $filtered_request, $captured['args']['body'] );
+	}
+
+	public function test_logging_redacts_filtered_form_request_without_changing_http_body() {
+		$this->update_stripe_setting( 'logging', 'yes' );
+		$filtered_request = 'email=jenny%40example.com&billing_details%5Baddress%5D%5Bline1%5D=510+Townsend+St&card%5Bcvc%5D=123&amount=1000';
+		$request_filter   = function () use ( $filtered_request ) {
+			return $filtered_request;
+		};
+		$logged_request   = null;
+		$logger           = $this->createMock( WC_Logger::class );
+		$logger->method( 'debug' )->willReturnCallback(
+			function ( $message, $context ) use ( &$logged_request ) {
+				if ( 'Stripe API request: POST payment_methods' === $message ) {
+					$logged_request = $context['request'];
+				}
+			}
+		);
+		WC_Stripe_Logger::$logger = $logger;
+		add_filter( 'wc_stripe_request_body', $request_filter );
+
+		try {
+			$captured = $this->capture_stripe_request(
+				function () {
+					$this->assertSame( 'success', WC_Stripe_API::request( [], 'payment_methods' ) );
+				}
+			);
+		} finally {
+			remove_filter( 'wc_stripe_request_body', $request_filter );
+			WC_Stripe_Logger::$logger = null;
+		}
+
+		$this->assertSame(
+			'email=[REDACTED]&billing_details%5Baddress%5D%5Bline1%5D=[REDACTED]&card%5Bcvc%5D=[REDACTED]&amount=1000',
+			$logged_request
+		);
+		$this->assertSame( $filtered_request, $captured['args']['body'] );
+	}
+
+	public function provide_filtered_card_requests() {
+		$card          = [
+			'number' => '4242424242424242',
+			'cvc'    => '123',
+		];
+		$redacted_card = [
+			'number' => '[REDACTED]',
+			'cvc'    => '[REDACTED]',
+		];
+
+		return [
+			'nested card'     => [
+				[ 'card' => $card ],
+				[ 'card' => $redacted_card ],
+			],
+			'deeper card'     => [
+				[ 'payment_method_data' => [ 'card' => $card ] ],
+				[ 'payment_method_data' => [ 'card' => $redacted_card ] ],
+			],
+			'bracket fields'  => [
+				[
+					'card[number]' => $card['number'],
+					'card[cvc]'    => $card['cvc'],
+				],
+				[
+					'card[number]' => '[REDACTED]',
+					'card[cvc]'    => '[REDACTED]',
+				],
+			],
+			'deeper brackets' => [
+				[
+					'payment_method_data[card][number]' => $card['number'],
+					'payment_method_data[card][cvc]'    => $card['cvc'],
+				],
+				[
+					'payment_method_data[card][number]' => '[REDACTED]',
+					'payment_method_data[card][cvc]'    => '[REDACTED]',
+				],
+			],
+			'mixed notation'  => [
+				[ 'payment_method_data[card]' => $card ],
+				[ 'payment_method_data[card]' => $redacted_card ],
+			],
+		];
+	}
+
+	public function provide_personal_data_logging_cases() {
+		return [
+			'request'                     => [ 'request', 200 ],
+			'request with headers'        => [ 'request', 200, false, true ],
+			'request, logging off'        => [ 'request', 200, false, false, 'no' ],
+			'retrieval'                   => [ 'retrieve', 200 ],
+			'unauthorized retrieval'      => [ 'retrieve', 401 ],
+			'request outage'              => [ 'request', 503 ],
+			'request outage, logging off' => [ 'request', 503, false, false, 'no' ],
+			'retrieval outage'            => [ 'retrieve', 503 ],
+			'request with empty response' => [ 'request', 200, true ],
 		];
 	}
 

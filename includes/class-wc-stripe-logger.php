@@ -200,6 +200,170 @@ class WC_Stripe_Logger {
 	}
 
 	/**
+	 * Redacts customer data and credentials in normal plugin logs.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param mixed $data The value to redact for logging.
+	 * @param int   $depth Current nesting depth.
+	 * @return mixed
+	 */
+	public static function redact_sensitive_data( $data, int $depth = 0 ) {
+		// Log contexts can contain cyclic objects or arrays supplied by extensions.
+		if ( $depth >= 20 ) {
+			return '[REDACTED]';
+		}
+
+		// OAuth code/state values are handled by Connect; here they can be diagnostics.
+		$sensitive_keys = [
+			'secretKey',
+			'testSecretKey',
+			'refreshToken',
+			'refresh_token',
+			'test_refresh_token',
+			'secret',
+			'client_secret',
+			'secret_key',
+			'test_secret_key',
+			'webhook_secret',
+			'test_webhook_secret',
+			'signing_secret',
+		];
+
+		// Replaced in full, as a partial mask can still expose personal details.
+		$personal_data_keys = [
+			'billing_details',
+			'billing',
+			'shipping',
+			'shipping_address_zip',
+			'address',
+			'name',
+			'verified_name',
+			'verified_email',
+			'verified_phone',
+			'verified_address',
+			'email',
+			'phone',
+			'receipt_email',
+			'tax_id',
+			'dob',
+			'cashtag',
+			// Customer descriptions and search queries hold the name.
+			'description',
+			'query',
+			'customer_name',
+			'customer_email',
+			'last4',
+			'dynamic_last4',
+			'exp_month',
+			'exp_year',
+			'fingerprint',
+			'ip_address',
+		];
+
+		// Logging can run before WordPress permits loading plugin translations.
+		if ( did_action( 'after_setup_theme' ) ) {
+			$personal_data_keys[] = __( 'customer_name', 'woocommerce-gateway-stripe' );
+			$personal_data_keys[] = __( 'customer_email', 'woocommerce-gateway-stripe' );
+		}
+
+		if ( is_object( $data ) ) {
+			// Inspect a copy without invoking serialization methods or mutating the object.
+			$data = (array) $data;
+		}
+
+		if ( is_array( $data ) ) {
+			// Handle arrays recursively
+			$redacted = [];
+			foreach ( $data as $key => $value ) {
+				// PHP prefixes non-public object properties with a NUL-delimited scope.
+				$field = is_string( $key ) ? preg_replace( '/^.*\x00/', '', $key ) : $key;
+				// Request filters can supply card fields using Stripe's bracket notation.
+				$is_card_detail = is_string( $field ) && preg_match( '/(?:^card|\[card\])\[(?:number|cvc)\]$/', $field );
+				if ( ( in_array( $field, $personal_data_keys, true ) || $is_card_detail ) && ! empty( $value ) ) {
+					$redacted[ $key ] = '[REDACTED]';
+				} elseif ( in_array( $field, $sensitive_keys, true ) && is_string( $value ) && ! empty( $value ) ) {
+					$redacted[ $key ] = self::redact_string( $value );
+				} else {
+					$redacted[ $key ] = self::redact_sensitive_data( $value, $depth + 1 );
+					// Scope these names to card data so unrelated numeric diagnostics remain useful.
+					if ( is_array( $redacted[ $key ] ) && is_string( $field ) && preg_match( '/(?:^card|\[card\])$/', $field ) ) {
+						foreach ( $redacted[ $key ] as $card_key => $card_value ) {
+							$card_field = is_string( $card_key ) ? preg_replace( '/^.*\x00/', '', $card_key ) : $card_key;
+							if ( in_array( $card_field, [ 'number', 'cvc' ], true ) && ! empty( $card_value ) ) {
+								$redacted[ $key ][ $card_key ] = '[REDACTED]';
+							}
+						}
+					}
+				}
+			}
+			return $redacted;
+		}
+
+		if ( is_string( $data ) ) {
+			// Encoded form keys can contain the same nested personal fields as array payloads.
+			$data = preg_replace_callback(
+				'/((?:^|[?&])([^=\s?&#]+)=)([^&#]*)/',
+				function ( $matches ) use ( $personal_data_keys ) {
+					$field = urldecode( $matches[2] );
+					$parts = preg_split( '/[\[\]]/', $field, -1, PREG_SPLIT_NO_EMPTY );
+
+					$is_personal    = is_array( $parts ) && array_intersect( $parts, $personal_data_keys );
+					$is_card_detail = preg_match(
+						'/(?:^card|\[card\])\[(?:number|cvc)\]$/',
+						$field
+					);
+
+					if ( '' === $matches[3] || ( ! $is_personal && ! $is_card_detail ) ) {
+						return $matches[0];
+					}
+
+					return $matches[1] . '[REDACTED]';
+				},
+				$data
+			) ?? '[REDACTED]';
+
+			foreach ( $sensitive_keys as $key ) {
+				$data = preg_replace_callback(
+					'/((?:^|[?&])' . preg_quote( $key, '/' ) . '=)([^&#]*)/i',
+					function ( $matches ) {
+						$value = $matches[2];
+						if ( strlen( $value ) > 0 ) {
+							return $matches[1] . self::redact_string( $value );
+						}
+						return $matches[0];
+					},
+					$data
+				) ?? '[REDACTED]';
+			}
+		}
+
+		return $data;
+	}
+
+	/**
+	 * Keeps the existing credential fragments used to identify keys in logs.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param string $string The string to redact.
+	 * @return string
+	 */
+	public static function redact_string( $string ) {
+		$len = strlen( $string );
+		if ( $len > 15 ) {
+			return substr( $string, 0, 8 ) . '...' . substr( $string, -6 );
+		}
+		if ( $len > 9 ) {
+			// This applies only to wp nonces.
+			return substr( $string, 0, 3 ) . '...' . substr( $string, -3 );
+		}
+
+		// This should never be the case, as the shortest strings are 10 chars long (wp nonces).
+		return '[REDACTED]';
+	}
+
+	/**
 	 * Whether we can log based on the plugin settings.
 	 *
 	 * @param string|null $log_level The log level to check. Can be one of 'warning', 'notice', 'info', 'debug'.
