@@ -564,6 +564,11 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		}
 	}
 
+	/**
+	 * Enques required javascrit files required by payment method messaging if any BNPL payment method is available.
+	 *
+	 * @return void
+	 */
 	public function enqueue_bnpl_scripts() {
 		$enabled_payment_methods = array_filter( $this->get_upe_enabled_payment_method_ids(), [ $this, 'is_enabled_at_checkout' ] );
 
@@ -626,6 +631,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			}
 		}
 	}
+
 	/**
 	 * Returns the JavaScript configuration object used on the product, cart, and checkout pages.
 	 *
