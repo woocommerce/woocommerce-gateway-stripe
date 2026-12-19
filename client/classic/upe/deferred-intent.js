@@ -166,7 +166,8 @@ jQuery( function ( $ ) {
 		showErrorCheckout(
 			`<ul class="woocommerce-error" role="alert">${ items.join(
 				''
-			) }</ul>`
+			) }</ul>`,
+			{ isBlocksCheckout: false }
 		);
 	}
 

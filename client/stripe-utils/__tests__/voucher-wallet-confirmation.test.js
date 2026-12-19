@@ -178,11 +178,25 @@ it( 'allows retry after a Stripe error', async () => {
 	);
 	setHash( 'cashapp', 'wallet' );
 	await initializeVoucherAndWalletConfirmation( api );
-	expect( showErrorCheckout ).toHaveBeenCalledWith( 'Declined' );
+	expect( showErrorCheckout ).toHaveBeenCalledWith( 'Declined', {
+		isBlocksCheckout: true,
+	} );
 	expect( resetBlockCheckoutPaymentState ).toHaveBeenCalled();
 	setHash( 'cashapp', 'wallet' );
 	await jQuery( window ).triggerHandler( 'hashchange' );
 	expect( stripe.confirmCashappPayment ).toHaveBeenCalledTimes( 2 );
+} );
+
+it( 'reports a Stripe error as a classic checkout error when the classic form is on the page', async () => {
+	document.body.innerHTML = '<form class="checkout"></form>';
+	stripe.confirmCashappPayment.mockRejectedValueOnce(
+		new Error( 'Declined' )
+	);
+	setHash( 'cashapp', 'wallet' );
+	await initializeVoucherAndWalletConfirmation( api );
+	expect( showErrorCheckout ).toHaveBeenCalledWith( 'Declined', {
+		isBlocksCheckout: false,
+	} );
 } );
 
 it( 'handles Cash App setup intents when changing a subscription payment method', async () => {

@@ -840,9 +840,14 @@ export const clearStaleCheckoutTotalNotice = () => {
  * Show error notice at top of checkout form.
  * Will try to use a translatable message using the message code if available.
  *
- * @param {string} errorMessage
+ * @param {string}  errorMessage
+ * @param {Object}  options
+ * @param {boolean} options.isBlocksCheckout Whether the error is for the Blocks checkout. Leave unset for the classic checkout.
  */
-export const showErrorCheckout = ( errorMessage ) => {
+export const showErrorCheckout = (
+	errorMessage,
+	{ isBlocksCheckout = false } = {}
+) => {
 	let $container = jQuery( '.woocommerce-notices-wrapper' ).first();
 	const isMyAccountPage =
 		jQuery( '.woocommerce-MyAccount-content' ).length > 0;
@@ -872,13 +877,9 @@ export const showErrorCheckout = ( errorMessage ) => {
 		}
 	}
 
-	// wcSettings.wcBlocksConfig is also truthy on woocommerce/classic-shortcode pages, but
-	// there the checkout notices store isn't mounted (dispatch() returns null) and
-	// StoreNotice may be absent — guard both so a failed payment falls through to the
-	// classic notice below instead of throwing and silently dropping the message.
-	const inBlockContext =
-		typeof wcSettings !== 'undefined' && wcSettings.wcBlocksConfig;
-	const noticesStore = inBlockContext ? dispatch( 'core/notices' ) : null;
+	// The caller decides, because the core/notices store can also exist on a classic checkout
+	// (anything loading wp-notices registers it), and nothing there renders it.
+	const noticesStore = isBlocksCheckout ? dispatch( 'core/notices' ) : null;
 
 	if ( noticesStore?.createErrorNotice && ! isMyAccountPage ) {
 		noticesStore.createErrorNotice( errorMessage, {
@@ -889,7 +890,7 @@ export const showErrorCheckout = ( errorMessage ) => {
 
 	let messageWrapper = '';
 	const StoreNotice = window.wc?.blocksCheckout?.StoreNotice;
-	if ( inBlockContext && StoreNotice ) {
+	if ( isBlocksCheckout && StoreNotice ) {
 		const NoticeComponent = () => (
 			<StoreNotice status="error" isDismissible={ true }>
 				{ errorMessage }

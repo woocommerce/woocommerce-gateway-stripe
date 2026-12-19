@@ -287,7 +287,9 @@ export async function maybeUpdateAdaptivePricingCheckoutSession() {
 	adaptivePricingSyncFailed = resyncFailed;
 
 	if ( resyncFailed ) {
-		showErrorCheckout( getStaleCheckoutTotalMessage() );
+		showErrorCheckout( getStaleCheckoutTotalMessage(), {
+			isBlocksCheckout: false,
+		} );
 	} else {
 		// Retract the notice a prior failed resync left behind now that totals sync.
 		clearStaleCheckoutTotalNotice();
@@ -1253,7 +1255,7 @@ export const processPayment = (
 	);
 
 	if ( ! gatewayUPEComponents[ paymentMethodType ] ) {
-		showErrorCheckout( genericErrorMessage );
+		showErrorCheckout( genericErrorMessage, { isBlocksCheckout: false } );
 		return false;
 	}
 
@@ -1387,13 +1389,16 @@ export const processPayment = (
 						typeof messages === 'string' &&
 						messages.trim().length > 0
 					) {
-						showErrorCheckout( messages );
+						showErrorCheckout( messages, {
+							isBlocksCheckout: false,
+						} );
 					} else {
 						showErrorCheckout(
 							__(
 								'An error occurred while processing your checkout. Please try again.',
 								'woocommerce-gateway-stripe'
-							)
+							),
+							{ isBlocksCheckout: false }
 						);
 					}
 					return;
@@ -1502,7 +1507,9 @@ export const processPayment = (
 		} catch ( err ) {
 			hasCheckoutCompleted = false;
 			unblockCheckoutForm( jQueryForm );
-			showErrorCheckout( getErrorMessage( err ) );
+			showErrorCheckout( getErrorMessage( err ), {
+				isBlocksCheckout: false,
+			} );
 		}
 	} )();
 
