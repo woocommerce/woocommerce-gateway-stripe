@@ -1998,6 +1998,472 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Builds a charge.refunded notification for one genuine refund of captured money.
+	 *
+	 * @param string $charge_id The charge the refund belongs to.
+	 * @param string $refund_id The Stripe refund ID.
+	 * @param int    $amount    The refund amount, in the smallest currency unit.
+	 * @return object
+	 */
+	private function build_genuine_refund_notification( string $charge_id, string $refund_id, int $amount ): object {
+		return $this->build_capture_notification(
+			'charge.refunded',
+			$charge_id,
+			[
+				'amount_captured' => 1500,
+				'amount_refunded' => $amount,
+				'refunds'         => (object) [
+					'data' => [
+						(object) [
+							'id'     => $refund_id,
+							'amount' => $amount,
+						],
+					],
+				],
+			]
+		);
+	}
+
+	/**
+	 * Stripe doesn't guarantee webhook delivery order, so a genuine refund of captured money can
+	 * be recorded before the capture event that settles the order. The refund is not part of the
+	 * released authorization: the release is still owed in full, or the order shows money as
+	 * collected that Stripe actually returned.
+	 *
+	 * @dataProvider provider_genuine_refund_before_capture
+	 *
+	 * @param int    $refund_amount     The genuine refund amount, in the smallest currency unit.
+	 * @param string $expected_refunded Expected total refunded after the capture settles.
+	 * @param string $expected_net      Expected order total minus total refunded.
+	 */
+	public function test_process_webhook_capture_records_release_owed_after_genuine_refund( int $refund_amount, string $expected_refunded, string $expected_net ) {
+		$order = $this->create_authorized_order( 'ch_refund_before_capture' );
+
+		$stub_charge_retrieval = $this->stub_charge_retrieval( 'ch_refund_before_capture', false );
+		add_filter( 'pre_http_request', $stub_charge_retrieval, 10, 3 );
+
+		$this->mock_webhook_handler->process_webhook_refund( $this->build_genuine_refund_notification( 'ch_refund_before_capture', 're_genuine_refund', $refund_amount ) );
+		$this->mock_webhook_handler->process_webhook_capture( $this->build_capture_notification( 'charge.captured', 'ch_refund_before_capture', [ 'amount_captured' => 1500 ] ) );
+
+		remove_filter( 'pre_http_request', $stub_charge_retrieval );
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( OrderStatus::PROCESSING, $order->get_status() );
+		$this->assertSame( $expected_refunded, wc_format_decimal( $order->get_total_refunded(), 2 ) );
+		$this->assertSame( $expected_net, wc_format_decimal( (float) $order->get_total() - (float) $order->get_total_refunded(), 2 ) );
+
+		// The genuine refund and the release are separate records: one carries the Stripe
+		// refund ID, the other is flagged as the release.
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$genuine      = array_filter(
+			$order->get_refunds(),
+			static function ( $refund ) use ( $order_helper ) {
+				return 're_genuine_refund' === $order_helper->get_stripe_refund_id_for_refund( $refund );
+			}
+		);
+		$releases     = array_filter(
+			$order->get_refunds(),
+			static function ( $refund ) use ( $order_helper ) {
+				return $order_helper->is_released_authorization_refund( $refund );
+			}
+		);
+		$this->assertCount( 1, $genuine );
+		$this->assertCount( 1, $releases );
+	}
+
+	/**
+	 * Genuine refunds of a $20 authorization captured for $15, delivered before the capture
+	 * event: the $5 release is owed on top of each, whatever the refund amount.
+	 */
+	public function provider_genuine_refund_before_capture(): array {
+		return [
+			'refund equal to the release'     => [ 500, '10.00', '10.00' ],
+			'refund smaller than the release' => [ 200, '7.00', '13.00' ],
+			'refund larger than the release'  => [ 800, '13.00', '7.00' ],
+		];
+	}
+
+	/**
+	 * Several genuine refunds can overtake the capture event. Each carries its own Stripe
+	 * refund ID, and together they still don't consume any of the release.
+	 */
+	public function test_process_webhook_capture_records_release_owed_after_multiple_genuine_refunds() {
+		$order = $this->create_authorized_order( 'ch_refunds_before_capture' );
+
+		$stub_charge_retrieval = $this->stub_charge_retrieval( 'ch_refunds_before_capture', false );
+		add_filter( 'pre_http_request', $stub_charge_retrieval, 10, 3 );
+
+		$this->mock_webhook_handler->process_webhook_refund( $this->build_genuine_refund_notification( 'ch_refunds_before_capture', 're_first_refund', 200 ) );
+		$this->mock_webhook_handler->process_webhook_refund(
+			$this->build_capture_notification(
+				'charge.refunded',
+				'ch_refunds_before_capture',
+				[
+					'amount_captured' => 1500,
+					'amount_refunded' => 500,
+					'refunds'         => (object) [
+						'data' => [
+							(object) [
+								'id'     => 're_second_refund',
+								'amount' => 300,
+							],
+							(object) [
+								'id'     => 're_first_refund',
+								'amount' => 200,
+							],
+						],
+					],
+				]
+			)
+		);
+		$this->mock_webhook_handler->process_webhook_capture( $this->build_capture_notification( 'charge.captured', 'ch_refunds_before_capture', [ 'amount_captured' => 1500 ] ) );
+
+		remove_filter( 'pre_http_request', $stub_charge_retrieval );
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( OrderStatus::PROCESSING, $order->get_status() );
+		$this->assertSame( '10.00', wc_format_decimal( $order->get_total_refunded(), 2 ) );
+		$this->assertCount( 3, $order->get_refunds() );
+	}
+
+	/**
+	 * A merchant's manual adjustment is not returned money either, but it is how the merchant
+	 * already accounted for the shortfall, so it keeps consuming the release: recording the
+	 * release on top of it would refund the customer twice for the same $5.
+	 */
+	public function test_process_webhook_capture_records_no_release_beyond_manual_adjustment() {
+		$order = $this->create_authorized_order( 'ch_manual_adjustment' );
+
+		wc_create_refund(
+			[
+				'order_id' => $order->get_id(),
+				'amount'   => '5.00',
+			]
+		);
+
+		$this->mock_webhook_handler->process_webhook_capture( $this->build_capture_notification( 'charge.captured', 'ch_manual_adjustment', [ 'amount_captured' => 1500 ] ) );
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( OrderStatus::PROCESSING, $order->get_status() );
+		$this->assertSame( '5.00', wc_format_decimal( $order->get_total_refunded(), 2 ) );
+		$this->assertCount( 1, $order->get_refunds() );
+		$this->assertSame( '15.00', wc_format_decimal( (float) $order->get_total() - (float) $order->get_total_refunded(), 2 ) );
+	}
+
+	/**
+	 * With a manual adjustment and a genuine refund both recorded before the capture, the
+	 * manual record alone already accounts for the whole release, so no release is recorded —
+	 * and the genuine refund must not change that by shrinking or inflating what is owed.
+	 */
+	public function test_process_webhook_capture_records_release_with_manual_adjustment_and_genuine_refund() {
+		$order = $this->create_authorized_order( 'ch_manual_and_genuine' );
+
+		wc_create_refund(
+			[
+				'order_id' => $order->get_id(),
+				'amount'   => '5.00',
+			]
+		);
+
+		$stub_charge_retrieval = $this->stub_charge_retrieval( 'ch_manual_and_genuine', false );
+		add_filter( 'pre_http_request', $stub_charge_retrieval, 10, 3 );
+
+		$this->mock_webhook_handler->process_webhook_refund( $this->build_genuine_refund_notification( 'ch_manual_and_genuine', 're_genuine_refund', 500 ) );
+		$this->mock_webhook_handler->process_webhook_capture( $this->build_capture_notification( 'charge.captured', 'ch_manual_and_genuine', [ 'amount_captured' => 1500 ] ) );
+
+		remove_filter( 'pre_http_request', $stub_charge_retrieval );
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( OrderStatus::PROCESSING, $order->get_status() );
+		$this->assertSame( '10.00', wc_format_decimal( $order->get_total_refunded(), 2 ) );
+		$this->assertCount( 2, $order->get_refunds() );
+		$this->assertSame( '10.00', wc_format_decimal( (float) $order->get_total() - (float) $order->get_total_refunded(), 2 ) );
+	}
+
+
+	/**
+	 * A redelivered capture event settles an already paid order no further: the release the
+	 * first delivery recorded — flagged, so it is never mistaken for returned money — is not
+	 * recorded again.
+	 */
+	public function test_process_webhook_capture_records_release_once_when_capture_event_is_redelivered() {
+		$order = $this->create_authorized_order( 'ch_redelivered_capture' );
+
+		$stub_charge_retrieval = $this->stub_charge_retrieval( 'ch_redelivered_capture', false );
+		add_filter( 'pre_http_request', $stub_charge_retrieval, 10, 3 );
+
+		$this->mock_webhook_handler->process_webhook_refund( $this->build_genuine_refund_notification( 'ch_redelivered_capture', 're_genuine_refund', 500 ) );
+		$notification = $this->build_capture_notification( 'charge.captured', 'ch_redelivered_capture', [ 'amount_captured' => 1500 ] );
+		$this->mock_webhook_handler->process_webhook_capture( $notification );
+		$this->mock_webhook_handler->process_webhook_capture( $notification );
+
+		remove_filter( 'pre_http_request', $stub_charge_retrieval );
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( '10.00', wc_format_decimal( $order->get_total_refunded(), 2 ) );
+
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$releases     = array_filter(
+			$order->get_refunds(),
+			static function ( $refund ) use ( $order_helper ) {
+				return $order_helper->is_released_authorization_refund( $refund );
+			}
+		);
+		$this->assertCount( 1, $releases );
+	}
+
+	/**
+	 * The order's cached refund list can predate the genuine refund — it is primed here before
+	 * the refund exists, as a long-running process or a persistent object cache would leave it.
+	 * The release calculation must still see the refund, or it consumes the release.
+	 */
+	public function test_process_webhook_capture_release_ignores_stale_refund_cache() {
+		$order    = $this->create_authorized_order( 'ch_stale_refund_cache' );
+		$order_id = $order->get_id();
+
+		$refund       = wc_create_refund(
+			[
+				'order_id' => $order_id,
+				'amount'   => '5.00',
+				'reason'   => __( 'Refunded via Stripe Dashboard', 'woocommerce-gateway-stripe' ),
+			]
+		);
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$order_helper->update_stripe_refund_id_for_refund( $refund, 're_genuine_refund' );
+		$refund->save_meta_data();
+
+		// Leaves the refund ID list this process cached before the refund was recorded, in
+		// WooCommerce's own cache key, as WC_Order::get_refunds() would read it.
+		$cache_key = WC_Cache_Helper::get_cache_prefix( 'orders' ) . 'refund_ids' . $order_id;
+		wp_cache_set( $cache_key, [], 'orders' );
+
+		$this->mock_webhook_handler->process_webhook_capture( $this->build_capture_notification( 'charge.captured', 'ch_stale_refund_cache', [ 'amount_captured' => 1500 ] ) );
+
+		wp_cache_delete( $cache_key, 'orders' );
+
+		$order = wc_get_order( $order_id );
+		$this->assertSame( OrderStatus::PROCESSING, $order->get_status() );
+		$this->assertSame( '10.00', wc_format_decimal( $order->get_total_refunded(), 2 ) );
+		$this->assertCount( 2, $order->get_refunds() );
+	}
+
+	/**
+	 * A genuine refund can be recorded by another delivery while this one is between measuring
+	 * the release and recording it. The recheck under the refund lock must classify it as
+	 * returned money too, not as part of the release it is about to record.
+	 */
+	public function test_process_webhook_capture_release_counts_genuine_refund_recorded_concurrently() {
+		$order    = $this->create_authorized_order( 'ch_concurrent_genuine_refund' );
+		$order_id = $order->get_id();
+
+		// The partial capture note is added after the release is first measured and before the
+		// lock, so it stands in for the other delivery recording the refund in between.
+		$record_concurrently = static function () use ( $order_id, &$record_concurrently ) {
+			remove_action( 'wp_insert_comment', $record_concurrently );
+
+			$refund       = wc_create_refund(
+				[
+					'order_id' => $order_id,
+					'amount'   => '5.00',
+				]
+			);
+			$order_helper = WC_Stripe_Order_Helper::get_instance();
+			$order_helper->update_stripe_refund_id_for_refund( $refund, 're_genuine_refund' );
+			$refund->save_meta_data();
+		};
+		add_action( 'wp_insert_comment', $record_concurrently );
+
+		$this->mock_webhook_handler->process_webhook_capture( $this->build_capture_notification( 'charge.captured', 'ch_concurrent_genuine_refund', [ 'amount_captured' => 1500 ] ) );
+
+		remove_action( 'wp_insert_comment', $record_concurrently );
+
+		$order = wc_get_order( $order_id );
+		$this->assertSame( OrderStatus::PROCESSING, $order->get_status() );
+		$this->assertSame( '10.00', wc_format_decimal( $order->get_total_refunded(), 2 ) );
+		$this->assertCount( 2, $order->get_refunds() );
+	}
+
+	/**
+	 * A refund recorded before refunds carried their own Stripe IDs has no per-refund evidence:
+	 * only the parent order names its Stripe refund, which can't attribute it to this record
+	 * once several exist. It is indistinguishable from a manual adjustment, so it keeps
+	 * consuming the release — the documented residual this change deliberately doesn't move.
+	 */
+	public function test_process_webhook_capture_release_still_shrunk_by_refund_without_stripe_refund_id() {
+		$order = $this->create_authorized_order( 'ch_legacy_refund_record' );
+
+		wc_create_refund(
+			[
+				'order_id' => $order->get_id(),
+				'amount'   => '5.00',
+				'reason'   => __( 'Refunded via Stripe Dashboard', 'woocommerce-gateway-stripe' ),
+			]
+		);
+		// As the handler left records before per-refund IDs: the ID lives only on the parent.
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$order_helper->update_stripe_refund_id( $order, 're_legacy_refund' );
+		$order->save_meta_data();
+
+		$this->mock_webhook_handler->process_webhook_capture( $this->build_capture_notification( 'charge.captured', 'ch_legacy_refund_record', [ 'amount_captured' => 1500 ] ) );
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( OrderStatus::PROCESSING, $order->get_status() );
+		$this->assertSame( '5.00', wc_format_decimal( $order->get_total_refunded(), 2 ) );
+		$this->assertCount( 1, $order->get_refunds() );
+	}
+
+
+	/**
+	 * Builds a charge.refunded notification for the refund Stripe itself creates for the
+	 * released remainder of a partial capture on older API versions. Stripe marks that
+	 * refund with the partial_capture reason; a merchant's refund of captured money never
+	 * carries it.
+	 *
+	 * @param string $charge_id The charge the release belongs to.
+	 * @param string $refund_id The Stripe refund ID of the release.
+	 * @param int    $amount    The released amount, in the smallest currency unit.
+	 * @return object
+	 */
+	private function build_release_refund_notification( string $charge_id, string $refund_id, int $amount ): object {
+		return $this->build_capture_notification(
+			'charge.refunded',
+			$charge_id,
+			[
+				'amount_captured' => 1500,
+				'amount_refunded' => $amount,
+				'refunds'         => (object) [
+					'data' => [
+						(object) [
+							'id'     => $refund_id,
+							'amount' => $amount,
+							'reason' => 'partial_capture',
+						],
+					],
+				],
+			]
+		);
+	}
+
+	/**
+	 * On older API versions the release arrives as its own refund, created by Stripe and
+	 * marked as a partial capture. The record it leaves is the release, so it is flagged
+	 * like the releases the capture event records on current versions: the flag, not the
+	 * event family that delivered the record, is what tells the two kinds of refund apart.
+	 *
+	 * @dataProvider provider_release_refund_event_order
+	 *
+	 * @param string[] $event_order The charge events, in delivery order.
+	 */
+	public function test_process_webhook_refund_records_stripe_release_as_release( array $event_order ) {
+		$order = $this->create_authorized_order( 'ch_stripe_release' );
+
+		$stub_charge_retrieval = $this->stub_charge_retrieval( 'ch_stripe_release', false );
+		add_filter( 'pre_http_request', $stub_charge_retrieval, 10, 3 );
+
+		foreach ( $event_order as $event_type ) {
+			if ( 'charge.refunded' === $event_type ) {
+				$this->mock_webhook_handler->process_webhook_refund( $this->build_release_refund_notification( 'ch_stripe_release', 're_stripe_release', 500 ) );
+			} else {
+				$this->mock_webhook_handler->process_webhook_capture(
+					$this->build_capture_notification(
+						'charge.captured',
+						'ch_stripe_release',
+						[
+							'amount_captured' => 1500,
+							'amount_refunded' => 500,
+						]
+					)
+				);
+			}
+		}
+
+		remove_filter( 'pre_http_request', $stub_charge_retrieval );
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( OrderStatus::PROCESSING, $order->get_status() );
+		$this->assertSame( '5.00', wc_format_decimal( $order->get_total_refunded(), 2 ) );
+		$this->assertCount( 1, $order->get_refunds() );
+
+		$refunds = $order->get_refunds();
+		$this->assertTrue( WC_Stripe_Order_Helper::get_instance()->is_released_authorization_refund( reset( $refunds ) ) );
+	}
+
+	/**
+	 * The two API families can both be live at once — Stripe's endpoint upgrade procedure
+	 * runs the old and new endpoints in parallel — so the release can be recorded by an
+	 * older-family refund event while the capture event still arrives rendered by the
+	 * current family, whose charge shows nothing refunded. The release must still be
+	 * recorded exactly once: the record the refund event left is flagged as the release,
+	 * so the capture event owes nothing further.
+	 */
+	public function test_process_webhook_capture_does_not_record_release_twice_across_api_families() {
+		$order = $this->create_authorized_order( 'ch_release_across_families' );
+
+		$stub_charge_retrieval = $this->stub_charge_retrieval( 'ch_release_across_families', false );
+		add_filter( 'pre_http_request', $stub_charge_retrieval, 10, 3 );
+
+		$this->mock_webhook_handler->process_webhook_refund( $this->build_release_refund_notification( 'ch_release_across_families', 're_release_across_families', 500 ) );
+		$this->mock_webhook_handler->process_webhook_capture( $this->build_capture_notification( 'charge.captured', 'ch_release_across_families', [ 'amount_captured' => 1500 ] ) );
+
+		remove_filter( 'pre_http_request', $stub_charge_retrieval );
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( OrderStatus::PROCESSING, $order->get_status() );
+		$this->assertSame( '5.00', wc_format_decimal( $order->get_total_refunded(), 2 ) );
+		$this->assertCount( 1, $order->get_refunds() );
+	}
+
+	/**
+	 * Only Stripe's own release carries the partial_capture reason. A refund the merchant
+	 * made — its reason is one of the values the refund API accepts — stays unflagged, so
+	 * it still counts as money returned when the release is measured.
+	 */
+	public function test_process_webhook_refund_does_not_flag_merchant_refund() {
+		$order = $this->create_authorized_order( 'ch_merchant_refund_reason' );
+
+		$stub_charge_retrieval = $this->stub_charge_retrieval( 'ch_merchant_refund_reason', false );
+		add_filter( 'pre_http_request', $stub_charge_retrieval, 10, 3 );
+
+		$this->mock_webhook_handler->process_webhook_refund(
+			$this->build_capture_notification(
+				'charge.refunded',
+				'ch_merchant_refund_reason',
+				[
+					'amount_captured' => 1500,
+					'amount_refunded' => 500,
+					'refunds'         => (object) [
+						'data' => [
+							(object) [
+								'id'     => 're_merchant_refund',
+								'amount' => 500,
+								'reason' => 'requested_by_customer',
+							],
+						],
+					],
+				]
+			)
+		);
+		$this->mock_webhook_handler->process_webhook_capture( $this->build_capture_notification( 'charge.captured', 'ch_merchant_refund_reason', [ 'amount_captured' => 1500 ] ) );
+
+		remove_filter( 'pre_http_request', $stub_charge_retrieval );
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( OrderStatus::PROCESSING, $order->get_status() );
+		$this->assertSame( '10.00', wc_format_decimal( $order->get_total_refunded(), 2 ) );
+		$this->assertCount( 2, $order->get_refunds() );
+
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$merchant     = array_filter(
+			$order->get_refunds(),
+			static function ( $refund ) use ( $order_helper ) {
+				return 're_merchant_refund' === $order_helper->get_stripe_refund_id_for_refund( $refund );
+			}
+		);
+		$this->assertCount( 1, $merchant );
+		$this->assertFalse( $order_helper->is_released_authorization_refund( reset( $merchant ) ) );
+	}
+
+	/**
 	 * Creates a Stripe order whose $20 charge is authorized but not captured yet.
 	 *
 	 * @param string $charge_id   The authorized charge ID.

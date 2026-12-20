@@ -1122,9 +1122,11 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 *
 	 * Measured against what's still unrefunded on the order, not the authorization, so a repeated
 	 * event, a charge.refunded event that already recorded the release, or an order reduced before
-	 * the capture doesn't refund more than was actually released. The trade-off: a refund of
-	 * captured money recorded before this event (only if its webhook overtakes the capture's)
-	 * shrinks the release by that amount, so the order under-refunds rather than over-refunds.
+	 * the capture doesn't refund more than was actually released. Refunds that returned captured
+	 * money are not part of the release, so they are added back below: one recorded before this
+	 * event (only if its webhook overtakes the capture's) must not shrink the release, or the
+	 * order under-refunds. A refund with no Stripe refund ID of its own still shrinks it, because
+	 * local evidence can't tell it apart from a merchant's manual adjustment.
 	 *
 	 * @since x.x.x
 	 * @param WC_Order $order           The order paid by the partially captured charge.
@@ -1137,7 +1139,58 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 		$total_refunded    = (float) $order->get_data_store()->get_total_refunded( $order ); // @phpstan-ignore-line method.notFound (PHPStan can't follow the generic get_data_store() return type to the order data store, whose interface declares get_total_refunded().)
 		$unrefunded_amount = WC_Stripe_Helper::get_stripe_amount( (float) $order->get_total() - $total_refunded, $order->get_currency() );
 
-		return $unrefunded_amount - $captured_amount;
+		return $unrefunded_amount - $captured_amount + WC_Stripe_Helper::get_stripe_amount( $this->get_returned_captured_amount( $order ), $order->get_currency() );
+	}
+
+	/**
+	 * The total of the order's refunds that returned captured money, in the order's currency.
+	 *
+	 * Only a refund carrying its own Stripe refund ID evidences returned money, and only while
+	 * the plugin hasn't flagged the record as the release itself: on current API versions the
+	 * release is recorded by this plugin and flagged, never by Stripe. Everything else — a
+	 * merchant's manual adjustment, and a refund recorded before refunds carried their own IDs,
+	 * which local evidence cannot tell apart from one — keeps counting against the release.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order $order The order paid by the partially captured charge.
+	 * @return float Zero when no refund on the order evidences returned money.
+	 */
+	private function get_returned_captured_amount( WC_Order $order ): float {
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$returned     = 0.0;
+
+		// Queried directly rather than read from the order: WC_Order::get_refunds() serves the
+		// refund IDs from the object cache, which can predate a refund recorded by a concurrent
+		// delivery of a webhook — the same staleness the database read above guards against.
+		$refunds = wc_get_orders(
+			[
+				'type'   => 'shop_order_refund',
+				'parent' => $order->get_id(),
+				'limit'  => -1,
+			]
+		);
+
+		if ( ! is_array( $refunds ) ) {
+			return 0.0;
+		}
+
+		foreach ( $refunds as $refund ) {
+			if ( ! $refund instanceof WC_Order_Refund ) {
+				continue;
+			}
+
+			if ( $order_helper->is_released_authorization_refund( $refund ) ) {
+				continue;
+			}
+
+			if ( ! $order_helper->get_stripe_refund_id_for_refund( $refund ) ) {
+				continue;
+			}
+
+			$returned += (float) $refund->get_amount();
+		}
+
+		return $returned;
 	}
 
 	/**
@@ -1420,6 +1473,23 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 
 				$this->set_stripe_order_status_before_refund( $order, $order->get_status() );
 
+				// Stripe creates the refund that releases the uncaptured remainder of a partial
+				// capture itself and marks it with this reason, on the API versions that
+				// represent the release as a refund at all. That record is the release, not
+				// money returned to the customer, so it is flagged as it's created, the way
+				// the capture path flags the releases it records: whatever tells the two apart
+				// later — the refund email, the release calculation — reads the flag, and the
+				// flag must not depend on which event family delivered the record.
+				$is_stripe_release = isset( $refund_object->reason ) && 'partial_capture' === $refund_object->reason;
+				if ( $is_stripe_release ) {
+					$flag_release_refund = static function ( $created_refund ) use ( $order_helper ) {
+						if ( $created_refund instanceof WC_Order_Refund ) {
+							$order_helper->mark_refund_as_released_authorization( $created_refund );
+						}
+					};
+					add_action( 'woocommerce_create_refund', $flag_release_refund );
+				}
+
 				// Create the refund.
 				$refund = wc_create_refund(
 					[
@@ -1428,6 +1498,10 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 						'reason'   => $reason,
 					]
 				);
+
+				if ( $is_stripe_release ) {
+					remove_action( 'woocommerce_create_refund', $flag_release_refund );
+				}
 
 				$stripe_refund_id = $refund_object->id;
 

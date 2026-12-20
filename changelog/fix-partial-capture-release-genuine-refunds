@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Record the full released amount for a partial capture when a genuine refund was recorded before the capture event, and record the release Stripe itself creates on older API versions as a release rather than as returned money
