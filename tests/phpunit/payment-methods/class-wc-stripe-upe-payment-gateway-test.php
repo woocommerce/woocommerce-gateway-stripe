@@ -6679,6 +6679,9 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$order = WC_Helper_Order::create_order();
 		$order->set_status( OrderStatus::PENDING );
 		$order->update_meta_data( '_stripe_intent_id', 'pi_old' );
+		$order->update_meta_data( '_stripe_source_id', 'pm_old' );
+		$order->update_meta_data( '_stripe_upe_payment_type', $old_payment_type );
+		$order->update_meta_data( '_stripe_customer_id', 'cus_mock' );
 		$order->save();
 
 		$old_intent                       = (object) wp_parse_args(
@@ -6786,29 +6789,87 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$processed_order = wc_get_order( $order->get_id() );
 		$this->assertSame( $proceed ? 'success' : 'failure', $response['result'] );
+		if ( ! $proceed ) {
+			$this->assertSame( 'pm_old', $processed_order->get_meta( '_stripe_source_id' ) );
+			$this->assertSame( $old_payment_type, $processed_order->get_meta( '_stripe_upe_payment_type' ) );
+			$this->assertSame( 'cus_mock', $processed_order->get_meta( '_stripe_customer_id' ) );
+		}
 		$this->assertSame( 'success' === $outcome ? 'pi_new' : 'pi_old', $processed_order->get_meta( '_stripe_intent_id' ) );
 		$this->assertSame( 'raced_success' === $outcome ? OrderStatus::PROCESSING : OrderStatus::PENDING, $processed_order->get_status() );
 		$this->assertEmpty( WC_Stripe_Order_Helper::get_instance()->get_order_existing_payment_lock( $processed_order ) );
 		$this->assertSame( $reuse || in_array( $outcome, [ 'lookup_error', 'lookup_null' ], true ) ? 0 : 1, $cancel_calls );
 	}
 
+	/**
+	 * Invalid replacement details must not retire the payment the shopper can still complete.
+	 *
+	 * @dataProvider provide_invalid_replacement_payments
+	 * @param string $failure Replacement validation failure.
+	 */
+	public function test_invalid_replacement_preserves_original_payment( string $failure ): void {
+		$order = WC_Helper_Order::create_order();
+		$order->update_meta_data( '_stripe_intent_id', 'pi_old' );
+		$order->update_meta_data( '_stripe_source_id', 'pm_old' );
+		$order->update_meta_data( '_stripe_upe_payment_type', 'us_bank_account' );
+		$order->update_meta_data( '_stripe_customer_id', 'cus_mock' );
+		if ( 'minimum' === $failure ) {
+			$order->set_total( '0.01' );
+		}
+		$order->save();
+
+		$_POST                         = [
+			'payment_method'           => 'stripe',
+			'wc-stripe-payment-method' => 'pm_mock',
+		];
+		$payment_method                = $this->array_to_object( self::MOCK_CARD_PAYMENT_METHOD_TEMPLATE );
+		$payment_method->card->funding = 'prepaid';
+		$this->mock_gateway->method( 'get_stripe_customer_id' )->willReturn( 'cus_mock' );
+		$this->mock_gateway->expects( $this->once() )->method( 'stripe_request' )
+			->with( 'payment_methods/pm_mock' )->willReturn( $payment_method );
+		$this->mock_gateway->intent_controller->expects( $this->never() )->method( 'create_and_confirm_payment_intent' );
+		if ( 'prepaid' === $failure ) {
+			add_filter( 'wc_stripe_allow_prepaid_card', '__return_false' );
+		}
+		try {
+			$result = $this->mock_gateway->process_payment( $order->get_id() );
+		} finally {
+			remove_filter( 'wc_stripe_allow_prepaid_card', '__return_false' );
+			$_POST = [];
+		}
+		$this->assertSame( 'failure', $result['result'] );
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( 'pi_old', $order->get_meta( '_stripe_intent_id' ) );
+		$this->assertSame( 'pm_old', $order->get_meta( '_stripe_source_id' ) );
+		$this->assertSame( 'us_bank_account', $order->get_meta( '_stripe_upe_payment_type' ) );
+		$this->assertSame( 'cus_mock', $order->get_meta( '_stripe_customer_id' ) );
+	}
+
+	public function provide_invalid_replacement_payments(): array {
+		return [
+			'prepaid card'   => [ 'prepaid' ],
+			'minimum amount' => [ 'minimum' ],
+		];
+	}
+
 	public function provide_pending_payment_intent_retries(): array {
 		return [
-			'3DS retry'                  => [ 'requires_action', 'success' ],
-			'unconfirmed retry'          => [ 'requires_confirmation', 'success' ],
-			'ACH to card retry'          => [ 'requires_action', 'success', 'payment_method', 'us_bank_account' ],
-			'confirmation token retry'   => [ 'requires_action', 'success', 'confirmation_token' ],
-			'DPM retry'                  => [ 'requires_action', 'success', 'dpm' ],
-			'compatible declined intent' => [ 'requires_payment_method', 'reuse' ],
-			'lookup error'               => [ 'requires_action', 'lookup_error' ],
-			'lookup returned null'       => [ 'requires_action', 'lookup_null' ],
-			'cancel error'               => [ 'requires_action', 'error' ],
-			'cancel timeout'             => [ 'requires_action', 'throws' ],
-			'cancel returned null'       => [ 'requires_action', 'null' ],
-			'cancel returned wrong ID'   => [ 'requires_action', 'wrong_id' ],
-			'cancel not confirmed'       => [ 'requires_action', 'wrong_status' ],
-			'original payment won race'  => [ 'requires_action', 'raced_success' ],
-			'token cancellation race'    => [ 'requires_action', 'raced_success', 'confirmation_token' ],
+			'3DS retry'                   => [ 'requires_action', 'success' ],
+			'unconfirmed retry'           => [ 'requires_confirmation', 'success' ],
+			'ACH to card retry'           => [ 'requires_action', 'success', 'payment_method', 'us_bank_account' ],
+			'confirmation token retry'    => [ 'requires_action', 'success', 'confirmation_token' ],
+			'DPM retry'                   => [ 'requires_action', 'success', 'dpm' ],
+			'compatible declined intent'  => [ 'requires_payment_method', 'reuse' ],
+			'lookup error'                => [ 'requires_action', 'lookup_error' ],
+			'lookup returned null'        => [ 'requires_action', 'lookup_null' ],
+			'ACH to card cancel failure'  => [ 'requires_action', 'error', 'payment_method', 'us_bank_account' ],
+			'ACH to token cancel failure' => [ 'requires_action', 'error', 'confirmation_token', 'us_bank_account' ],
+			'cancel error'                => [ 'requires_action', 'error' ],
+			'cancel timeout'              => [ 'requires_action', 'throws' ],
+			'cancel returned null'        => [ 'requires_action', 'null' ],
+			'cancel returned wrong ID'    => [ 'requires_action', 'wrong_id' ],
+			'cancel not confirmed'        => [ 'requires_action', 'wrong_status' ],
+			'original payment won race'   => [ 'requires_action', 'raced_success' ],
+			'token cancellation race'     => [ 'requires_action', 'raced_success', 'confirmation_token' ],
 		];
 	}
 

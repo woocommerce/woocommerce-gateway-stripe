@@ -2450,14 +2450,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			$upe_payment_method            = $this->resolve_upe_payment_method_for_processing( $payment_information );
 			$response_args                 = [];
 
-			// Make sure that we attach the payment method and the customer ID to the order meta data.
-			$this->set_payment_method_id_for_order( $order, $payment_method_id );
 			$this->set_customer_id_for_order( $order, $payment_information['customer'] );
-
-			// Only update the payment_type if we have a reference to the payment type the customer selected.
-			if ( '' !== $selected_payment_type ) {
-				$this->set_selected_payment_type_for_order( $order, $selected_payment_type );
-			}
 
 			// Retrieve the payment method object from Stripe.
 			$payment_method = $this->stripe_request( 'payment_methods/' . $payment_method_id );
@@ -2508,7 +2501,15 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 						$order_helper->unlock_order_payment( $order );
 						return $this->get_checkout_failure_response( __( "We're not able to process this payment. Please try again later.", 'woocommerce-gateway-stripe' ) );
 					}
+				}
 
+				// A blocked retry must leave the original payment's reconciliation metadata intact.
+				$this->set_payment_method_id_for_order( $order, $payment_method_id );
+				if ( '' !== $selected_payment_type ) {
+					$this->set_selected_payment_type_for_order( $order, $selected_payment_type );
+				}
+
+				if ( $payment_needed ) {
 					// Create a payment intent, or update an existing one associated with the order.
 					$payment_intent = $this->process_payment_intent_for_order( $order, $payment_information );
 				} elseif ( $is_using_saved_payment_method && WC_Stripe_Payment_Methods::CASHAPP_PAY === $selected_payment_type ) {
@@ -2666,19 +2667,18 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 
 			$selected_payment_type = $payment_information['selected_payment_type'];
 
+			$payment_needed = $this->is_payment_needed( $order->get_id() );
+			if ( $payment_needed && $order instanceof WC_Order && ! $this->cancel_pending_payment_intent( $order ) ) {
+				return $this->get_checkout_failure_response( __( "We're not able to process this payment. Please try again later.", 'woocommerce-gateway-stripe' ) );
+			}
+
 			// Persist the selected payment type (when known) before the intent request so
 			// parallel readers (e.g. webhooks fired by the confirmation) see it.
 			if ( $order instanceof WC_Order && is_string( $selected_payment_type ) && '' !== $selected_payment_type ) {
 				$this->set_selected_payment_type_for_order( $order, $selected_payment_type );
 			}
 
-			$payment_needed = $this->is_payment_needed( $order->get_id() );
-
 			if ( $payment_needed ) {
-				if ( $order instanceof WC_Order && ! $this->cancel_pending_payment_intent( $order ) ) {
-					return $this->get_checkout_failure_response( __( "We're not able to process this payment. Please try again later.", 'woocommerce-gateway-stripe' ) );
-				}
-
 				$payment_intent = $this->process_payment_intent_for_order( $order, $payment_information );
 			} else {
 				// TODO: add confirmation token support, if possible.
