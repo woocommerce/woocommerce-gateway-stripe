@@ -1906,7 +1906,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			if ( 'complete' === $checkout_session_status && $this->may_checkout_session_payment_succeed( $checkout_session, $order ) ) {
 				if ( $this->is_checkout_session_paid( $checkout_session ) ) {
 					$settlement_attempted = true;
-					if ( $this->settle_order_from_paid_checkout_session( $order, $checkout_session_id, $replacement_session_id ) ) {
+					if ( $this->settle_order_from_paid_checkout_session( $order, $checkout_session, $replacement_session_id ) ) {
 						return self::STORED_SESSION_SETTLED;
 					}
 				}
@@ -1959,41 +1959,45 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	 * @since x.x.x
 	 *
 	 * @param WC_Order $order                The order being paid, as read before the lock.
-	 * @param string   $checkout_session_id  The Checkout Session stored on the order.
+	 * @param object   $checkout_session     The complete and paid Checkout Session stored on the order.
 	 * @param string   $submitted_session_id The Checkout Session the shopper just submitted, if any.
 	 * @return bool True when the order is paid afterwards.
 	 */
-	private function settle_order_from_paid_checkout_session( WC_Order $order, string $checkout_session_id, string $submitted_session_id ): bool {
-		$order_helper       = WC_Stripe_Order_Helper::get_instance();
-		$log_context        = [
+	private function settle_order_from_paid_checkout_session( WC_Order $order, object $checkout_session, string $submitted_session_id ): bool {
+		$order_helper        = WC_Stripe_Order_Helper::get_instance();
+		$checkout_session_id = (string) ( $checkout_session->id ?? '' );
+		$intent_id           = isset( $checkout_session->payment_intent ) && is_string( $checkout_session->payment_intent ) ? $checkout_session->payment_intent : '';
+		$log_context         = [
 			'order_id'             => $order->get_id(),
 			'checkout_session_id'  => $checkout_session_id,
 			'submitted_session_id' => $submitted_session_id,
+			'payment_intent_id'    => $intent_id,
 		];
-		$settlement_started = false;
+		$settlement_started  = false;
 
 		try {
+			if ( '' === $intent_id ) {
+				WC_Stripe_Logger::info( 'Order not settled at checkout: the stored Checkout Session has no PaymentIntent.', $log_context );
+				return false;
+			}
+
 			// One request for everything settling needs. It is not cached: the charge holds billing details.
-			$checkout_session = $this->stripe_request(
+			$intent = $this->stripe_request(
 				add_query_arg(
-					[ 'expand' => [ 'payment_intent.payment_method', 'payment_intent.latest_charge' ] ],
-					'checkout/sessions/' . rawurlencode( $checkout_session_id )
+					[ 'expand' => [ 'payment_method', 'latest_charge' ] ],
+					'payment_intents/' . rawurlencode( $intent_id )
 				)
 			);
-			$intent           = is_object( $checkout_session ) && isset( $checkout_session->payment_intent ) ? $checkout_session->payment_intent : null;
-			$charge           = is_object( $intent ) && isset( $intent->latest_charge ) ? $intent->latest_charge : null;
+			$charge = is_object( $intent ) && isset( $intent->latest_charge ) ? $intent->latest_charge : null;
 
 			if (
-				! is_object( $checkout_session )
-				|| ( $checkout_session->id ?? '' ) !== $checkout_session_id
-				|| 'complete' !== ( $checkout_session->status ?? '' )
-				|| ! $this->is_checkout_session_paid( $checkout_session )
-				|| ! $intent instanceof stdClass
+				! $intent instanceof stdClass
+				|| ( $intent->id ?? '' ) !== $intent_id
 				|| WC_Stripe_Intent_Status::SUCCEEDED !== ( $intent->status ?? '' )
 				|| ! $charge instanceof stdClass
 				|| $this->is_charge_refunded_or_disputed( $charge )
 			) {
-				WC_Stripe_Logger::info( 'Order not settled at checkout: the stored Checkout Session\'s payment could not be verified.', $log_context );
+				WC_Stripe_Logger::info( 'Order not settled at checkout: the stored Checkout Session\'s PaymentIntent could not be verified.', $log_context );
 				return false;
 			}
 
@@ -2033,9 +2037,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 				return true;
 			}
 
-			// Settlement expects the PaymentIntent as an ID, as webhooks deliver it.
-			$checkout_session->payment_intent = $intent->id;
-			$settlement_started               = true;
+			$settlement_started = true;
 			( new WC_Stripe_Webhook_Handler() )->process_checkout_session_payment( $fresh_order, $checkout_session, '', $intent, $charge );
 		} catch ( Throwable $e ) {
 			// Not just exceptions: settlement runs other plugins' payment callbacks. The order is left as it

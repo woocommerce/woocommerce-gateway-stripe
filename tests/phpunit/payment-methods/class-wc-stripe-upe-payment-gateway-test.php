@@ -4341,15 +4341,13 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 					return clone $session;
 				}
 
-				if ( str_starts_with( $path, 'checkout/sessions/cs_test_earlier?' ) ) {
+				if ( str_starts_with( $path, 'payment_intents/pi_earlier?' ) ) {
 					// The webhook can settle the order after this request read it, but before it takes the lock.
 					if ( str_contains( $problem, 'webhook_settled_first' ) ) {
 						wc_get_order( $order->get_id() )->payment_complete( 'ch_earlier' );
 					}
 
-					$expanded                 = clone $session;
-					$expanded->payment_intent = clone $intent;
-					return $expanded;
+					return clone $intent;
 				}
 
 				if ( 'checkout/sessions/cs_test_retry' === $path ) {
