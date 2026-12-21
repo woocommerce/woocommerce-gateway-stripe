@@ -429,11 +429,19 @@ class WC_Stripe_Order_Reconciliation {
 				// comes from another payment attempt on the same order, for example through pay-for-order.
 				$has_other_intent = '' !== $stored_intent_id && $stored_intent_id !== $session_intent_id;
 
-				$session_state = $this->get_checkout_session_state( $session, $session_id );
+				// Without another attempt, following the session's own PaymentIntent reaches the same outcome,
+				// and keeps its more precise notes and the delayed payment window.
+				$session_state = $this->get_checkout_session_state( $session, $session_id, $has_other_intent ? $session_intent : null );
 				if ( self::STATE_PENDING === $session_state ) {
 					// A session that can still be paid is followed, unless a later payment attempt was verifiably paid.
 					$other_intent = $has_other_intent ? $this->get_settleable_payment_intent( $stored_intent_id ) : null;
 					if ( null === $other_intent ) {
+						if ( 'complete' === ( $session->status ?? '' ) && is_object( $session_intent ) ) {
+							// The session's async payment may take days, so keep checking for as long as it can.
+							$this->maybe_mark_delayed_payment( $order, $session_intent );
+							$intent_status = (string) ( $session_intent->status ?? '' );
+							return $this->retry( 'The PaymentIntent of the Checkout Session is not paid yet (status: ' . $intent_status . ').', $order_id, $session_intent_id, $intent_status );
+						}
 						$session_status = (string) ( $session->status ?? '' );
 						return $this->retry( 'The Checkout Session is not paid yet (status: ' . $session_status . ').', $order_id, $session_id, $session_status );
 					}
@@ -1177,11 +1185,17 @@ class WC_Stripe_Order_Reconciliation {
 	 * - Final: expired, or not an order's payment session at all, so it never will be paid.
 	 * - Pending: open, or complete and still waiting for its PaymentIntent.
 	 *
-	 * @param object $session    Checkout Session from Stripe.
-	 * @param string $session_id Session ID stored on the order.
+	 * A session completes as soon as the customer submits the payment, so with its PaymentIntent the state
+	 * follows that payment: pending while it is processing or needs an action, final once it was canceled or
+	 * failed (an async payment that fails goes back to requiring a payment method, which a complete session
+	 * can't collect anymore).
+	 *
+	 * @param object      $session        Checkout Session from Stripe.
+	 * @param string      $session_id     Session ID stored on the order.
+	 * @param object|null $session_intent The session's expanded PaymentIntent, or null to judge the session alone.
 	 * @return string One of the STATE_* constants.
 	 */
-	private function get_checkout_session_state( object $session, string $session_id ): string {
+	private function get_checkout_session_state( object $session, string $session_id, ?object $session_intent = null ): string {
 		if ( 'checkout.session' !== ( $session->object ?? '' )
 			|| ( $session->id ?? '' ) !== $session_id
 			|| 'payment' !== ( $session->mode ?? '' )
@@ -1191,7 +1205,17 @@ class WC_Stripe_Order_Reconciliation {
 		}
 
 		$has_intent = is_string( $session->payment_intent ?? null ) && '' !== $session->payment_intent;
-		return 'complete' === ( $session->status ?? '' ) && $has_intent ? self::STATE_PAID : self::STATE_PENDING;
+		if ( 'complete' !== ( $session->status ?? '' ) || ! $has_intent ) {
+			return self::STATE_PENDING;
+		}
+		if ( null === $session_intent ) {
+			return self::STATE_PAID;
+		}
+
+		if ( WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD === ( $session_intent->status ?? '' ) ) {
+			return self::STATE_FINAL;
+		}
+		return $this->get_payment_intent_state( $session_intent, $session->payment_intent );
 	}
 
 	/**

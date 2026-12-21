@@ -202,6 +202,46 @@ class WC_Stripe_Order_Reconciliation_Test extends WP_UnitTestCase {
 		];
 	}
 
+	/** @dataProvider provide_unpaid_payments_of_a_completed_session */
+	public function test_completed_session_with_an_unpaid_payment_gives_way_to_a_paid_later_payment_attempt( string $session_intent_status, string $later_intent_status, bool $expect_paid ): void {
+		$order = $this->create_pending_stripe_order( true );
+		$order->update_meta_data( '_stripe_intent_id', 'pi_recovery' );
+		$order->save();
+		$this->use_real_settlement();
+		$objects = $this->successful_stripe_objects( $order );
+		$objects['/payment_intents/pi_recovery']->status = $later_intent_status;
+
+		// A session completes when the customer submits the payment, before an async payment method confirms it.
+		$session_intent                 = clone $objects['/payment_intents/pi_recovery'];
+		$session_intent->id             = 'pi_from_the_session';
+		$session_intent->status         = $session_intent_status;
+		$session_intent->latest_charge  = null;
+		$session_intent->payment_method = (object) [
+			'id'   => 'pm_from_the_session',
+			'type' => WC_Stripe_Payment_Methods::ACH,
+		];
+		$objects['/checkout/sessions/cs_recovery']->payment_intent = $session_intent;
+		$this->mock_stripe_objects( $objects );
+
+		$this->reconciliation->reconcile_order_payment( $order->get_id() );
+
+		$checked = wc_get_order( $order->get_id() );
+		$this->assertSame( $expect_paid, $checked->is_paid() );
+		$this->assertSame( $expect_paid ? 'ch_recovery' : '', $checked->get_transaction_id() );
+		// Without a paid payment yet, either attempt may still pay, so the checks go on for as long as the session's ACH payment can take.
+		$this->assertCount( $expect_paid ? 0 : 1, $this->scheduled_checks( $order->get_id() ) );
+		$this->assertSame( $expect_paid ? '' : 'yes', $checked->get_meta( WC_Stripe_Order_Reconciliation::DELAYED_META, true ) );
+	}
+
+	public static function provide_unpaid_payments_of_a_completed_session(): array {
+		return [
+			'session payment processing'                     => [ WC_Stripe_Intent_Status::PROCESSING, WC_Stripe_Intent_Status::SUCCEEDED, true ],
+			'session payment canceled'                       => [ WC_Stripe_Intent_Status::CANCELED, WC_Stripe_Intent_Status::SUCCEEDED, true ],
+			'session payment failed'                         => [ WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD, WC_Stripe_Intent_Status::SUCCEEDED, true ],
+			'session payment and later attempt both pending' => [ WC_Stripe_Intent_Status::PROCESSING, WC_Stripe_Intent_Status::PROCESSING, false ],
+		];
+	}
+
 	public function test_final_session_without_another_intent_stops(): void {
 		$order = $this->create_pending_stripe_order( true );
 		$order->update_meta_data( '_stripe_intent_id', 'pi_recovery' );

@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Order reconciliation settles an Adaptive Pricing order through a later paid attempt when the Checkout Session's own payment is still processing, failed or was canceled
