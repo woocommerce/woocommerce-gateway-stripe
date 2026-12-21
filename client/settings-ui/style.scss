@@ -30,28 +30,28 @@ body.wc-stripe-settings-full-page {
 
 .wc-stripe-settings-ui {
 	// The design's content column is 720px wide.
-	&__sections {
+	.wc-stripe-settings-ui__sections {
 		width: 100%;
 		max-width: 720px;
 		margin: styles.$grid-unit-10 auto styles.$grid-unit-60;
 	}
 
-	&__card {
+	.wc-stripe-settings-ui__card {
 		scroll-margin-top: styles.$grid-unit-30;
 	}
 
-	&__snackbars {
+	.wc-stripe-settings-ui__snackbars {
 		position: absolute;
 		z-index: 2;
 		inset-block-end: styles.$grid-unit-30;
 		inset-inline-start: styles.$grid-unit-30;
 	}
 
-	&__muted {
+	.wc-stripe-settings-ui__muted {
 		color: styles.$gray-700;
 	}
 
-	&__eyebrow {
+	.wc-stripe-settings-ui__eyebrow {
 		margin: 0;
 		color: styles.$gray-900;
 		font-size: 11px;
@@ -60,11 +60,11 @@ body.wc-stripe-settings-full-page {
 		text-transform: uppercase;
 	}
 
-	&__subsection + &__subsection {
+	.wc-stripe-settings-ui__subsection + &__subsection {
 		margin-top: styles.$grid-unit-30;
 	}
 
-	&__link-list {
+	.wc-stripe-settings-ui__link-list {
 		display: grid;
 		grid-template-columns: repeat( auto-fit, minmax( 220px, 1fr ) );
 		gap: styles.$grid-unit-15 styles.$grid-unit-20;
@@ -77,7 +77,7 @@ body.wc-stripe-settings-full-page {
 		}
 	}
 
-	&__statement-previews {
+	.wc-stripe-settings-ui__statement-previews {
 		display: grid;
 		grid-template-columns: repeat( auto-fit, minmax( 220px, 1fr ) );
 		gap: styles.$grid-unit-20;

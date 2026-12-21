@@ -1,14 +1,14 @@
 @use '../../styles/abstracts/styles';
 
 .wc-stripe-connection {
-	&__heading {
+	.wc-stripe-connection__heading {
 		margin: 0;
 		font-size: 13px;
 		font-weight: 400;
 		line-height: 20px;
 	}
 
-	&__summary {
+	.wc-stripe-connection__summary {
 		display: list-item;
 		color: styles.$gray-900;
 		font-size: 13px;
@@ -16,26 +16,26 @@
 		cursor: pointer;
 	}
 
-	&__account-details {
+	.wc-stripe-connection__account-details {
 		display: flex;
 		flex-direction: column;
 		gap: styles.$grid-unit-20;
 		margin-top: styles.$grid-unit-20;
 	}
 
-	&__account {
+	.wc-stripe-connection__account {
 		display: flex;
 		gap: styles.$grid-unit-30;
 		align-items: flex-start;
 		justify-content: space-between;
 	}
 
-	&__identity {
+	.wc-stripe-connection__identity {
 		min-width: 0;
 		overflow-wrap: anywhere;
 	}
 
-	&__statuses {
+	.wc-stripe-connection__statuses {
 		display: flex;
 		flex-wrap: wrap;
 		gap: styles.$grid-unit-20 styles.$grid-unit-30;
@@ -45,14 +45,14 @@
 		list-style: none;
 	}
 
-	&__status {
+	.wc-stripe-connection__status {
 		display: flex;
 		gap: styles.$grid-unit-10;
 		align-items: center;
 		margin: 0;
 	}
 
-	&__status-label {
+	.wc-stripe-connection__status-label {
 		color: styles.$gray-700;
 		font-size: 11px;
 		font-weight: 600;
@@ -61,7 +61,7 @@
 	}
 
 	@media ( max-width: styles.$break-small ) {
-		&__account {
+		.wc-stripe-connection__account {
 			flex-direction: column;
 		}
 	}

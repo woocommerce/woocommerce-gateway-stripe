@@ -6,22 +6,22 @@
 		pointer-events: none;
 	}
 
-	&__tabs {
+	.wc-stripe-payment-methods__tabs {
 		margin-bottom: styles.$grid-unit-30;
 	}
 
-	&__panel-description {
+	.wc-stripe-payment-methods__panel-description {
 		margin: 0;
 		color: styles.$gray-700;
 	}
 
-	&__list {
+	.wc-stripe-payment-methods__list {
 		margin: styles.$grid-unit-10 0 0;
 		padding: 0;
 		list-style: none;
 	}
 
-	&__row {
+	.wc-stripe-payment-methods__row {
 		display: flex;
 		align-items: flex-start;
 		gap: styles.$grid-unit-10;
@@ -35,24 +35,24 @@
 
 	// The control column is a fixed toggle's width so labels line up whether a row shows a toggle or
 	// the manual-capture info icon.
-	&__control {
+	.wc-stripe-payment-methods__control {
 		flex: 0 0 32px;
 	}
 
-	&__details {
+	.wc-stripe-payment-methods__details {
 		flex: 1 1 auto;
 		min-width: 0;
 	}
 
-	&__label {
+	.wc-stripe-payment-methods__label {
 		color: styles.$gray-900;
 	}
 
-	&__description {
+	.wc-stripe-payment-methods__description {
 		color: styles.$gray-700;
 	}
 
-	&__icon {
+	.wc-stripe-payment-methods__icon {
 		display: none;
 		flex: 0 0 auto;
 		margin-left: styles.$grid-unit-10;
@@ -63,12 +63,12 @@
 	}
 
 	// Fades the row but not the info icon, which stays readable as the explanation for the fade.
-	&__row--muted &__details,
-	&__row--muted &__icon {
+	.wc-stripe-payment-methods__row--muted .wc-stripe-payment-methods__details,
+	.wc-stripe-payment-methods__row--muted .wc-stripe-payment-methods__icon {
 		opacity: 0.5;
 	}
 
-	&__blocked-trigger {
+	.wc-stripe-payment-methods__blocked-trigger {
 		display: inline-flex;
 		padding: 0;
 		border: 0;
@@ -76,11 +76,11 @@
 		cursor: pointer;
 	}
 
-	&__blocked-icon {
+	.wc-stripe-payment-methods__blocked-icon {
 		fill: styles.$alert-yellow;
 	}
 
-	&__control .components-base-control__field {
+	.wc-stripe-payment-methods__control .components-base-control__field {
 		margin-bottom: 0;
 	}
 }
