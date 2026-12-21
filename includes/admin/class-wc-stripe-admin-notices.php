@@ -119,6 +119,7 @@ class WC_Stripe_Admin_Notices {
 		if ( WC_Stripe_Subscriptions_Helper::is_subscriptions_enabled() ) {
 			$this->subscription_check_detachment();
 			$this->subscription_check_detachment_bulk_action();
+			$this->check_radar_blocked_renewals();
 		}
 
 		foreach ( (array) $this->notices as $notice_key => $notice ) {
@@ -235,6 +236,48 @@ class WC_Stripe_Admin_Notices {
 		$message .= ' ' . __( 'No customer passwords were reset.', 'woocommerce-gateway-stripe' );
 
 		$this->add_admin_notice( 'express_checkout_password_cleanup', 'notice notice-warning', $message, true );
+	}
+
+	/**
+	 * Points merchants at subscriptions that a Stripe Radar-blocked renewal left on hold, so they can ask the customer to pay.
+	 *
+	 * Shown on WooCommerce screens only, until dismissed or until no affected subscription is left.
+	 *
+	 * @return void
+	 */
+	public function check_radar_blocked_renewals(): void {
+		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+		if ( ! $screen || ! function_exists( 'wc_get_screen_ids' ) || ! in_array( $screen->id, wc_get_screen_ids(), true ) ) {
+			return;
+		}
+
+		$count = WC_Stripe_Radar_Blocked_Renewals::count_subscriptions_for_notice();
+		if ( 0 === $count ) {
+			return;
+		}
+
+		$message  = '<strong>' . esc_html__( 'Some Stripe subscription renewals need your attention', 'woocommerce-gateway-stripe' ) . '</strong><br>';
+		$message .= esc_html(
+			sprintf(
+				/* translators: %d: number of subscriptions */
+				_n(
+					'%d subscription is on hold because Stripe Radar blocked its renewal payment, and no further payment was attempted.',
+					'%d subscriptions are on hold because Stripe Radar blocked their renewal payment, and no further payment was attempted.',
+					$count,
+					'woocommerce-gateway-stripe'
+				),
+				$count
+			)
+		);
+		$message .= ' ' . esc_html__( 'To let a customer pay and reactivate their subscription, open the latest renewal order of the subscription, copy the "Customer payment page" link next to the order status, and share it with the customer.', 'woocommerce-gateway-stripe' );
+
+		$view_action = sprintf(
+			'<a href="%s" class="button button-primary" style="margin:0 0 1em;">%s</a>',
+			esc_url( WC_Stripe_Radar_Blocked_Renewals::get_list_table_url() ),
+			esc_html__( 'View subscriptions', 'woocommerce-gateway-stripe' )
+		);
+
+		$this->add_admin_notice( 'radar_blocked_renewals', 'notice notice-warning', $message, true, [ $view_action ] );
 	}
 
 	/**
@@ -1042,6 +1085,9 @@ class WC_Stripe_Admin_Notices {
 					break;
 				case 'ece_location':
 					update_option( 'wc_stripe_show_ece_location_notice', 'no' );
+					break;
+				case 'radar_blocked_renewals':
+					WC_Stripe_Radar_Blocked_Renewals::dismiss_notice();
 					break;
 				case 'express_checkout_password_cleanup':
 					if ( current_user_can( 'manage_options' ) ) {
