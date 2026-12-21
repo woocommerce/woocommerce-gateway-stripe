@@ -1,6 +1,14 @@
 includes:
 	- phpstan-baseline.neon
 	- vendor/szepeviktor/phpstan-wordpress/extension.neon
+	# Official WooCommerce stubs extensions we integrate with.
+	# We use the oldest available versions for now.
+	- vendor/woocommerce/php-stubs/stubs/woocommerce-subscriptions/9.3.0.neon
+	- vendor/woocommerce/php-stubs/stubs/woocommerce-product-addons/7.2.0.neon
+	- vendor/woocommerce/php-stubs/stubs/woocommerce-bookings/3.10.0.neon
+	- vendor/woocommerce/php-stubs/stubs/woocommerce-payments/11.0.1.neon
+	- vendor/woocommerce/php-stubs/stubs/woocommerce-pre-orders/latest.neon
+	- vendor/woocommerce/php-stubs/stubs/woocommerce-deposits/latest.neon
 
 services:
 	-
@@ -21,7 +29,6 @@ parameters:
 		- vendor/php-stubs/woocommerce-stubs/woocommerce-packages-stubs.php
 	scanDirectories:
 		- phpstan-stubs
-		- tests/phpunit/helpers
 	treatPhpDocTypesAsCertain: false
 	parallel:
 		maximumNumberOfProcesses: 4
@@ -37,8 +44,7 @@ parameters:
 			message: '#generic class WP_REST_Request (but )?does not specify its types#'
 			identifier: missingType.generics
 		# WCS_Retry / WCS_Retry_Manager are provided by the WooCommerce Subscriptions plugin,
-		# which is an optional runtime dependency. The phpstan-stubs/ and tests/phpunit/helpers/
-		# stand-ins declare these methods so PHPStan can resolve the calls, but the defensive
+		# which is an optional runtime dependency. Its stubs declare these methods, but the defensive
 		# method_exists() guards still have to run at runtime in case an older Subscriptions
 		# release is installed without the methods.
 		-
