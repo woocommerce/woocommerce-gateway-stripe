@@ -28,6 +28,7 @@ class WC_Stripe_Update_Manager_Test extends WP_UnitTestCase {
 			[ WC_Stripe_Express_Checkout_Password_Cleanup::class, 'maybe_migrate', 'instance' ],
 			[ WC_Stripe_Failed_Refund_Email_Additional_Content_Update::class, 'maybe_migrate', 'instance' ],
 			[ WC_Stripe_Remove_Duplicate_Webhook_Keys::class, 'maybe_migrate', 'instance' ],
+			[ WC_Stripe_Radar_Blocked_Renewals_Scan::class, 'maybe_migrate', 'instance' ],
 		];
 
 		$this->assertCount( count( $expected_functions ), $result );
