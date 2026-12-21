@@ -75,6 +75,17 @@ class WC_Stripe_Express_Checkout_Custom_Fields {
 		$custom_checkout_data   = $this->get_custom_checkout_data_from_request( $request );
 		$custom_checkout_fields = $this->get_custom_checkout_fields( 'classic' );
 
+		// Check if the classic checkout shipping fields are in use and thus required.
+		// If they are not in use, don't require them to be filled in.
+		if ( ! $this->are_classic_shipping_fields_in_use( $request ) ) {
+			$custom_checkout_fields = array_filter(
+				$custom_checkout_fields,
+				static function ( $field ) {
+					return 'shipping' !== $field['location'];
+				}
+			);
+		}
+
 		$this->enforce_required_fields( $request, $custom_checkout_fields, $custom_checkout_data );
 
 		$errors = new WP_Error();
@@ -211,6 +222,27 @@ class WC_Stripe_Express_Checkout_Custom_Fields {
 	}
 
 	/**
+	 * Whether the classic checkout's shipping fields are in use for the request.
+	 *
+	 * We need to match WooCommerce Core's behaviour for required shipping fields,
+	 * where the shipping fields are only required when the shipping fields are expanded,
+	 * or when the cart requires a shipping address. We use the submitted flag to determine
+	 * whether the shipping fields were expanded and can thus be enforced.
+	 *
+	 * @param WP_REST_Request $request The request object.
+	 * @return bool
+	 */
+	private function are_classic_shipping_fields_in_use( $request ) {
+		$extensions = $request->get_param( 'extensions' );
+		if ( true !== ( $extensions['wc-stripe/express-checkout']['ship_to_different_address'] ?? null ) ) {
+			return false;
+		}
+
+		$cart = WC()->cart;
+		return $cart instanceof WC_Cart && $cart->needs_shipping_address();
+	}
+
+	/**
 	 * Whether required classic custom fields should be enforced for this request.
 	 *
 	 * Enforce when the payload is present (the buyer was on a classic form) or the
@@ -307,8 +339,13 @@ class WC_Stripe_Express_Checkout_Custom_Fields {
 	 */
 	public function get_custom_checkout_data_schema() {
 		return [
-			'custom_checkout_data' => [
+			'custom_checkout_data'      => [
 				'type'        => [ 'string', 'null' ],
+				'context'     => [],
+				'arg_options' => [],
+			],
+			'ship_to_different_address' => [
+				'type'        => [ 'boolean', 'null' ],
 				'context'     => [],
 				'arg_options' => [],
 			],

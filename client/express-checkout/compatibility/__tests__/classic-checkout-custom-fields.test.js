@@ -47,6 +47,7 @@ describe( 'Classic checkout custom fields compatibility', () => {
 				custom_checkout_data: JSON.stringify( {
 					my_field: 'collected',
 				} ),
+				ship_to_different_address: false,
 			},
 		} );
 	} );
@@ -63,7 +64,59 @@ describe( 'Classic checkout custom fields compatibility', () => {
 				custom_checkout_data: JSON.stringify( {
 					my_multi_field: [ 'first', 'second' ],
 				} ),
+				ship_to_different_address: false,
 			},
 		} );
 	} );
+
+	it.each( [
+		[
+			'a ticked checkbox',
+			'<input type="checkbox" name="ship_to_different_address" value="1" checked />',
+			true,
+		],
+		[
+			'an unticked checkbox',
+			'<input type="checkbox" name="ship_to_different_address" value="1" />',
+			false,
+		],
+		[
+			// Stores that always show the shipping section swap the checkbox
+			// for a hidden input.
+			'a hidden input set to 1',
+			'<input type="hidden" name="ship_to_different_address" value="1" />',
+			true,
+		],
+		[
+			'a hidden input set to 0',
+			'<input type="hidden" name="ship_to_different_address" value="0" />',
+			false,
+		],
+		[
+			'an empty hidden input',
+			'<input type="hidden" name="ship_to_different_address" value="" />',
+			false,
+		],
+		[ 'no shipping section', '', false ],
+	] )(
+		'reports whether the shipping section is in use with %s',
+		( _name, shippingToggle, expected ) => {
+			getExpressCheckoutData.mockReturnValue( {
+				shipping_custom_field: {},
+			} );
+			renderCheckoutForm(
+				shippingToggle +
+					'<input name="shipping_custom_field" value="" />'
+			);
+
+			expect( applyExtensionDataFilter() ).toStrictEqual( {
+				'wc-stripe/express-checkout': {
+					custom_checkout_data: JSON.stringify( {
+						shipping_custom_field: '',
+					} ),
+					ship_to_different_address: expected,
+				},
+			} );
+		}
+	);
 } );
