@@ -428,7 +428,7 @@ class WC_Stripe_Checkout_Session_Manager {
 	/**
 	 * Build payment_intent_data for a new Checkout Session.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @return array
 	 */
@@ -453,11 +453,25 @@ class WC_Stripe_Checkout_Session_Manager {
 		 * change later based on taxes, discounts, or shopper modifications to the cart.
 		 *
 		 * @see https://docs.stripe.com/api/checkout/sessions/create#create_checkout_session-payment_intent_data
-		 * @since x.x.x
+		 * @since 11.3.0
 		 *
 		 * @param array $payment_intent_data The payment_intent_data to be used when creating the Checkout Session.
+		 * @param array $context             {
+		 *     Read-only details about the session being created.
+		 *
+		 *     @type bool $is_shopper_logged_in Whether the shopper is logged in when the session is created. A logged-in
+		 *                                      shopper's session uses their Stripe customer and lets them save a
+		 *                                      payment method; a guest's does not. A shopper who registers while
+		 *                                      checking out is still treated as not logged in, and the Stripe customer
+		 *                                      is then linked to the new account.
+		 * }
 		 */
-		$payment_intent_data = apply_filters( 'wc_stripe_checkout_session_payment_intent_data', [ 'metadata' => $filtered_metadata ] );
+		$payment_intent_data = apply_filters(
+			'wc_stripe_checkout_session_payment_intent_data',
+			[ 'metadata' => $filtered_metadata ],
+			// Indicate whether we have a logged-in user at the time the session is created.
+			[ 'is_shopper_logged_in' => $this->can_enable_save_payment_method() ]
+		);
 
 		$final_intent_data = [ 'metadata' => $filtered_metadata ];
 

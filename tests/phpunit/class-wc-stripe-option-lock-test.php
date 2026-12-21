@@ -389,6 +389,7 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 			'live payment method lock'        => [ 'wc_stripe_payment_method_lock_' . md5( 'pm_456' ), 30, false, false ],
 			'abandoned intent lock'           => [ 'wc_stripe_intent_lock_pi_123', 2 * DAY_IN_SECONDS, false, true ],
 			'live intent lock'                => [ 'wc_stripe_intent_lock_pi_456', 30, false, false ],
+			'abandoned order payment lock'    => [ 'wc_stripe_order_payment_lock_123', 2 * DAY_IN_SECONDS, false, true ],
 			'abandoned fixed-name lock'       => [ 'wc_stripe_agentic_sync_lock', 2 * DAY_IN_SECONDS, false, true ],
 			'abandoned password cleanup lock' => [ 'wc_stripe_express_checkout_password_cleanup_lock', 2 * DAY_IN_SECONDS, false, true ],
 			'abandoned transaction lock'      => [ 'wc_stripe_transaction_lock_ch_123', 2 * DAY_IN_SECONDS, false, true ],

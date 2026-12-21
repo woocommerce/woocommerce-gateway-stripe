@@ -1,7 +1,6 @@
 <?php
 
 use Automattic\WooCommerce\Enums\ProductType;
-use Automattic\WooCommerce\Enums\ProductStatus;
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
@@ -254,7 +253,7 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 
 			$product = wc_get_product( $product_id );
 
-			if ( ! $product instanceof WC_Product || ! $this->is_product_available_for_purchase( $product, $product_id ) ) {
+			if ( ! $product instanceof WC_Product || ! $this->express_checkout_helper->is_product_available_for_purchase( $product ) ) {
 				throw new Exception( $this->get_product_unavailable_message() );
 			}
 
@@ -270,7 +269,7 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 
 				if ( $variation_id ) {
 					$variation_product = wc_get_product( $variation_id );
-					if ( ! $variation_product instanceof WC_Product || ! $this->is_product_available_for_purchase( $variation_product, $product_id ) ) {
+					if ( ! $variation_product instanceof WC_Product || ! $this->express_checkout_helper->is_product_available_for_purchase( $variation_product ) ) {
 						throw new Exception( $this->get_product_unavailable_message() );
 					}
 				}
@@ -487,7 +486,7 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 			$is_deposit      = isset( $_POST['wc_deposit_option'] ) ? 'yes' === sanitize_text_field( wp_unslash( $_POST['wc_deposit_option'] ) ) : null;
 			$deposit_plan_id = isset( $_POST['wc_deposit_payment_plan'] ) ? absint( $_POST['wc_deposit_payment_plan'] ) : 0;
 
-			if ( ! $product instanceof WC_Product || ! $this->is_product_available_for_purchase( $product, $product_id ) ) {
+			if ( ! $product instanceof WC_Product || ! $this->express_checkout_helper->is_product_available_for_purchase( $product ) ) {
 				throw new Exception( $this->get_product_unavailable_message() );
 			}
 
@@ -500,7 +499,7 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 				if ( ! empty( $variation_id ) ) {
 					$product = wc_get_product( $variation_id );
 
-					if ( ! $product instanceof WC_Product || ! $this->is_product_available_for_purchase( $product, $product_id ) ) {
+					if ( ! $product instanceof WC_Product || ! $this->express_checkout_helper->is_product_available_for_purchase( $product ) ) {
 						throw new Exception( $this->get_product_unavailable_message() );
 					}
 				}
@@ -606,24 +605,6 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 			WC_Stripe_Logger::error( 'Product data error in express checkout.', [ 'error_message' => $e->getMessage() ] );
 			wp_send_json( [ 'error' => wp_strip_all_tags( $e->getMessage() ) ] );
 		}
-	}
-
-	/**
-	 * Determine whether a product may be exposed through a storefront request.
-	 *
-	 * WC_Product::is_purchasable() permits unpublished products to users who can edit
-	 * them. This endpoint is shared with storefront visitors, so it requires a published
-	 * product explicitly while retaining WooCommerce's normal catalog-hidden behavior.
-	 *
-	 * @param WC_Product|false|null $product    Product object, or false/null when it does not exist.
-	 * @param int                   $product_id Top-level product ID used for password protection.
-	 * @return bool
-	 */
-	private function is_product_available_for_purchase( $product, $product_id ) {
-		return $product instanceof WC_Product
-			&& ProductStatus::PUBLISH === $product->get_status()
-			&& ! post_password_required( $product_id )
-			&& $product->is_purchasable();
 	}
 
 	/**
