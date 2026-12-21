@@ -252,6 +252,7 @@ class WC_Stripe_Duplicate_Payment_Prevention_Test extends WP_UnitTestCase {
 			$paid->payment_complete( 'ch_paid' );
 			$paid = wc_get_order( $paid->get_id() );
 			$this->assertSame( $key, WC_Stripe_Duplicate_Payment_Prevention::get_cart_key( $paid ) );
+			$this->assertSame( wp_hash( 't_guest_a' ), $paid->get_meta( '_stripe_duplicate_payment_context' )['session'] );
 			WC_Stripe_Duplicate_Payment_Prevention::record_paid_order( $paid );
 
 			$this->set_session_customer_id( 't_guest_a' );
@@ -358,6 +359,7 @@ class WC_Stripe_Duplicate_Payment_Prevention_Test extends WP_UnitTestCase {
 			'guest in another session'              => [ 't_guest_a', 't_guest_b', 0, false ],
 			'guest, paid without a session'         => [ '', 't_guest_a', 0, false ],
 			'guest, resubmit without a session'     => [ 't_guest_a', '', 0, false ],
+			'guest, no session on either side'      => [ '', '', 0, false ],
 			'logged-in customer in another session' => [ 't_guest_a', 't_guest_b', 7, true ],
 		];
 	}

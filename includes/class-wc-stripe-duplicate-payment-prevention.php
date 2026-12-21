@@ -159,7 +159,8 @@ final class WC_Stripe_Duplicate_Payment_Prevention {
 
 		$context = [
 			'key'     => md5( $fingerprint ),
-			'session' => $session,
+			// Order metadata is exposed to REST consumers, so do not persist the raw session ID.
+			'session' => '' !== $session ? wp_hash( $session ) : '',
 		];
 		if ( $context !== $order->get_meta( self::CHECKOUT_CONTEXT_META ) ) {
 			$order->update_meta_data( self::CHECKOUT_CONTEXT_META, $context );
@@ -252,9 +253,14 @@ final class WC_Stripe_Duplicate_Payment_Prevention {
 			return false;
 		}
 
-		$current_session = self::get_current_session_id();
+		$current_session  = self::get_current_session_id();
+		$recorded_session = (string) ( $record['session'] ?? '' );
 
-		return '' !== $current_session && hash_equals( (string) ( $record['session'] ?? '' ), $current_session );
+		// Orders without a snapshot retain raw session IDs, so both record formats must match retries.
+		return '' !== $current_session && (
+			hash_equals( $recorded_session, $current_session )
+			|| hash_equals( $recorded_session, wp_hash( $current_session ) )
+		);
 	}
 
 	/**
