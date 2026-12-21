@@ -175,7 +175,7 @@ class WC_Stripe_Account_Test extends WP_UnitTestCase {
 	 */
 	public function provide_test_requirements(): array {
 		return [
-			'no requirements'      => [
+			'no requirements'                  => [
 				'account' => [
 					'id'    => '1234',
 					'email' => 'test@example.com',
@@ -183,7 +183,7 @@ class WC_Stripe_Account_Test extends WP_UnitTestCase {
 				'pending' => false,
 				'overdue' => false,
 			],
-			'pending requirements' => [
+			'pending requirements'             => [
 				'account' => [
 					'id'           => '1234',
 					'email'        => 'test@example.com',
@@ -192,7 +192,7 @@ class WC_Stripe_Account_Test extends WP_UnitTestCase {
 				'pending' => true,
 				'overdue' => false,
 			],
-			'overdue requirements' => [
+			'overdue requirements'             => [
 				'account' => [
 					'id'           => '1234',
 					'email'        => 'test@example.com',
@@ -201,6 +201,51 @@ class WC_Stripe_Account_Test extends WP_UnitTestCase {
 				'pending' => true,
 				'overdue' => true,
 			],
+			'eventually due only'              => [
+				'account' => [
+					'id'           => '1234',
+					'email'        => 'test@example.com',
+					'requirements' => self::get_eventually_due_only_requirements(),
+				],
+				'pending' => false,
+				'overdue' => false,
+			],
+			'currently due without a deadline' => [
+				'account' => [
+					'id'           => '1234',
+					'email'        => 'test@example.com',
+					'requirements' => [
+						'current_deadline' => null,
+						'currently_due'    => [ 'person_test123.id_number' ],
+						'eventually_due'   => [ 'person_test123.id_number' ],
+					],
+				],
+				'pending' => true,
+				'overdue' => false,
+			],
+		];
+	}
+
+	/**
+	 * Requirements for an account with nothing currently due, but a field that only becomes due at a threshold.
+	 *
+	 * @return array
+	 */
+	private static function get_eventually_due_only_requirements(): array {
+		return [
+			'alternatives'         => [
+				[
+					'alternative_fields_due' => [ 'person_test123.verification.document' ],
+					'original_fields_due'    => [ 'person_test123.id_number' ],
+				],
+			],
+			'current_deadline'     => null,
+			'currently_due'        => [],
+			'disabled_reason'      => null,
+			'errors'               => [],
+			'eventually_due'       => [ 'person_test123.id_number' ],
+			'past_due'             => [],
+			'pending_verification' => [],
 		];
 	}
 
@@ -225,14 +270,14 @@ class WC_Stripe_Account_Test extends WP_UnitTestCase {
 	 */
 	public function provide_test_account_status(): array {
 		return [
-			'complete'        => [
+			'complete'                          => [
 				'account'         => [
 					'id'    => '1234',
 					'email' => 'test@example.com',
 				],
 				'expected_status' => 'complete',
 			],
-			'restricted'      => [
+			'restricted'                        => [
 				'account'         => [
 					'id'           => '1234',
 					'email'        => 'test@example.com',
@@ -240,13 +285,25 @@ class WC_Stripe_Account_Test extends WP_UnitTestCase {
 				],
 				'expected_status' => 'restricted',
 			],
-			'restricted_soon' => [
+			'restricted_soon'                   => [
 				'account'         => [
 					'id'           => '1234',
 					'email'        => 'test@example.com',
-					'requirements' => [ 'eventually_due' => [ 'example' ] ],
+					'requirements' => [
+						'currently_due'    => [ 'example' ],
+						'eventually_due'   => [ 'example' ],
+						'current_deadline' => 1800000000,
+					],
 				],
 				'expected_status' => 'restricted_soon',
+			],
+			'complete with eventually due only' => [
+				'account'         => [
+					'id'           => '1234',
+					'email'        => 'test@example.com',
+					'requirements' => self::get_eventually_due_only_requirements(),
+				],
+				'expected_status' => 'complete',
 			],
 		];
 	}
