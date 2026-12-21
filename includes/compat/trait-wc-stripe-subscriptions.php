@@ -1777,7 +1777,11 @@ trait WC_Stripe_Subscriptions_Trait {
 	protected function maybe_process_subscription_early_renewal_success( $order, $intent ) {
 		if ( WC_Stripe_Subscriptions_Helper::is_subscriptions_enabled() && isset( $_GET['early_renewal'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification
 			if ( function_exists( 'wcs_update_dates_after_early_renewal' ) && function_exists( 'wcs_get_subscription' ) ) {
-				wcs_update_dates_after_early_renewal( wcs_get_subscription( $order->get_meta( '_subscription_renewal' ) ), $order );
+				$subscription = wcs_get_subscription( $order->get_meta( '_subscription_renewal' ) );
+				// The payment has already succeeded, so a missing subscription must not interrupt the request.
+				if ( $subscription ) {
+					wcs_update_dates_after_early_renewal( $subscription, $order );
+				}
 			}
 			if ( function_exists( 'wc_add_notice' ) ) {
 				wc_add_notice( __( 'Your early renewal order was successful.', 'woocommerce-gateway-stripe' ), 'success' );
@@ -1794,11 +1798,11 @@ trait WC_Stripe_Subscriptions_Trait {
 	 */
 	protected function maybe_process_subscription_early_renewal_failure( $order, $intent ) {
 		if ( WC_Stripe_Subscriptions_Helper::is_subscriptions_enabled() && isset( $_GET['early_renewal'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification
+			// Deleting the order resets its ID, after which unloaded meta can no longer be read.
+			$subscription_id = (int) $order->get_meta( '_subscription_renewal' );
 			$order->delete( true );
 			wc_add_notice( __( 'Payment authorization for the renewal order was unsuccessful, please try again.', 'woocommerce-gateway-stripe' ), 'error' );
-			$renewal_url = ( function_exists( 'wcs_get_early_renewal_url' ) && function_exists( 'wcs_get_subscription' ) )
-				? wcs_get_early_renewal_url( wcs_get_subscription( $order->get_meta( '_subscription_renewal' ) ) )
-				: '';
+			$renewal_url = function_exists( 'wcs_get_early_renewal_url' ) ? wcs_get_early_renewal_url( $subscription_id ) : '';
 			wp_safe_redirect( $renewal_url );
 			exit;
 		}

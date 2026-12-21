@@ -913,18 +913,6 @@ parameters:
 			path: includes/abstracts/abstract-wc-stripe-payment-gateway.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/abstracts/abstract-wc-stripe-payment-gateway.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/abstracts/abstract-wc-stripe-payment-gateway.php
-
-		-
 			message: '#^Parameter \#1 \$token_id of static method WC_Payment_Tokens\:\:get\(\) expects int, array\|string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -1159,12 +1147,6 @@ parameters:
 			path: includes/admin/class-wc-stripe-privacy.php
 
 		-
-			message: '#^Cannot call method has_status\(\) on WC_Subscription\|false\.$#'
-			identifier: method.nonObject
-			count: 1
-			path: includes/admin/class-wc-stripe-privacy.php
-
-		-
 			message: '#^Method WC_Stripe_Privacy\:\:get_stripe_orders\(\) should return array but returns array\<WC_Order\>\|stdClass\.$#'
 			identifier: return.type
 			count: 1
@@ -1174,30 +1156,6 @@ parameters:
 			message: '#^Parameter \#1 \$created_date of method WC_Stripe_Privacy\:\:is_retention_expired\(\) expects string, int given\.$#'
 			identifier: argument.type
 			count: 2
-			path: includes/admin/class-wc-stripe-privacy.php
-
-		-
-			message: '#^Parameter \#1 \$order of method WC_Stripe_Order_Helper\:\:delete_stripe_customer_id\(\) expects WC_Order\|null, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/admin/class-wc-stripe-privacy.php
-
-		-
-			message: '#^Parameter \#1 \$order of method WC_Stripe_Order_Helper\:\:delete_stripe_refund_id\(\) expects WC_Order\|null, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/admin/class-wc-stripe-privacy.php
-
-		-
-			message: '#^Parameter \#1 \$order of method WC_Stripe_Order_Helper\:\:delete_stripe_source_id\(\) expects WC_Order\|null, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/admin/class-wc-stripe-privacy.php
-
-		-
-			message: '#^Parameter \#1 \$order of method WC_Stripe_Order_Helper\:\:get_stripe_source_id\(\) expects WC_Order\|null, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
 			path: includes/admin/class-wc-stripe-privacy.php
 
 		-
@@ -2731,26 +2689,8 @@ parameters:
 			path: includes/compat/class-wc-stripe-email-customer-failed-refund.php
 
 		-
-			message: '#^Cannot call method get_order_number\(\) on WC_Order\|null\.$#'
-			identifier: method.nonObject
-			count: 1
-			path: includes/compat/class-wc-stripe-email-failed-authentication-retry.php
-
-		-
-			message: '#^Parameter \#1 \$object of function wcs_get_objects_property expects WC_Order\|WC_Product, WC_Order\|null given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/compat/class-wc-stripe-email-failed-authentication-retry.php
-
-		-
 			message: '#^Parameter \#1 \$object_or_string of function is_a expects object, WCS_Retry\|null given\.$#'
 			identifier: argument.type
-			count: 1
-			path: includes/compat/class-wc-stripe-email-failed-authentication-retry.php
-
-		-
-			message: '#^Property WC_Email\:\:\$object \(bool\|object\) does not accept WC_Order\|null\.$#'
-			identifier: assign.propertyType
 			count: 1
 			path: includes/compat/class-wc-stripe-email-failed-authentication-retry.php
 
@@ -4303,18 +4243,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-ach.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-ach.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-ach.php
-
-		-
 			message: '#^Parameter \#1 \$total of static method WC_Stripe_Helper\:\:get_stripe_amount\(\) expects float, string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -4544,18 +4472,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#1 \$order of method WC_Stripe_Payment_Gateway\:\:save_source_to_order\(\) expects WC_Order, bool\|WC_Order\|WC_Order_Refund given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-acss.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-acss.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-acss.php
@@ -4796,18 +4712,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#1 \$order of method WC_Stripe_Payment_Gateway\:\:save_source_to_order\(\) expects WC_Order, bool\|WC_Order\|WC_Order_Refund given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-amazon-pay.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-amazon-pay.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-amazon-pay.php
@@ -5059,18 +4963,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-bacs-debit.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-bacs-debit.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-bacs-debit.php
-
-		-
 			message: '#^Parameter \#1 \$total of static method WC_Stripe_Helper\:\:get_stripe_amount\(\) expects float, string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -5294,18 +5186,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#1 \$order of method WC_Stripe_Payment_Gateway\:\:save_source_to_order\(\) expects WC_Order, bool\|WC_Order\|WC_Order_Refund given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-bancontact.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-bancontact.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-bancontact.php
@@ -5540,18 +5420,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#1 \$order of method WC_Stripe_Payment_Gateway\:\:save_source_to_order\(\) expects WC_Order, bool\|WC_Order\|WC_Order_Refund given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-becs-debit.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-becs-debit.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-becs-debit.php
@@ -5809,18 +5677,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-cash-app-pay.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-cash-app-pay.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-cash-app-pay.php
-
-		-
 			message: '#^Parameter \#1 \$total of static method WC_Stripe_Helper\:\:get_stripe_amount\(\) expects float, string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -6050,18 +5906,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#1 \$order of method WC_Stripe_Payment_Gateway\:\:save_source_to_order\(\) expects WC_Order, bool\|WC_Order\|WC_Order_Refund given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-cc.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-cc.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-cc.php
@@ -6313,18 +6157,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-ideal.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-ideal.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-ideal.php
-
-		-
 			message: '#^Parameter \#1 \$total of static method WC_Stripe_Helper\:\:get_stripe_amount\(\) expects float, string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -6548,18 +6380,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#1 \$order of method WC_Stripe_Payment_Gateway\:\:save_source_to_order\(\) expects WC_Order, bool\|WC_Order\|WC_Order_Refund given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-klarna.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-klarna.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-klarna.php
@@ -6859,18 +6679,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-oc.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-oc.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-oc.php
-
-		-
 			message: '#^Parameter \#1 \$total of static method WC_Stripe_Helper\:\:get_stripe_amount\(\) expects float, string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -7117,18 +6925,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-sepa.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-sepa.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-sepa.php
-
-		-
 			message: '#^Parameter \#1 \$total of static method WC_Stripe_Helper\:\:get_stripe_amount\(\) expects float, string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -7352,18 +7148,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#1 \$order of method WC_Stripe_Payment_Gateway\:\:save_source_to_order\(\) expects WC_Order, bool\|WC_Order\|WC_Order_Refund given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-sofort.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-sofort.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-sofort.php
