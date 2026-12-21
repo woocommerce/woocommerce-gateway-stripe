@@ -1,7 +1,7 @@
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import SettingsPage from '../settings-page';
-import { useSettings } from '../data';
+import { useNoticeList, useSettings } from '../data';
 import type { StripeSettings } from 'wcstripe/types/settings';
 
 jest.mock( '../data', () => {
@@ -16,6 +16,8 @@ jest.mock( '../data', () => {
 		useIsOCEnabled: setting( true ),
 		useOCLayout: setting( 'accordion' ),
 		useIsAdaptivePricingEnabled: setting( false ),
+		useNoticeList: jest.fn( () => [] ),
+		useNotices: () => ( { removeNotice: jest.fn() } ),
 	};
 } );
 // These cards have their own suites; mocking them keeps this test about the page shell.
@@ -58,6 +60,31 @@ describe( 'SettingsPage', () => {
 			screen.getByText( 'Customer bank statement' )
 		).toBeInTheDocument();
 		expect( screen.getByText( 'Smart checkout' ) ).toBeInTheDocument();
+	} );
+
+	it( 'names the page with a level-one heading', () => {
+		mockSettings( {} );
+		render( <SettingsPage paymentsUrl="#" /> );
+
+		expect(
+			screen.getByRole( 'heading', { level: 1, name: 'Stripe Settings' } )
+		).toBeInTheDocument();
+	} );
+
+	// WooCommerce's admin app doesn't run on the full-page screen, so the page shows store notices itself.
+	it( 'shows store notices as snackbars', () => {
+		mockSettings( {} );
+		( useNoticeList as jest.Mock ).mockReturnValue( [
+			{ id: 'saved', content: 'Settings saved.' },
+		] );
+		render( <SettingsPage paymentsUrl="#" /> );
+
+		// Snackbars are also announced through a live region, so match the visible copy only.
+		expect(
+			screen.getByText( 'Settings saved.', {
+				selector: '.components-snackbar__content',
+			} )
+		).toBeInTheDocument();
 	} );
 
 	it( 'waits for settings before rendering sections', () => {

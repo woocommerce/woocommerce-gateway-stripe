@@ -31,6 +31,12 @@ module.exports = {
 			],
 		} ),
 
+		// Webpack loads `@wordpress/components` from WordPress core, so every bundled package shares one
+		// copy at runtime. `@wordpress/admin-ui` installs a newer nested copy that fails to initialize
+		// against this repo's other WordPress packages, so tests resolve it to the shared copy too.
+		'^@wordpress/components$':
+			'<rootDir>/node_modules/@wordpress/components',
+
 		// @woocommerce/currency and @woocommerce/settings are webpack externals
 		// (loaded from WooCommerce globals at runtime) and are not installed as
 		// devDependencies.

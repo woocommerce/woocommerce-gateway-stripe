@@ -20,6 +20,13 @@ class WC_Stripe_Settings_Controller {
 	protected const NEW_SETTINGS_UI_HANDLE = 'wc-stripe-settings';
 
 	/**
+	 * Admin body class that switches the screen to the full-page layout of the rebuilt settings UI.
+	 *
+	 * @var string
+	 */
+	protected const FULL_PAGE_BODY_CLASS = 'wc-stripe-settings-full-page';
+
+	/**
 	 * The Stripe account instance.
 	 *
 	 * @var WC_Stripe_Account
@@ -45,6 +52,10 @@ class WC_Stripe_Settings_Controller {
 
 		add_action( 'admin_enqueue_scripts', [ $this, 'admin_scripts' ] );
 		add_action( 'wc_stripe_gateway_admin_options_wrapper', [ $this, 'admin_options' ] );
+		add_action( 'woocommerce_page_wc-settings', [ $this, 'render_full_page_settings_ui' ], 20 );
+		add_filter( 'admin_body_class', [ $this, 'add_full_page_body_class' ] );
+		// After WooCommerce's own callback, which connects every core settings screen it sees as unconnected.
+		add_filter( 'woocommerce_navigation_is_connected_page', [ $this, 'maybe_disconnect_full_page_settings_ui' ], 20 );
 		add_action( 'woocommerce_order_item_add_action_buttons', [ $this, 'hide_refund_button_for_uncaptured_orders' ] );
 
 		// Priority 5 so we can manipulate the registered gateways before they are shown.
@@ -101,21 +112,80 @@ class WC_Stripe_Settings_Controller {
 		$header           = $gateway->get_method_title();
 		$return_text      = __( 'Return to payments', 'woocommerce-gateway-stripe' );
 
-		$settings = WC_Stripe_Helper::get_stripe_settings();
-
-		$account_data_exists = ( ! empty( $settings['publishable_key'] ) && ! empty( $settings['secret_key'] ) ) || ( ! empty( $settings['test_publishable_key'] ) && ! empty( $settings['test_secret_key'] ) );
-
-		// The rebuilt UI renders its own breadcrumb header, so the PHP one would duplicate it.
-		if ( $account_data_exists && $this->should_load_new_settings_ui() ) {
-			printf(
-				'<div id="wc-stripe-account-settings-container" data-payments-url="%s"></div>',
-				esc_url( $return_url )
-			);
+		// The full-page UI is rendered outside WooCommerce's settings form, by render_full_page_settings_ui().
+		if ( $this->should_render_full_page_settings_ui() ) {
 			return;
 		}
 
 		WC_Stripe_Helper::render_admin_header( $header, $return_text, $return_url );
-		echo $account_data_exists ? '<div id="wc-stripe-account-settings-container"></div>' : '<div id="wc-stripe-new-account-container"></div>';
+		echo $this->has_account_keys() ? '<div id="wc-stripe-account-settings-container"></div>' : '<div id="wc-stripe-new-account-container"></div>';
+	}
+
+	/**
+	 * Renders the rebuilt settings UI as a full-page screen.
+	 *
+	 * WooCommerce's settings output still runs, so the hooks it fires keep firing on this screen, but the
+	 * container is printed as a direct child of `#wpbody-content` rather than inside the settings form,
+	 * and the stylesheet hides everything else in that area. This mirrors how WordPress core lays out
+	 * its own full-page admin screens while keeping the existing `section=stripe` URL that onboarding,
+	 * OAuth returns and other links point at.
+	 */
+	public function render_full_page_settings_ui(): void {
+		if ( ! $this->should_render_full_page_settings_ui() ) {
+			return;
+		}
+
+		printf(
+			'<div id="wc-stripe-account-settings-container" data-payments-url="%s"></div>',
+			esc_url( admin_url( 'admin.php?page=wc-settings&tab=checkout' ) )
+		);
+	}
+
+	/**
+	 * Adds the body class that the full-page layout styles are scoped to.
+	 *
+	 * @param mixed $classes Space-separated admin body classes.
+	 * @return mixed
+	 */
+	public function add_full_page_body_class( $classes ) {
+		if ( ! is_string( $classes ) || ! $this->should_render_full_page_settings_ui() ) {
+			return $classes;
+		}
+
+		return $classes . ' ' . self::FULL_PAGE_BODY_CLASS;
+	}
+
+	/**
+	 * Stops WooCommerce from framing the full-page UI with its own admin header.
+	 *
+	 * @param mixed $is_connected_page Whether WooCommerce treats the current screen as one of its pages.
+	 * @return mixed
+	 */
+	public function maybe_disconnect_full_page_settings_ui( $is_connected_page ) {
+		return $this->should_render_full_page_settings_ui() ? false : $is_connected_page;
+	}
+
+	/**
+	 * Whether the current screen shows the rebuilt settings UI as a full page.
+	 *
+	 * Stores without keys still get the legacy connect screen inside WooCommerce's settings.
+	 *
+	 * @return bool
+	 */
+	private function should_render_full_page_settings_ui(): bool {
+		return $this->should_load_new_settings_ui() && $this->has_account_keys();
+	}
+
+	/**
+	 * Whether live or test API keys are saved.
+	 *
+	 * @return bool
+	 */
+	private function has_account_keys(): bool {
+		$settings = WC_Stripe_Helper::get_stripe_settings();
+
+		return ( ! empty( $settings['publishable_key'] ) && ! empty( $settings['secret_key'] ) )
+			|| ( ! empty( $settings['test_publishable_key'] ) && ! empty( $settings['test_secret_key'] ) );
 	}
 
 	/**

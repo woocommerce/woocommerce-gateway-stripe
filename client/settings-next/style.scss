@@ -1,17 +1,50 @@
 @use '../styles/abstracts/styles';
 
-// The design's content column is 720px wide.
-.wc-stripe-settings-next {
-	max-width: 720px;
-	margin: styles.$grid-unit-30 auto styles.$grid-unit-60;
-
-	// Keeps deep-linked cards clear of the WordPress admin bar and WooCommerce's sticky header.
-	&__card {
-		scroll-margin-top: 100px;
+// The full-page layout follows WordPress core's own full-page admin screens: the admin menu and
+// admin bar stay, and the settings app replaces everything else in the content area. WooCommerce's
+// settings output still renders (so its hooks keep firing) but stays hidden.
+body.wc-stripe-settings-full-page {
+	#wpcontent {
+		padding-inline-start: 0;
 	}
 
-	&__header {
-		margin-bottom: styles.$grid-unit-30;
+	#wpbody-content {
+		padding-bottom: 0;
+
+		> :not( #wc-stripe-account-settings-container ):not( #screen-meta ) {
+			display: none;
+		}
+	}
+
+	#wpfooter {
+		display: none;
+	}
+
+	// Filling the viewport below the admin bar keeps the page header in place while only the content
+	// scrolls, as admin-ui's Page expects.
+	#wc-stripe-account-settings-container {
+		position: relative;
+		height: calc( 100vh - var( --wp-admin--admin-bar--height, 0px ) );
+	}
+}
+
+.wc-stripe-settings-next {
+	// The design's content column is 720px wide.
+	&__sections {
+		width: 100%;
+		max-width: 720px;
+		margin: styles.$grid-unit-10 auto styles.$grid-unit-60;
+	}
+
+	&__card {
+		scroll-margin-top: styles.$grid-unit-30;
+	}
+
+	&__snackbars {
+		position: absolute;
+		z-index: 2;
+		inset-block-end: styles.$grid-unit-30;
+		inset-inline-start: styles.$grid-unit-30;
 	}
 
 	&__muted {

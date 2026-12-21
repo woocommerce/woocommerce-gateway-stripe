@@ -5,13 +5,14 @@ const { BundleAnalyzerPlugin } = require( 'webpack-bundle-analyzer' );
 const defaultConfig = require( '@wordpress/scripts/config/webpack.config' );
 
 // Packages bundled into our scripts instead of loaded from WordPress core.
-// @wordpress/ui and its design-system dependencies have no core script handle on
-// every supported WordPress version, and @wordpress/ui registers itself with
-// @wordpress/private-apis at import time: core's copy of private-apis may not
-// allow that module (or may already have registered it), so the bundle carries a
-// private copy of its own.
+// @wordpress/ui, @wordpress/admin-ui and their design-system dependencies have no
+// core script handle on every supported WordPress version, and @wordpress/ui
+// registers itself with @wordpress/private-apis at import time: core's copy of
+// private-apis may not allow that module (or may already have registered it), so
+// the bundle carries a private copy of its own.
 const BUNDLED_WORDPRESS_PACKAGES = [
 	'@wordpress/ui',
+	'@wordpress/admin-ui',
 	'@wordpress/theme',
 	'@wordpress/style-runtime',
 	'@wordpress/private-apis',

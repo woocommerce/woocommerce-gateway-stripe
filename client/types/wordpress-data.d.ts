@@ -4,4 +4,8 @@
  */
 declare module '@wordpress/data' {
 	export function useDispatch( storeName: string ): unknown;
+	export function useSelect< T >(
+		mapSelect: ( select: ( storeName: string ) => unknown ) => T,
+		deps: unknown[]
+	): T;
 }

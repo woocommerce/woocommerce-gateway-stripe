@@ -75,6 +75,7 @@ const setup = ( {
 	mockUseNotices.mockReturnValue( {
 		createSuccessNotice,
 		createErrorNotice: jest.fn(),
+		removeNotice: jest.fn(),
 	} );
 	return render( <StripeConnection /> );
 };
