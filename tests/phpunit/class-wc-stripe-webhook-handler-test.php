@@ -5000,6 +5000,72 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Provider for checkout session failure events arriving inline or as a deferred retry.
+	 *
+	 * @return array
+	 */
+	public function provide_locked_checkout_session_failure_events(): array {
+		return [
+			'expired, inline'                => [ 'checkout.session.expired', false ],
+			'expired, deferred'              => [ 'checkout.session.expired', true ],
+			'async payment failed, inline'   => [ 'checkout.session.async_payment_failed', false ],
+			'async payment failed, deferred' => [ 'checkout.session.async_payment_failed', true ],
+		];
+	}
+
+	/**
+	 * A failure event that finds the order payment lock taken must be retried, not dropped.
+	 *
+	 * A dropped event leaves an async (SEPA, Boleto) order On hold for good, since WooCommerce only
+	 * cancels unpaid Pending orders. The action is held for the retry that handles the event.
+	 *
+	 * @dataProvider provide_locked_checkout_session_failure_events
+	 *
+	 * @param string $event_type Checkout session failure event type.
+	 * @param bool   $deferred   Whether the event runs as a deferred retry instead of inline.
+	 * @return void
+	 */
+	public function test_checkout_session_failure_requeues_while_order_payment_locked( string $event_type, bool $deferred ): void {
+		$session_id = 'cs_test_locked_failure';
+		$order      = $this->create_checkout_session_order( $session_id, OrderStatus::ON_HOLD );
+
+		// A real helper, so another request's lock is held the way production holds it.
+		$order_helper = new WC_Stripe_Order_Helper();
+		WC_Stripe_Order_Helper::set_instance( $order_helper );
+		$this->assertFalse( $order_helper->lock_order_payment( $order ) );
+
+		$notification = $this->build_checkout_session_notification( $event_type, $session_id );
+		$handler      = new WC_Stripe_Webhook_Handler();
+
+		$fired    = 0;
+		$listener = function () use ( &$fired ) {
+			++$fired;
+		};
+		add_action( 'wc_stripe_webhook_received', $listener );
+
+		$start = time();
+		try {
+			if ( $deferred ) {
+				$handler->process_deferred_webhook( $event_type, [ 'session_id' => $session_id ], $notification );
+			} else {
+				$handler->process_webhook( wp_json_encode( $notification ) );
+			}
+			$retry_at = as_next_scheduled_action( 'wc_stripe_deferred_webhook', null, WC_Stripe_Action_Scheduler_Service::GROUP_ID );
+		} finally {
+			remove_action( 'wc_stripe_webhook_received', $listener );
+			as_unschedule_all_actions( 'wc_stripe_deferred_webhook', [], WC_Stripe_Action_Scheduler_Service::GROUP_ID );
+			$order_helper->unlock_order_payment( $order );
+		}
+
+		// The lock is released within seconds, so the retry must not wait for the 2-minute deferred delay.
+		$this->assertIsInt( $retry_at );
+		$this->assertGreaterThanOrEqual( $start + 10, $retry_at );
+		$this->assertLessThan( $start + MINUTE_IN_SECONDS, $retry_at );
+		$this->assertSame( OrderStatus::ON_HOLD, wc_get_order( $order->get_id() )->get_status() );
+		$this->assertSame( 0, $fired, 'wc_stripe_webhook_received must wait for the retry that handles the event.' );
+	}
+
+	/**
 	 * Provider for cancelled order email expectations on expired checkout sessions.
 	 *
 	 * @return array

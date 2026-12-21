@@ -2048,6 +2048,10 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 				case 'checkout.session.expired':
 				case 'checkout.session.async_payment_failed':
 					$this->handle_checkout_session_failure( $notification );
+					// Re-queued while the order is locked: the retry that handles it fires the action.
+					if ( WC_Stripe_Event_Reconciler::OUTCOME_DEFERRED === $this->get_event_outcome() ) {
+						return;
+					}
 					break;
 				case 'payment_intent.processing':
 				case 'payment_intent.requires_action':
@@ -3227,9 +3231,9 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 			return true;
 		}
 
-		// If order exists, process the webhook immediately.
+		// If order exists, process the webhook immediately, unless the order is locked and it re-queues itself.
 		$this->handle_checkout_session_failure( $notification );
-		return false;
+		return WC_Stripe_Event_Reconciler::OUTCOME_DEFERRED === $this->get_event_outcome();
 	}
 
 	/**
@@ -3252,7 +3256,17 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 
 		$order_helper = WC_Stripe_Order_Helper::get_instance();
 
+		// Dropping the event here could leave an async order On hold for good, since WooCommerce only
+		// cancels unpaid Pending orders. Re-queue it instead; the lock's 5-minute TTL bounds the retries.
+		// The deferred outcome tells callers to skip `wc_stripe_webhook_received`, keeping this signature stable.
 		if ( $order_helper->lock_order_payment( $order ) ) {
+			$this->defer_webhook_processing(
+				$notification,
+				[
+					'session_id' => $checkout_session->id,
+				],
+				$this->locked_order_retry_delay
+			);
 			return;
 		}
 
