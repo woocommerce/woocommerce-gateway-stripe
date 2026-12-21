@@ -265,7 +265,7 @@ class WC_Stripe_Order_Reconciliation_Test extends WP_UnitTestCase {
 		$double_payment_warnings = preg_grep( '/Checkout Session no longer exists.*does not pay twice/', $warnings );
 		$this->assertCount( $expect_paid ? 1 : 0, $double_payment_warnings );
 		// Without a stored intent, a missing session still stops the checks for good rather than ending quietly.
-		$this->assertCount( $expect_paid || $expect_retry ? 0 : 1, preg_grep( '/^Stopped reconciling/', $warnings ) );
+		$this->assertCount( $expect_paid || $expect_retry ? 0 : 1, preg_grep( '/\A[a-f0-9-]+-\d{4,} Stopped reconciling/', $warnings ) );
 	}
 
 	public static function provide_missing_sessions(): array {
@@ -523,7 +523,7 @@ class WC_Stripe_Order_Reconciliation_Test extends WP_UnitTestCase {
 		$this->assertSame( 'pending', $reloaded->get_status() );
 		$this->assertSame( '', $reloaded->get_transaction_id() );
 		$this->assertCount( 1, $filter_logs );
-		$this->assertStringStartsWith( 'debug: ' . $expected_log, $filter_logs[0] );
+		$this->assertSame( 1, preg_match( '/\Adebug: [a-f0-9-]+-\d{4,} ' . preg_quote( $expected_log, '/' ) . '/', $filter_logs[0] ) );
 		$this->assertStringNotContainsString( 'the order changed while Stripe was being queried', implode( "\n", $messages ) );
 	}
 
@@ -1001,7 +1001,7 @@ class WC_Stripe_Order_Reconciliation_Test extends WP_UnitTestCase {
 
 		$log = implode( "\n", $messages );
 		$this->assertSame( 'on-hold', wc_get_order( $order->get_id() )->get_status() );
-		$this->assertStringContainsString( 'info: Reconciliation found a Stripe payment that does not match the order; the order is held for review.', $log );
+		$this->assertSame( 1, preg_match( '/(?:\A|\n)info: [a-f0-9-]+-\d{4,} Reconciliation found a Stripe payment that does not match the order; the order is held for review\./', $log ) );
 		$this->assertStringNotContainsString( 'did not record it on the order', $log );
 	}
 
