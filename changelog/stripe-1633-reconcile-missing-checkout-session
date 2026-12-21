@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Order reconciliation now checks the order's PaymentIntent when its Checkout Session no longer exists, instead of stopping

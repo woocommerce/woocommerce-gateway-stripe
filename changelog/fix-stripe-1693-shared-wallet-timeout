@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Show payment methods on the Checkout block after a single 15-second wait, instead of 15 seconds per express wallet, when a Stripe request does not answer
