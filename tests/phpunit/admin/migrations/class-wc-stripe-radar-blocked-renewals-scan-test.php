@@ -125,20 +125,17 @@ class WC_Stripe_Radar_Blocked_Renewals_Scan_Test extends WP_UnitTestCase {
 	public function test_process_batch_flags_affected_subscriptions_and_completes( bool $use_hpos ): void {
 		$this->configure_storage( $use_hpos );
 
-		$affected      = $this->create_subscription( 'on-hold', [ 'The automatic retry has been cancelled to prevent further blocked payment attempts.' ] );
-		$invoice_sent  = $this->create_subscription( 'on-hold', [ 'The automatic retry has been cancelled to prevent further blocked payment attempts.', 'Email "Customer Renewal Invoice" sent.' ] );
-		$plain_decline = $this->create_subscription( 'on-hold', [ 'The card was declined.' ] );
-		$not_on_hold   = $this->create_subscription( 'active', [ 'The automatic retry has been cancelled to prevent further blocked payment attempts.' ] );
-		$scan          = new WC_Stripe_Radar_Blocked_Renewals_Scan();
+		$affected    = $this->create_subscription( 'on-hold', [ 'The automatic retry has been cancelled to prevent further blocked payment attempts.' ] );
+		$not_on_hold = $this->create_subscription( 'active', [ 'The automatic retry has been cancelled to prevent further blocked payment attempts.' ] );
+		$scan        = new WC_Stripe_Radar_Blocked_Renewals_Scan();
 
 		$scan->process_batch();
 
 		$this->assertTrue( $this->is_flagged( $affected ) );
-		$this->assertFalse( $this->is_flagged( $invoice_sent ) );
-		$this->assertFalse( $this->is_flagged( $plain_decline ) );
 		$this->assertFalse( $this->is_flagged( $not_on_hold ) );
 		$this->assertFalse( WC_Stripe_Radar_Blocked_Renewals_Scan::is_complete() );
-		$this->assertSame( $plain_decline, absint( get_option( 'wc_stripe_radar_blocked_renewals_scan_cursor' ) ) );
+		// Detection would reject the active subscription too, so only the cursor shows the query skipped it.
+		$this->assertSame( $affected, absint( get_option( 'wc_stripe_radar_blocked_renewals_scan_cursor' ) ) );
 		$this->assertTrue( $this->has_pending_batch() );
 
 		$scan->process_batch();

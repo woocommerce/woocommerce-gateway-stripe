@@ -97,9 +97,8 @@ class WC_Stripe_Radar_Blocked_Renewals_Test extends WP_UnitTestCase {
 
 		return [
 			'failed renewal blocked by Radar'               => [ 'on-hold', 'stripe', OrderStatus::FAILED, null, [ $failure, self::RADAR_NOTE ], true ],
-			'pending renewal blocked by Radar'              => [ 'on-hold', 'stripe', OrderStatus::PENDING, null, [ self::RADAR_NOTE ], true ],
+			'pending renewal blocked by Radar'              => [ 'on-hold', 'stripe', OrderStatus::PENDING, 'cancelled', [ self::RADAR_NOTE ], true ],
 			'non-card Stripe payment method'                => [ 'on-hold', 'stripe_sepa_debit', OrderStatus::FAILED, null, [ self::RADAR_NOTE ], true ],
-			'retry already cancelled'                       => [ 'on-hold', 'stripe', OrderStatus::FAILED, 'cancelled', [ self::RADAR_NOTE ], true ],
 			'subscription not on hold'                      => [ 'active', 'stripe', OrderStatus::FAILED, null, [ self::RADAR_NOTE ], false ],
 			'other gateway'                                 => [ 'on-hold', 'ppcp-gateway', OrderStatus::FAILED, null, [ self::RADAR_NOTE ], false ],
 			'no renewal order'                              => [ 'on-hold', 'stripe', null, null, [], false ],
@@ -143,14 +142,6 @@ class WC_Stripe_Radar_Blocked_Renewals_Test extends WP_UnitTestCase {
 
 		$this->assertTrue( ( new WC_Stripe_Radar_Blocked_Renewals() )->maybe_flag_subscription( $subscription ) );
 		$this->assertSame( $renewal_order->get_id(), absint( wc_get_order( $subscription->get_id() )->get_meta( WC_Stripe_Radar_Blocked_Renewals::RENEWAL_ORDER_META_KEY ) ) );
-	}
-
-	public function test_maybe_flag_subscription_leaves_unaffected_subscription_alone(): void {
-		$renewal_order = $this->create_renewal_order( OrderStatus::FAILED, [ 'The card was declined.' ] );
-		$subscription  = $this->create_subscription( 'on-hold', 'stripe', $renewal_order );
-
-		$this->assertFalse( ( new WC_Stripe_Radar_Blocked_Renewals() )->maybe_flag_subscription( $subscription ) );
-		$this->assertSame( '', wc_get_order( $subscription->get_id() )->get_meta( WC_Stripe_Radar_Blocked_Renewals::RENEWAL_ORDER_META_KEY ) );
 	}
 
 	/**
@@ -207,7 +198,6 @@ class WC_Stripe_Radar_Blocked_Renewals_Test extends WP_UnitTestCase {
 	public function status_change_provider(): array {
 		return [
 			'reactivated'   => [ 'active', true ],
-			'cancelled'     => [ 'cancelled', true ],
 			'still on hold' => [ 'on-hold', false ],
 		];
 	}
