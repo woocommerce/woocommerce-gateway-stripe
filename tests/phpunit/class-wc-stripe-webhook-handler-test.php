@@ -6646,6 +6646,28 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Inactive-mode events must not report failures or duplicates for the active connection.
+	 *
+	 * @param string $mode Store mode.
+	 * @dataProvider provide_live_and_test_modes
+	 */
+	public function test_check_for_webhook_preserves_state_for_inactive_mode_with_duplicate_endpoints( string $mode ): void {
+		$this->configure_webhook_secrets( 'test' === $mode ? 'yes' : 'no' );
+		WC_Stripe_Webhook_State_Fixtures::delete_all_options();
+		$this->seed_webhook_state_options();
+		$before = $this->snapshot_webhook_state_options();
+
+		$status = $this->with_duplicate_webhook_endpoints(
+			function () use ( $mode ) {
+				return $this->dispatch_unsigned_webhook( $this->build_webhook_event_body( [ 'livemode' => 'test' === $mode ] ) );
+			}
+		);
+
+		$this->assertSame( 204, $status );
+		$this->assertSame( $before, $this->snapshot_webhook_state_options() );
+	}
+
+	/**
 	 * Only the `t` and `v1` entries of the signature header take part in validation, whatever else
 	 * the header carries and whatever order its entries are in.
 	 *
