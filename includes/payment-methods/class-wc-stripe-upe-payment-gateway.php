@@ -4216,13 +4216,26 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 				throw new WC_Stripe_Exception( 'Unable to retrieve the stored PaymentIntent.' );
 			}
 
-			if ( ! in_array( $intent->status, WC_Stripe_Intent_Status::REQUIRES_CONFIRMATION_OR_ACTION_STATUSES, true ) ) {
-				return in_array( $intent->status, array_merge( WC_Stripe_Intent_Status::SUCCESSFUL_STATUSES, [ WC_Stripe_Intent_Status::CANCELED, WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD ] ), true );
+			if ( in_array( $intent->status, WC_Stripe_Intent_Status::REQUIRES_CONFIRMATION_OR_ACTION_STATUSES, true ) ) {
+				try {
+					$canceled_intent = $this->stripe_request( 'payment_intents/' . $intent_id . '/cancel', [] );
+				} catch ( Exception $e ) {
+					$canceled_intent = null;
+				}
+				if ( is_object( $canceled_intent ) && empty( $canceled_intent->error ) && ( $canceled_intent->id ?? '' ) === $intent_id && WC_Stripe_Intent_Status::CANCELED === ( $canceled_intent->status ?? '' ) ) {
+					return true;
+				}
+
+				// A timeout can hide a successful cancellation, or the payment can win the race.
+				// Read once more so the caller can reconcile a payment that already completed.
+				$intent = $this->stripe_request( 'payment_intents/' . $intent_id );
+				if ( ! is_object( $intent ) || ! empty( $intent->error ) || ( $intent->id ?? '' ) !== $intent_id || ! is_string( $intent->status ?? null ) ) {
+					throw new WC_Stripe_Exception( 'Unable to retrieve the stored PaymentIntent after cancellation.' );
+				}
 			}
 
-			$canceled_intent = $this->stripe_request( 'payment_intents/' . $intent_id . '/cancel', [] );
-			if ( ! is_object( $canceled_intent ) || ! empty( $canceled_intent->error ) || ( $canceled_intent->id ?? '' ) !== $intent_id || WC_Stripe_Intent_Status::CANCELED !== ( $canceled_intent->status ?? '' ) ) {
-				throw new WC_Stripe_Exception( 'Unable to cancel the stored PaymentIntent.' );
+			if ( ! in_array( $intent->status, array_merge( WC_Stripe_Intent_Status::SUCCESSFUL_STATUSES, [ WC_Stripe_Intent_Status::CANCELED, WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD ] ), true ) ) {
+				throw new WC_Stripe_Exception( 'The stored PaymentIntent can still be paid.' );
 			}
 
 			return true;
