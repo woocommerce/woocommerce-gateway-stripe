@@ -157,6 +157,20 @@ module.exports = defineConfig( [
 		},
 	},
 	{
+		// Claude Code workflow scripts run in a sandbox that injects its API as globals.
+		files: [ '.claude/workflows/**' ],
+		languageOptions: {
+			globals: {
+				agent: 'readonly',
+				args: 'readonly',
+				log: 'readonly',
+				parallel: 'readonly',
+				phase: 'readonly',
+				pipeline: 'readonly',
+			},
+		},
+	},
+	{
 		files: [
 			'**/@(test|__tests__)/**/*.[jt]s?(x)',
 			'**/?(*.)test.[jt]s?(x)',
