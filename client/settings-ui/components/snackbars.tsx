@@ -13,7 +13,7 @@ const Snackbars = () => {
 
 	return (
 		<SnackbarList
-			className="wc-stripe-settings-next__snackbars"
+			className="wc-stripe-settings-ui__snackbars"
 			notices={ notices }
 			onRemove={ removeNotice }
 		/>

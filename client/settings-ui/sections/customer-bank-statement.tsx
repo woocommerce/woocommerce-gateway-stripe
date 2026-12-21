@@ -84,11 +84,11 @@ const CustomerBankStatement = () => {
 				<Stack direction="column" gap="sm">
 					<Text
 						variant="body-sm"
-						className="wc-stripe-settings-next__eyebrow"
+						className="wc-stripe-settings-ui__eyebrow"
 					>
 						{ __( 'Preview', 'woocommerce-gateway-stripe' ) }
 					</Text>
-					<div className="wc-stripe-settings-next__statement-previews">
+					<div className="wc-stripe-settings-ui__statement-previews">
 						{ isShortEnabled && (
 							<StatementPreview
 								icon="creditCard"

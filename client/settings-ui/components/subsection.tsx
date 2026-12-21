@@ -14,9 +14,9 @@ const Subsection = ( { title, children }: SubsectionProps ) => (
 	<Stack
 		direction="column"
 		gap="md"
-		className="wc-stripe-settings-next__subsection"
+		className="wc-stripe-settings-ui__subsection"
 	>
-		<h3 className="wc-stripe-settings-next__eyebrow">{ title }</h3>
+		<h3 className="wc-stripe-settings-ui__eyebrow">{ title }</h3>
 		{ children }
 	</Stack>
 );

@@ -17,7 +17,7 @@ const SectionCard = ( {
 	isRecommended = false,
 	children,
 }: SectionCardProps ) => (
-	<Card.Root id={ id } className="wc-stripe-settings-next__card">
+	<Card.Root id={ id } className="wc-stripe-settings-ui__card">
 		<Card.Header>
 			<Stack direction="column" gap="xs">
 				<Stack
@@ -39,7 +39,7 @@ const SectionCard = ( {
 				{ description && (
 					<Text
 						variant="body-md"
-						className="wc-stripe-settings-next__muted"
+						className="wc-stripe-settings-ui__muted"
 					>
 						{ description }
 					</Text>

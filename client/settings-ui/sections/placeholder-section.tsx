@@ -12,7 +12,7 @@ interface PlaceholderSectionProps {
  */
 const PlaceholderSection = ( { id, title }: PlaceholderSectionProps ) => (
 	<SectionCard id={ id } title={ title }>
-		<Text variant="body-sm" className="wc-stripe-settings-next__muted">
+		<Text variant="body-sm" className="wc-stripe-settings-ui__muted">
 			Not built yet.
 		</Text>
 	</SectionCard>

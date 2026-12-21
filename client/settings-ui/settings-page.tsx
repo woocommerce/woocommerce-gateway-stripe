@@ -43,7 +43,7 @@ const SettingsPage = ( { paymentsUrl }: SettingsPageProps ) => {
 	return (
 		<>
 			<Page
-				className="wc-stripe-settings-next"
+				className="wc-stripe-settings-ui"
 				ariaLabel={ __(
 					'Stripe Settings',
 					'woocommerce-gateway-stripe'
@@ -77,7 +77,7 @@ const SettingsPage = ( { paymentsUrl }: SettingsPageProps ) => {
 					<Stack
 						direction="column"
 						gap="xl"
-						className="wc-stripe-settings-next__sections"
+						className="wc-stripe-settings-ui__sections"
 					>
 						<PlaceholderSection
 							id={ NEXT_STEPS_ID }

@@ -47,7 +47,7 @@ const HelpAndResources = () => (
 					<Text
 						variant="body-sm"
 						render={ <p /> }
-						className="wc-stripe-settings-next__muted"
+						className="wc-stripe-settings-ui__muted"
 					>
 						{ __(
 							'Get help with your Stripe connection, orders, and checkout.',
@@ -68,7 +68,7 @@ const HelpAndResources = () => (
 				<Text variant="heading-md" render={ <h3 /> }>
 					{ __( 'Guides', 'woocommerce-gateway-stripe' ) }
 				</Text>
-				<ul className="wc-stripe-settings-next__link-list">
+				<ul className="wc-stripe-settings-ui__link-list">
 					{ getGuides().map( ( guide ) => (
 						<li key={ guide.href }>
 							<Link href={ guide.href } openInNewTab>

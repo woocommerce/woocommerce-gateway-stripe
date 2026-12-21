@@ -44,7 +44,7 @@ const PaymentMethodList = ( {
 
 	if ( ids.length === 0 ) {
 		return (
-			<Text variant="body-md" className="wc-stripe-settings-next__muted">
+			<Text variant="body-md" className="wc-stripe-settings-ui__muted">
 				{ emptyMessage }
 			</Text>
 		);

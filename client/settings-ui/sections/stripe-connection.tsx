@@ -195,7 +195,7 @@ const StripeConnection = () => {
 		<CollapsibleCard.Root
 			id={ STRIPE_CONNECTION_ID }
 			defaultOpen
-			className="wc-stripe-settings-next__card wc-stripe-connection"
+			className="wc-stripe-settings-ui__card wc-stripe-connection"
 		>
 			<CollapsibleCard.Header>
 				<Card.Title>
@@ -240,7 +240,7 @@ const StripeConnection = () => {
 							</Stack>
 							<Text
 								variant="body-sm"
-								className="wc-stripe-settings-next__muted"
+								className="wc-stripe-settings-ui__muted"
 							>
 								<ModeSummary
 									isTestMode={ isTestMode }
@@ -396,7 +396,7 @@ const StripeConnection = () => {
 										data.webhook_status_message && (
 											<Text
 												variant="body-sm"
-												className="wc-stripe-settings-next__muted"
+												className="wc-stripe-settings-ui__muted"
 											>
 												{ data.webhook_status_message }
 											</Text>
