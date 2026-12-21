@@ -1280,6 +1280,23 @@ class WC_Stripe_Order_Reconciliation_Test extends WP_UnitTestCase {
 		];
 	}
 
+	/**
+	 * A held charge lock isn't a failure: the order may be getting paid right now, so it stays pending
+	 * for another check instead of being placed on hold.
+	 *
+	 * @dataProvider provide_settlement_paths
+	 */
+	public function test_a_locked_charge_schedules_a_retry( bool $has_session ): void {
+		$order = $this->create_pending_stripe_order( $has_session );
+		$this->mock_settlement_error( $order, $has_session, false, new WC_Stripe_Transaction_Locked_Exception( 'locked', 'Payment processing failed. Please retry.' ) );
+
+		$this->reconciliation->reconcile_order_payment( $order->get_id() );
+
+		$this->assertCount( 1, $this->scheduled_checks( $order->get_id() ) );
+		$this->assertSame( 'pending', wc_get_order( $order->get_id() )->get_status() );
+		$this->assertStringNotContainsString( 'could not be updated with it', $this->note_text( $order ) );
+	}
+
 	/** @dataProvider provide_stripe_exception_sources */
 	public function test_logs_leave_out_the_stripe_object_of_a_stripe_exception( bool $during_settlement ): void {
 		$order     = $this->create_pending_stripe_order( false );
