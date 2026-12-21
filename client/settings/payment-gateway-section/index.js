@@ -52,6 +52,7 @@ const PaymentGatewaySection = () => {
 			<LoadablePaymentGatewaySection numLines={ 34 }>
 				<CardBody>
 					<CheckboxControl
+						__nextHasNoMarginBottom
 						checked={ enableGateway }
 						onChange={ setEnableGateway }
 						label={
@@ -93,6 +94,8 @@ const PaymentGatewaySection = () => {
 						) }
 					</h4>
 					<TextControl
+						__next40pxDefaultSize
+						__nextHasNoMarginBottom
 						help={ __(
 							'Enter a name which customers will see during checkout.',
 							'woocommerce-gateway-stripe'
@@ -102,6 +105,8 @@ const PaymentGatewaySection = () => {
 						onChange={ setGatewayName }
 					/>
 					<TextControl
+						__next40pxDefaultSize
+						__nextHasNoMarginBottom
 						help={ __(
 							'Describe how customers should use this payment method during checkout.',
 							'woocommerce-gateway-stripe'

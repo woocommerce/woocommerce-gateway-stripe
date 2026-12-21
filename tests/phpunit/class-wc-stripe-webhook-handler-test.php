@@ -1243,6 +1243,9 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	 * @param bool  $valid Whether the charge can settle the order.
 	 */
 	public function test_payment_intent_webhook_payment_hooks( bool $deferred, array $charge_properties, bool $pre_order, bool $valid ): void {
+		// The real lock, so the test can check it is released.
+		WC_Stripe_Order_Helper::set_instance( null );
+
 		$order            = WC_Helper_Order::create_order();
 		$intent           = (object) self::MOCK_PAYMENT_INTENT;
 		$intent->metadata = (object) [
@@ -1314,6 +1317,12 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 			$this->assertNull( $order->get_date_paid() );
 			$this->assertEmpty( $order->get_transaction_id() );
 		}
+
+		// A rejected charge throws, and the lock must still be released, or later events for the
+		// order would be deferred until it expires.
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$this->assertFalse( $order_helper->lock_order_payment( $order ) );
+		$order_helper->unlock_order_payment( $order );
 	}
 
 	/**
@@ -3091,6 +3100,291 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 
 		$this->assertEquals( $expected_process_payment_calls, $mock_action_process_payment->get_call_count() );
 		$this->assertEquals( $expected_process_payment_intent_incomplete_calls, $mock_action_process_payment_intent_incomplete->get_call_count() );
+	}
+
+	/**
+	 * Another request can settle or cancel the order between the status check and taking the lock.
+	 * A late payment_failed must then leave a paid order alone, and a payment for an order cancelled
+	 * in between must still reach the deferred job that refunds or voids it.
+	 *
+	 * @param string $type          The payment_intent event type.
+	 * @param string $status        The status the other request leaves the order in.
+	 * @param bool   $expect_deferred Whether the event must be deferred.
+	 * @dataProvider provide_order_changed_before_lock
+	 */
+	public function test_process_payment_intent_rechecks_the_order_status_once_locked( string $type, string $status, bool $expect_deferred ): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_status( OrderStatus::PENDING );
+		$order->save();
+
+		// Stands in for the other request: it changes the order and releases the lock just before
+		// this one takes it.
+		$order_helper = $this->createPartialMock( WC_Stripe_Order_Helper::class, [ 'lock_order_payment' ] );
+		$order_helper->method( 'lock_order_payment' )->willReturnCallback(
+			function ( $locked_order ) use ( $status ) {
+				$changed_order = wc_get_order( $locked_order->get_id() );
+				$changed_order->set_status( $status );
+				$changed_order->save();
+				return false;
+			}
+		);
+		WC_Stripe_Order_Helper::set_instance( $order_helper );
+
+		$notification = json_decode(
+			wp_json_encode(
+				[
+					'type' => $type,
+					'data' => [
+						'object' => [
+							'object'               => 'payment_intent',
+							'id'                   => 'pi_mock',
+							'status'               => WC_Stripe_Intent_Status::SUCCEEDED,
+							'payment_method_types' => [ 'card' ],
+							'metadata'             => [
+								'order_id'  => $order->get_id(),
+								'order_key' => $order->get_order_key(),
+							],
+							'last_payment_error'   => [ 'message' => 'Your card was declined.' ],
+						],
+					],
+				]
+			)
+		);
+
+		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
+			->onlyMethods( [ 'defer_webhook_processing' ] )
+			->getMock();
+		$handler->expects( $expect_deferred ? $this->once() : $this->never() )
+			->method( 'defer_webhook_processing' );
+
+		$result = $handler->process_payment_intent( $notification );
+
+		$this->assertSame( $expect_deferred, $result );
+		$this->assertSame( $status, wc_get_order( $order->get_id() )->get_status() );
+	}
+
+	/**
+	 * On HPOS, unlocking saves the order when it removes a lock left by an older plugin version. That
+	 * save must use the copy read under the lock, so save callbacks don't see an order cancelled in
+	 * between as pending.
+	 */
+	public function test_process_payment_intent_unlocks_with_the_order_read_under_the_lock_on_hpos(): void {
+		$previous_hpos_setting = get_option( 'woocommerce_custom_orders_table_enabled', 'no' );
+		add_filter( 'wc_allow_changing_orders_storage_while_sync_is_pending', '__return_true' );
+		update_option( 'woocommerce_custom_orders_table_enabled', 'yes' );
+
+		// WooCommerce skips the save after a meta change when the order was modified within the same
+		// second, which is always true in a fast test. Forcing it during a save would recurse.
+		$saves_running  = 0;
+		$saved_statuses = [];
+		$before_save    = static function () use ( &$saves_running ) {
+			++$saves_running;
+		};
+		$after_save     = static function ( $saved_order ) use ( &$saves_running, &$saved_statuses ) {
+			--$saves_running;
+			$saved_statuses[] = $saved_order->get_status();
+		};
+		$force_save     = static function ( $should_save ) use ( &$saves_running ) {
+			return 0 === $saves_running ? true : $should_save;
+		};
+
+		try {
+			$this->assertTrue( WC_Stripe_Woo_Compat_Utils::is_custom_orders_table_enabled() );
+
+			$order = WC_Helper_Order::create_order();
+			$order->set_status( OrderStatus::PENDING );
+			// An expired lock from an older plugin version, which only wrote the meta.
+			$order->update_meta_data( '_stripe_lock_payment', time() - 1 );
+			$order->save();
+
+			// Stands in for the other request: it cancels the order just before this one takes the lock.
+			$order_helper = $this->createPartialMock( WC_Stripe_Order_Helper::class, [ 'lock_order_payment' ] );
+			$order_helper->method( 'lock_order_payment' )->willReturnCallback(
+				function ( $locked_order ) {
+					$cancelled_order = wc_get_order( $locked_order->get_id() );
+					$cancelled_order->set_status( OrderStatus::CANCELLED );
+					$cancelled_order->save();
+					return false;
+				}
+			);
+			WC_Stripe_Order_Helper::set_instance( $order_helper );
+
+			$notification = json_decode(
+				wp_json_encode(
+					[
+						'type' => 'payment_intent.succeeded',
+						'data' => [
+							'object' => [
+								'object'   => 'payment_intent',
+								'id'       => 'pi_mock',
+								'status'   => WC_Stripe_Intent_Status::SUCCEEDED,
+								'metadata' => [
+									'order_id'  => $order->get_id(),
+									'order_key' => $order->get_order_key(),
+								],
+							],
+						],
+					]
+				)
+			);
+
+			$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
+				->onlyMethods( [ 'defer_webhook_processing' ] )
+				->getMock();
+
+			add_action( 'woocommerce_before_order_object_save', $before_save );
+			add_action( 'woocommerce_after_order_object_save', $after_save );
+			add_filter( 'woocommerce_orders_table_datastore_should_save_after_meta_change', $force_save );
+			$handler->process_payment_intent( $notification );
+		} finally {
+			remove_action( 'woocommerce_after_order_object_save', $after_save );
+			remove_action( 'woocommerce_before_order_object_save', $before_save );
+			remove_filter( 'woocommerce_orders_table_datastore_should_save_after_meta_change', $force_save );
+			update_option( 'woocommerce_custom_orders_table_enabled', $previous_hpos_setting );
+			remove_filter( 'wc_allow_changing_orders_storage_while_sync_is_pending', '__return_true' );
+		}
+
+		// The cancelling save, then the unlock's save, which must not bring back the pending status.
+		$this->assertSame( [ OrderStatus::CANCELLED, OrderStatus::CANCELLED ], $saved_statuses );
+	}
+
+	/**
+	 * With HPOS data caching on, the raw order row is cached too. The status check under the lock
+	 * must read past that cache, or a late payment_failed fails an order another process just paid.
+	 */
+	public function test_process_payment_intent_rechecks_past_the_hpos_row_cache(): void {
+		global $wpdb;
+
+		$previous_hpos_setting    = get_option( 'woocommerce_custom_orders_table_enabled', 'no' );
+		$previous_caching_setting = get_option( 'woocommerce_hpos_datastore_caching_enabled', 'no' );
+		add_filter( 'wc_allow_changing_orders_storage_while_sync_is_pending', '__return_true' );
+		update_option( 'woocommerce_custom_orders_table_enabled', 'yes' );
+		update_option( 'woocommerce_hpos_datastore_caching_enabled', 'yes' );
+
+		try {
+			$this->assertTrue( WC_Stripe_Woo_Compat_Utils::is_custom_orders_table_enabled() );
+
+			$order = WC_Helper_Order::create_order();
+			$order->set_status( OrderStatus::PENDING );
+			$order->save();
+			$orders_table = Automattic\WooCommerce\Internal\DataStores\Orders\OrdersTableDataStore::get_orders_table_name();
+
+			// Stands in for another process: it pays the order in the database, which this request's
+			// caches can't see, just before this one takes the lock.
+			$order_helper = $this->createPartialMock( WC_Stripe_Order_Helper::class, [ 'lock_order_payment' ] );
+			$order_helper->method( 'lock_order_payment' )->willReturnCallback(
+				function ( $locked_order ) use ( $wpdb, $orders_table ) {
+					$wpdb->update( $orders_table, [ 'status' => 'wc-' . OrderStatus::PROCESSING ], [ 'id' => $locked_order->get_id() ] );
+					return false;
+				}
+			);
+			WC_Stripe_Order_Helper::set_instance( $order_helper );
+
+			$notification = json_decode(
+				wp_json_encode(
+					[
+						'type' => 'payment_intent.payment_failed',
+						'data' => [
+							'object' => [
+								'object'               => 'payment_intent',
+								'id'                   => 'pi_mock',
+								'payment_method_types' => [ 'card' ],
+								'metadata'             => [
+									'order_id'  => $order->get_id(),
+									'order_key' => $order->get_order_key(),
+								],
+								'last_payment_error'   => [ 'message' => 'Your card was declined.' ],
+							],
+						],
+					]
+				)
+			);
+
+			$result        = $this->mock_webhook_handler->process_payment_intent( $notification );
+			$stored_status = $wpdb->get_var( $wpdb->prepare( "SELECT status FROM {$orders_table} WHERE id = %d", $order->get_id() ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		} finally {
+			update_option( 'woocommerce_hpos_datastore_caching_enabled', $previous_caching_setting );
+			update_option( 'woocommerce_custom_orders_table_enabled', $previous_hpos_setting );
+			remove_filter( 'wc_allow_changing_orders_storage_while_sync_is_pending', '__return_true' );
+		}
+
+		$this->assertFalse( $result );
+		$this->assertSame( 'wc-' . OrderStatus::PROCESSING, $stored_status );
+	}
+
+	/**
+	 * The allowed statuses can depend on the order's data, such as its payment type. When the other
+	 * request changes that data too, the check under the lock must ask the filter again.
+	 */
+	public function test_process_payment_intent_asks_for_the_allowed_statuses_again_once_locked(): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_status( OrderStatus::PENDING );
+		$order->update_meta_data( '_test_allow_on_hold', 'yes' );
+		$order->save();
+
+		// Stands in for a callback like the voucher one, which allows on-hold for some payment types only.
+		$allow_on_hold = static function ( $statuses, $filtered_order ) {
+			if ( 'yes' === $filtered_order->get_meta( '_test_allow_on_hold' ) ) {
+				$statuses[] = OrderStatus::ON_HOLD;
+			}
+			return $statuses;
+		};
+		add_filter( 'wc_stripe_allowed_payment_processing_statuses', $allow_on_hold, 10, 2 );
+
+		// Stands in for the other request: it puts the order on hold with data the filter no longer
+		// allows, just before this one takes the lock.
+		$order_helper = $this->createPartialMock( WC_Stripe_Order_Helper::class, [ 'lock_order_payment' ] );
+		$order_helper->method( 'lock_order_payment' )->willReturnCallback(
+			function ( $locked_order ) {
+				$changed_order = wc_get_order( $locked_order->get_id() );
+				$changed_order->update_meta_data( '_test_allow_on_hold', 'no' );
+				$changed_order->set_status( OrderStatus::ON_HOLD );
+				$changed_order->save();
+				return false;
+			}
+		);
+		WC_Stripe_Order_Helper::set_instance( $order_helper );
+
+		$notification = json_decode(
+			wp_json_encode(
+				[
+					'type' => 'payment_intent.payment_failed',
+					'data' => [
+						'object' => [
+							'object'               => 'payment_intent',
+							'id'                   => 'pi_mock',
+							'payment_method_types' => [ 'card' ],
+							'metadata'             => [
+								'order_id'  => $order->get_id(),
+								'order_key' => $order->get_order_key(),
+							],
+							'last_payment_error'   => [ 'message' => 'Your card was declined.' ],
+						],
+					],
+				]
+			)
+		);
+
+		try {
+			$result = $this->mock_webhook_handler->process_payment_intent( $notification );
+		} finally {
+			remove_filter( 'wc_stripe_allowed_payment_processing_statuses', $allow_on_hold, 10 );
+		}
+
+		$this->assertFalse( $result );
+		$this->assertSame( OrderStatus::ON_HOLD, wc_get_order( $order->get_id() )->get_status() );
+	}
+
+	/**
+	 * Data provider for test_process_payment_intent_rechecks_the_order_status_once_locked.
+	 *
+	 * @return array
+	 */
+	public function provide_order_changed_before_lock(): array {
+		return [
+			'payment_failed after the order was paid' => [ 'payment_intent.payment_failed', OrderStatus::PROCESSING, false ],
+			'succeeded after the order was cancelled' => [ 'payment_intent.succeeded', OrderStatus::CANCELLED, true ],
+		];
 	}
 
 	/**
