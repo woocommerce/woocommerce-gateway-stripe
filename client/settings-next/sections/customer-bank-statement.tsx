@@ -53,6 +53,7 @@ const CustomerBankStatement = () => {
 					) }
 				/>
 				<CheckboxControl
+					__nextHasNoMarginBottom
 					checked={ isShortEnabled }
 					onChange={ setIsShortEnabled }
 					label={ __(

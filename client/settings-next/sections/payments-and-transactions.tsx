@@ -36,6 +36,7 @@ const PaymentsAndTransactions = () => {
 				) }
 			>
 				<ToggleControl
+					__nextHasNoMarginBottom
 					checked={ isSavedCardsEnabled }
 					onChange={ setIsSavedCardsEnabled }
 					label={ __(
@@ -48,6 +49,7 @@ const PaymentsAndTransactions = () => {
 					) }
 				/>
 				<ToggleControl
+					__nextHasNoMarginBottom
 					checked={ isSepaForIdealEnabled }
 					onChange={ setIsSepaForIdealEnabled }
 					label={ __(
@@ -60,6 +62,7 @@ const PaymentsAndTransactions = () => {
 					) }
 				/>
 				<ToggleControl
+					__nextHasNoMarginBottom
 					checked={ isSepaForBancontactEnabled }
 					onChange={ setIsSepaForBancontactEnabled }
 					label={ __(

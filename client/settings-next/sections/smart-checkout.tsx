@@ -66,6 +66,7 @@ const SmartCheckout = () => {
 					</Notice.Root>
 				) }
 				<ToggleControl
+					__nextHasNoMarginBottom
 					data-testid="optimized-checkout-element-checkbox"
 					checked={ isOCEnabled }
 					onChange={ setIsOCEnabled }

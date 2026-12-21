@@ -23,6 +23,7 @@ const AdaptivePricing = () => {
 			isRecommended
 		>
 			<ToggleControl
+				__nextHasNoMarginBottom
 				checked={ isEnabled }
 				onChange={ setIsEnabled }
 				disabled={ unavailableText !== null }
