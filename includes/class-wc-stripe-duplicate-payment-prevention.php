@@ -408,6 +408,12 @@ final class WC_Stripe_Duplicate_Payment_Prevention {
 			return;
 		}
 
+		// An older confirmation must not clear the record of a later purchase sharing this key.
+		$record = self::get_record( $cart_key );
+		if ( null === $record || (int) $record['order_id'] !== $order->get_id() ) {
+			return;
+		}
+
 		WC_Stripe_Database_Cache::delete( self::RECORD_PREFIX . $cart_key );
 	}
 }

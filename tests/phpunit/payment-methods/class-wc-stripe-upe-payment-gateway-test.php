@@ -11445,15 +11445,17 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	/**
 	 * The order-received page may only clear the duplicate-charge record for the shopper holding the
 	 * order key: the order ID in the URL is guessable, so a missing or wrong key must leave it intact.
+	 * Revisiting an older confirmation must also leave a newer order's record intact.
 	 *
 	 * @dataProvider provide_order_received_keys
 	 *
-	 * @param string|null $key            The `key` query arg, `valid` for the order's own key, or null when absent.
-	 * @param bool        $expect_cleared Whether the record should be cleared.
+	 * @param string|null $key                  The `key` query arg, `valid` for the order's own key, or null when absent.
+	 * @param bool        $expect_cleared       Whether the record should be cleared.
+	 * @param bool        $newer_order_recorded Whether a newer order owns the paid-cart record.
 	 *
 	 * @return void
 	 */
-	public function test_maybe_clear_duplicate_payment_record_requires_order_key( ?string $key, bool $expect_cleared ): void {
+	public function test_maybe_clear_duplicate_payment_record_requires_order_key( ?string $key, bool $expect_cleared, bool $newer_order_recorded ): void {
 		global $wp;
 
 		$make_order = static function (): WC_Order {
@@ -11471,6 +11473,13 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$paid->payment_complete();
 		$paid = wc_get_order( $paid->get_id() );
 		WC_Stripe_Duplicate_Payment_Prevention::record_paid_order( $paid );
+		$recorded_order = $paid;
+		if ( $newer_order_recorded ) {
+			$recorded_order = $make_order();
+			$recorded_order->payment_complete();
+			$recorded_order = wc_get_order( $recorded_order->get_id() );
+			WC_Stripe_Duplicate_Payment_Prevention::record_paid_order( $recorded_order );
+		}
 		$resend = $make_order();
 
 		$wp->query_vars['order-received'] = (string) $paid->get_id();
@@ -11487,6 +11496,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 				$this->assertNull( $record );
 			} else {
 				$this->assertInstanceOf( WC_Order::class, $record );
+				$this->assertSame( $recorded_order->get_id(), $record->get_id() );
 			}
 		} finally {
 			remove_filter( 'woocommerce_is_order_received_page', '__return_true' );
@@ -11497,13 +11507,14 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	/**
 	 * Data provider for `test_maybe_clear_duplicate_payment_record_requires_order_key`.
 	 *
-	 * @return array<string, array{0: string|null, 1: bool}>
+	 * @return array<string, array{0: string|null, 1: bool, 2: bool}>
 	 */
 	public function provide_order_received_keys(): array {
 		return [
-			'valid key'   => [ 'valid', true ],
-			'wrong key'   => [ 'wc_order_wrongkey', false ],
-			'missing key' => [ null, false ],
+			'valid key'                    => [ 'valid', true, false ],
+			'wrong key'                    => [ 'wc_order_wrongkey', false, false ],
+			'missing key'                  => [ null, false, false ],
+			'valid key for an older order' => [ 'valid', false, true ],
 		];
 	}
 
