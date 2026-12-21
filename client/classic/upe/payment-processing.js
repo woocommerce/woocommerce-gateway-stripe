@@ -1337,6 +1337,19 @@ export const processPayment = (
 				}
 
 				const { actions } = loadActionsResult;
+
+				// Validate payment details before creating the order.
+				const validationResult = await actions.validateElements();
+
+				if ( validationResult.type === 'error' ) {
+					throw new Error(
+						__(
+							'Your payment information is incomplete.',
+							'woocommerce-gateway-stripe'
+						)
+					);
+				}
+
 				const session = await actions.getSession();
 
 				// Get the session ID stored during mount.

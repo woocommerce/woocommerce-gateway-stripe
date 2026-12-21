@@ -65,12 +65,12 @@ describe( 'BNPL promotional banner', () => {
 	} );
 
 	it( 'link should contain the correct attributes', async () => {
-		const { getByText } = render(
+		const { getByRole } = render(
 			<BNPLPromotionBanner
 				setShowPromotionalBanner={ setShowPromotionalBanner }
 			/>
 		);
-		const link = getByText( 'Learn more' );
+		const link = getByRole( 'link', { name: /Learn more/ } );
 
 		expect( link ).toHaveAttribute(
 			'href',

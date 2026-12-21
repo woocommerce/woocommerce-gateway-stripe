@@ -30,6 +30,7 @@ const GeneralSettingsSection = ( { setKeepModalContent } ) => {
 			<Card>
 				<CardBody>
 					<CheckboxControl
+						__nextHasNoMarginBottom
 						checked={ isStripeEnabled }
 						onChange={ handleCheckboxChange }
 						label={ __(

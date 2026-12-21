@@ -203,6 +203,7 @@ const AgenticCommerceSection = () => {
 		return (
 			<>
 				<CheckboxControl
+					__nextHasNoMarginBottom
 					label={ __(
 						'Enable Agentic Commerce',
 						'woocommerce-gateway-stripe'
@@ -217,6 +218,7 @@ const AgenticCommerceSection = () => {
 
 				{ isFeatureEnabled && (
 					<CheckboxControl
+						__nextHasNoMarginBottom
 						label={ __(
 							'Redirect shoppers to my store to check out',
 							'woocommerce-gateway-stripe'
@@ -255,6 +257,7 @@ const AgenticCommerceSection = () => {
 
 				{ isFeatureEnabled && (
 					<CheckboxControl
+						__nextHasNoMarginBottom
 						label={ __(
 							'Exclude products with add-ons or configurators from the feed',
 							'woocommerce-gateway-stripe'
@@ -270,6 +273,7 @@ const AgenticCommerceSection = () => {
 
 				{ isFeatureEnabled && (
 					<CheckboxControl
+						__nextHasNoMarginBottom
 						label={ __(
 							'Redirect shoppers to my store for products with add-ons or configurators',
 							'woocommerce-gateway-stripe'
@@ -377,6 +381,8 @@ const AgenticCommerceSection = () => {
 						</OnboardingSteps>
 
 						<TextControl
+							__next40pxDefaultSize
+							__nextHasNoMarginBottom
 							label={ __(
 								'Agentic Commerce webhook secret',
 								'woocommerce-gateway-stripe'

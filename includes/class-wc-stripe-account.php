@@ -177,6 +177,8 @@ class WC_Stripe_Account {
 	/**
 	 * Indicates whether the account has any pending requirements that could cause the account to be restricted.
 	 *
+	 * `eventually_due` is ignored: those fields only become required at a threshold, when Stripe adds them to `currently_due`.
+	 *
 	 * @return bool True if account has pending restrictions, false otherwise.
 	 */
 	public function has_pending_requirements() {
@@ -186,15 +188,10 @@ class WC_Stripe_Account {
 			return false;
 		}
 
-		$currently_due  = $requirements['currently_due'] ?? [];
-		$past_due       = $requirements['past_due'] ?? [];
-		$eventually_due = $requirements['eventually_due'] ?? [];
+		$currently_due = $requirements['currently_due'] ?? [];
+		$past_due      = $requirements['past_due'] ?? [];
 
-		return (
-			! empty( $currently_due ) ||
-			! empty( $past_due ) ||
-			! empty( $eventually_due )
-		);
+		return ! empty( $currently_due ) || ! empty( $past_due );
 	}
 
 	/**
