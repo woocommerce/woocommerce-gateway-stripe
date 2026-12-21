@@ -1,0 +1,4 @@
+Significance: patch
+Type: update
+
+Speed up Express Checkout payment confirmation by normalizing the shopper's address while Stripe processes the payment details
