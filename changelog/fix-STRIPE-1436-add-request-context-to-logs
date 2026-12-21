@@ -1,4 +1,4 @@
 Significance: patch
 Type: update
 
-Add request IDs, entry numbers, and URL context to Stripe logs
+Prefix Stripe log messages with a request ID and entry number, and add request and referrer URLs to the log context
