@@ -447,11 +447,12 @@ class WC_Stripe_Order_Reconciliation {
 					}
 
 					WC_Stripe_Logger::warning(
-						'Reconciliation settles an order through the PaymentIntent of a later payment attempt, but its Checkout Session is still open. Check that the customer does not pay twice.',
+						'Reconciliation settles an order through the PaymentIntent of a later payment attempt, but the payment of its Checkout Session may still complete. Check that the customer does not pay twice.',
 						[
-							'order_id'   => $order_id,
-							'session_id' => $session_id,
-							'intent_id'  => $stored_intent_id,
+							'order_id'       => $order_id,
+							'session_id'     => $session_id,
+							'session_status' => (string) ( $session->status ?? '' ),
+							'intent_id'      => $stored_intent_id,
 						]
 					);
 					$session = null;
