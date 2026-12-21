@@ -4136,11 +4136,17 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 *
 	 * @param string $attempt  The kind of new payment attempt.
 	 * @param string $scenario 'webhook_settled_first' when the webhook settles the order just before this request
-	 *                         takes over, 'payment_callback_throws' when a payment-complete callback throws, or ''.
+	 *                         takes over, 'payment_callback_throws' when a payment-complete callback throws,
+	 *                         'order_failed' when a later attempt left the order failed, or ''.
 	 */
 	public function test_new_payment_settles_order_paid_by_earlier_checkout_session( string $attempt, string $scenario ) {
 		$order        = $this->create_order_with_earlier_checkout_session( $attempt, 'cs_test_earlier', 'cs_test_retry' );
 		$expire_calls = $this->mock_paid_earlier_checkout_session( $order, $scenario );
+
+		if ( 'order_failed' === $scenario ) {
+			$order->set_status( OrderStatus::FAILED );
+			$order->save();
+		}
 
 		// Stands in for another plugin's callback, which runs after the order is already marked paid.
 		$throwing_callback = static function () {
@@ -4183,7 +4189,8 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		// settled isn't settled again. A throwing payment callback stops the note, not the payment.
 		$note_contents = wp_list_pluck( wc_get_order_notes( [ 'order_id' => $order->get_id() ] ), 'content' );
 		$charge_notes  = preg_grep( '/^Stripe charge complete \(Charge ID: ch_earlier\)$/', $note_contents );
-		$this->assertCount( '' === $scenario ? 1 : 0, $charge_notes );
+		$settled_here  = in_array( $scenario, [ '', 'order_failed' ], true );
+		$this->assertCount( $settled_here ? 1 : 0, $charge_notes );
 		$this->assertEmpty( preg_grep( '/^Stripe: a new payment attempt was blocked/', $note_contents ) );
 
 		// The checkout page confirms a submitted session after a success, so it must already be expired.
@@ -4203,6 +4210,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			'new session'                         => [ 'checkout_session', '' ],
 			'new session, webhook settled first'  => [ 'checkout_session', 'webhook_settled_first' ],
 			'saved card, payment callback throws' => [ 'saved_card', 'payment_callback_throws' ],
+			'new session, order failed'           => [ 'checkout_session', 'order_failed' ],
 		];
 	}
 
@@ -4336,18 +4344,14 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		];
 
 		$this->mock_gateway->method( 'stripe_request' )->willReturnCallback(
-			function ( $path ) use ( $session, $intent, $order, $problem ) {
+			function ( $path ) use ( $session, $order, $problem ) {
 				if ( 'checkout/sessions/cs_test_earlier' === $path ) {
-					return clone $session;
-				}
-
-				if ( str_starts_with( $path, 'payment_intents/pi_earlier?' ) ) {
 					// The webhook can settle the order after this request read it, but before it takes the lock.
 					if ( str_contains( $problem, 'webhook_settled_first' ) ) {
 						wc_get_order( $order->get_id() )->payment_complete( 'ch_earlier' );
 					}
 
-					return clone $intent;
+					return clone $session;
 				}
 
 				if ( 'checkout/sessions/cs_test_retry' === $path ) {
@@ -4362,9 +4366,20 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		);
 
 		$expire_calls    = new ArrayObject();
-		$pre_http_filter = function ( $return_value, $parsed_args, $url ) use ( $problem, $expire_calls ) {
+		$pre_http_filter = function ( $return_value, $parsed_args, $url ) use ( $problem, $expire_calls, $intent ) {
 			if ( false === strpos( $url, 'api.stripe.com' ) ) {
 				return $return_value;
+			}
+
+			// Settling fetches the session's PaymentIntent through WC_Stripe_API, not the gateway.
+			if ( str_starts_with( $url, WC_Stripe_API::ENDPOINT . 'payment_intents/pi_earlier?' ) ) {
+				return [
+					'response' => [
+						'code'    => 200,
+						'message' => 'OK',
+					],
+					'body'     => wp_json_encode( $intent ),
+				];
 			}
 
 			if ( WC_Stripe_API::ENDPOINT . 'checkout/sessions/cs_test_retry/expire' === $url && ! str_contains( $problem, 'submitted_session_open' ) ) {

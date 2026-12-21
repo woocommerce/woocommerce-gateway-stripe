@@ -590,6 +590,108 @@ class WC_Stripe_Order_Reconciliation {
 	}
 
 	/**
+	 * Settle an unpaid order from its stored Checkout Session, when a new payment attempt finds it paid.
+	 *
+	 * Without this, a shopper who pays again before the webhook arrives is turned away, and the order stays
+	 * pending until the webhook or a scheduled check settles it. Unlike a scheduled check, this runs in the
+	 * shopper's request while the caller holds the order payment lock, and anything short of a verified
+	 * payment is left to the webhook rather than retried or put on hold.
+	 *
+	 * @since x.x.x
+	 * @internal Used by the gateway when a new payment attempt finds the order's Checkout Session paid.
+	 *
+	 * @param WC_Order $order   The order being paid, as read before the lock.
+	 * @param object   $session The Checkout Session stored on the order, with its PaymentIntent as an ID.
+	 * @return bool True when the order is paid afterwards, including when a webhook paid it first.
+	 */
+	public function settle_paid_checkout_session( WC_Order $order, object $session ): bool {
+		$order_id           = $order->get_id();
+		$session_id         = $this->get_checkout_session_id( $order );
+		$intent_id          = $this->normalize_stripe_id( $session->payment_intent ?? null );
+		$log_context        = [
+			'order_id'   => $order_id,
+			'session_id' => $session_id,
+			'intent_id'  => $intent_id,
+		];
+		$settlement_started = false;
+
+		try {
+			if ( '' === $session_id || self::STATE_PAID !== $this->get_checkout_session_state( $session, $session_id ) ) {
+				WC_Stripe_Logger::info( 'Order not settled at checkout: the stored Checkout Session is not a completed payment session.', $log_context );
+				return false;
+			}
+
+			$intent = $this->request_payment_intent( $intent_id );
+			$charge = is_object( $intent ) ? ( $intent->latest_charge ?? null ) : null;
+			if (
+				! is_object( $intent )
+				|| isset( $intent->error )
+				|| self::STATE_PAID !== $this->get_payment_intent_state( $intent, $intent_id )
+				|| ! is_object( $charge )
+				|| ! $this->is_valid_charge( $charge, $intent )
+			) {
+				WC_Stripe_Logger::info( 'Order not settled at checkout: the payment of its Checkout Session could not be verified.', $log_context );
+				return false;
+			}
+
+			$fresh_order = $this->resolve_order( $order_id );
+			if ( ! $fresh_order ) {
+				return false;
+			}
+
+			// The webhook settled the order before the caller took the lock.
+			if ( $fresh_order->is_paid() ) {
+				return true;
+			}
+
+			// Unlike a scheduled check, failed orders are accepted too: the webhook settles them, and a failed
+			// later attempt does not undo the payment of the earlier session.
+			$is_unpaid = $fresh_order->has_status( [ OrderStatus::PENDING, OrderStatus::FAILED ] ) && ! $fresh_order->get_date_paid();
+			if ( ! $is_unpaid || $session_id !== $this->get_checkout_session_id( $fresh_order ) ) {
+				WC_Stripe_Logger::info( 'Order not settled at checkout: it changed while Stripe was being queried.', $log_context + [ 'status' => $fresh_order->get_status() ] );
+				return false;
+			}
+
+			/** This filter is documented in includes/class-wc-stripe-webhook-handler.php. */
+			$allowed_statuses = apply_filters( 'wc_stripe_allowed_payment_processing_statuses', [ OrderStatus::PENDING, OrderStatus::FAILED ], $fresh_order );
+			if ( ! is_array( $allowed_statuses ) || ! $fresh_order->has_status( $allowed_statuses ) ) {
+				WC_Stripe_Logger::debug( 'Order not settled at checkout: the wc_stripe_allowed_payment_processing_statuses filter does not allow settling it in its current status.', $log_context + [ 'status' => $fresh_order->get_status() ] );
+				return false;
+			}
+
+			// Settlement saves a requested card for the order's user, or the logged-in user when the order has
+			// none. In the shopper's request that can be someone else paying a guest order, so it is left to the webhook.
+			if ( 0 === $fresh_order->get_user_id() && WC_Stripe_Order_Helper::get_instance()->get_should_save_stripe_payment_method( $fresh_order ) ) {
+				WC_Stripe_Logger::info( 'Order not settled at checkout: a guest order asks to save the payment method.', $log_context );
+				return false;
+			}
+
+			$settlement_started = true;
+			$this->webhook_handler->process_checkout_session_payment( $fresh_order, $session, '', $intent, $charge );
+		} catch ( Throwable $exception ) {
+			// Not just exceptions: settlement runs other plugins' payment callbacks. The order is left as it is,
+			// and the webhook or a scheduled check settles it later.
+			WC_Stripe_Logger::error( 'Settling the paid Checkout Session at checkout failed: ' . $this->get_loggable_message( $exception ), $log_context );
+
+			// A callback that throws after the order was marked paid must not turn the shopper away.
+			if ( ! $settlement_started ) {
+				return false;
+			}
+		}
+
+		// An amount mismatch puts the order on hold instead, which must not be shown as a success.
+		$settled_order = $this->resolve_order( $order_id );
+		$is_settled    = $settled_order && $settled_order->is_paid();
+
+		WC_Stripe_Logger::info(
+			$is_settled ? 'Order settled at checkout from its paid Checkout Session.' : 'Order not settled at checkout: settlement did not mark it paid.',
+			$log_context + [ 'status' => $settled_order ? $settled_order->get_status() : 'not found' ]
+		);
+
+		return $is_settled;
+	}
+
+	/**
 	 * Decide whether a failed Stripe lookup is worth retrying.
 	 *
 	 * A missing object, for example from the other mode or a different account, never appears later.
