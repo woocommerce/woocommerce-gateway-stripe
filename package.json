@@ -97,9 +97,9 @@
     "@automattic/interpolate-components": "^1.2.1",
     "@stripe/react-stripe-js": "^6.7.0",
     "@stripe/stripe-js": "^9.9.0",
-    "@wordpress/admin-ui": "3.4.0",
+    "@wordpress/admin-ui": "3.4.1",
     "@wordpress/html-entities": "^3.6.1",
-    "@wordpress/ui": "0.29.0",
+    "@wordpress/ui": "0.29.1",
     "framer-motion": "^7.6.1",
     "gridicons": "^3.4.0"
   },
@@ -219,7 +219,6 @@
       "memize": "^2.1.1"
     },
     "@wordpress/rich-text": "~7.33.2",
-    "@wordpress/ui": "$@wordpress/ui",
     "adm-zip": "^0.6.1",
     "basic-ftp": "^6.2.4",
     "linkify-it": "^5.0.2",
