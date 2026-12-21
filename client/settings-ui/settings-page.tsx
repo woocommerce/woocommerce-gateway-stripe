@@ -12,7 +12,7 @@ import PaymentMethodsSection from './sections/payment-methods';
 import PaymentsAndTransactions from './sections/payments-and-transactions';
 import PlaceholderSection from './sections/placeholder-section';
 import { NEXT_STEPS_ID, TEST_CHECKOUT_ID } from './sections/section-ids';
-import SmartCheckout from './sections/smart-checkout';
+import OptimizedCheckout from './sections/optimized-checkout';
 import StripeConnection from './sections/stripe-connection';
 import { Page } from '@wordpress/admin-ui';
 import { __ } from '@wordpress/i18n';
@@ -53,7 +53,7 @@ const SettingsPage = ( { paymentsUrl }: SettingsPageProps ) => {
 						<Breadcrumb.LinkItem href={ paymentsUrl }>
 							{ __( 'Payments', 'woocommerce-gateway-stripe' ) }
 						</Breadcrumb.LinkItem>
-						<Breadcrumb.CurrentItem render={ <h1 /> }>
+						<Breadcrumb.CurrentItem>
 							{ __(
 								'Stripe Settings',
 								'woocommerce-gateway-stripe'
@@ -90,7 +90,7 @@ const SettingsPage = ( { paymentsUrl }: SettingsPageProps ) => {
 						<PaymentMethodsSection />
 						<PaymentsAndTransactions />
 						<CustomerBankStatement />
-						<SmartCheckout />
+						<OptimizedCheckout />
 						<AdaptivePricing />
 						<PlaceholderSection
 							id={ TEST_CHECKOUT_ID }

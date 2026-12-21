@@ -1,6 +1,6 @@
 @use '../../styles/abstracts/styles';
 
-.wc-stripe-smart-checkout {
+.wc-stripe-optimized-checkout {
 	// The design labels the layout choice as a regular field label, not BaseControl's uppercase caption.
 	.components-radio-control legend.components-base-control__label {
 		margin-bottom: styles.$grid-unit-20;

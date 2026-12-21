@@ -1,4 +1,3 @@
-import type { ComponentProps, ComponentType } from 'react';
 import SectionCard from '../components/section-card';
 import { useIsOCEnabled, useOCLayout } from '../data';
 import { getBooleanParam } from '../params';
@@ -7,33 +6,23 @@ import { Link, Notice, Stack } from '@wordpress/ui';
 import { createInterpolateElement } from '@wordpress/element';
 import { __ } from '@wordpress/i18n';
 import type { OCLayout } from 'wcstripe/types/settings';
-import './smart-checkout.scss';
-
-// Option descriptions shipped in @wordpress/components 28.5, which every supported WordPress version
-// loads at runtime; the version installed for its types predates them.
-type RadioControlProps = ComponentProps< typeof RadioControl >;
-const RadioControlWithDescriptions = RadioControl as ComponentType<
-	Omit< RadioControlProps, 'options' > & {
-		options: Array<
-			NonNullable< RadioControlProps[ 'options' ] >[ number ] & {
-				description?: string;
-			}
-		>;
-	}
->;
+import './optimized-checkout.scss';
 
 const isOCLayout = ( value: string ): value is OCLayout =>
 	value === 'accordion' || value === 'tabs';
 
-const SmartCheckout = () => {
+const OptimizedCheckout = () => {
 	const [ isOCEnabled, setIsOCEnabled ] = useIsOCEnabled();
 	const [ layout, setLayout ] = useOCLayout();
 	const isOCAvailable = getBooleanParam( 'is_oc_available' );
 
 	return (
 		<SectionCard
-			id="wc-stripe-smart-checkout"
-			title={ __( 'Smart checkout', 'woocommerce-gateway-stripe' ) }
+			id="wc-stripe-optimized-checkout"
+			title={ __(
+				'Optimized Checkout Suite',
+				'woocommerce-gateway-stripe'
+			) }
 			isRecommended
 			description={ createInterpolateElement(
 				__(
@@ -53,13 +42,13 @@ const SmartCheckout = () => {
 			<Stack
 				direction="column"
 				gap="xl"
-				className="wc-stripe-smart-checkout"
+				className="wc-stripe-optimized-checkout"
 			>
 				{ ! isOCAvailable && (
 					<Notice.Root intent="warning">
 						<Notice.Description>
 							{ __(
-								'Smart checkout is not currently available. Try reconnecting your account to Stripe. If that doesn’t work, contact our support team.',
+								'Optimized Checkout Suite is not currently available. Try reconnecting your account to Stripe. If that doesn’t work, contact our support team.',
 								'woocommerce-gateway-stripe'
 							) }
 						</Notice.Description>
@@ -72,12 +61,12 @@ const SmartCheckout = () => {
 					onChange={ setIsOCEnabled }
 					disabled={ ! isOCAvailable }
 					label={ __(
-						'Enable Smart Checkout to display payment methods',
+						'Enable Optimized Checkout Suite to display payment methods',
 						'woocommerce-gateway-stripe'
 					) }
 				/>
 				{ isOCEnabled && (
-					<RadioControlWithDescriptions
+					<RadioControl
 						label={ __(
 							'Checkout layout',
 							'woocommerce-gateway-stripe'
@@ -119,4 +108,4 @@ const SmartCheckout = () => {
 	);
 };
 
-export default SmartCheckout;
+export default OptimizedCheckout;
