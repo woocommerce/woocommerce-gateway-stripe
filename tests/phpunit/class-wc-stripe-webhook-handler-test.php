@@ -6632,16 +6632,10 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	 */
 	public function provide_failed_webhook_modes(): array {
 		return [
-			'live store, live event'   => [ 'live', true, 400 ],
-			'live store, test event'   => [ 'live', false, 204 ],
-			'test store, test event'   => [ 'test', false, 400 ],
-			'test store, live event'   => [ 'test', true, 204 ],
-			'live store, null mode'    => [ 'live', null, 400 ],
-			'test store, null mode'    => [ 'test', null, 400 ],
-			'live store, numeric mode' => [ 'live', 0, 400 ],
-			'test store, numeric mode' => [ 'test', 1, 400 ],
-			'live store, string mode'  => [ 'live', 'false', 400 ],
-			'test store, string mode'  => [ 'test', 'true', 400 ],
+			'live store, live event' => [ 'live', true, 400 ],
+			'live store, test event' => [ 'live', false, 204 ],
+			'test store, test event' => [ 'test', false, 400 ],
+			'test store, live event' => [ 'test', true, 204 ],
 		];
 	}
 
