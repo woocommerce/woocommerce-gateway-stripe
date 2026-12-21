@@ -1,7 +1,8 @@
 import React from 'react';
 import {
 	useEnabledPaymentMethodIds,
-	useExpressCheckoutEnabledSettings,
+	useApplePayEnabledSettings,
+	useGooglePayEnabledSettings,
 } from '../../data';
 import PaymentMethodIcon from '../../settings/payment-method-icon';
 import { Button } from '@wordpress/components';
@@ -13,8 +14,9 @@ import { PAYMENT_METHOD_LINK } from 'wcstripe/stripe-utils/constants';
 
 const DisableConfirmationModal = ( { onClose, onConfirm } ) => {
 	const [ enabledPaymentMethodIds ] = useEnabledPaymentMethodIds();
-	const [ paymentRequestEnabledSettings ] =
-		useExpressCheckoutEnabledSettings();
+	const [ applePayEnabled ] = useApplePayEnabledSettings();
+	const [ googlePayEnabled ] = useGooglePayEnabledSettings();
+	const paymentRequestEnabledSettings = applePayEnabled || googlePayEnabled;
 
 	const enabledMethodIds = enabledPaymentMethodIds.filter(
 		( methodId ) => methodId !== PAYMENT_METHOD_LINK

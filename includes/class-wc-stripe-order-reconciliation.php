@@ -12,7 +12,7 @@ defined( 'ABSPATH' ) || exit;
 /**
  * Checks pending Stripe orders against Stripe when their webhooks don't settle them, and settles them.
  *
- * @since x.x.x
+ * @since 11.3.0
  * @internal Not part of the public API; it can change without notice.
  */
 class WC_Stripe_Order_Reconciliation {
@@ -95,7 +95,7 @@ class WC_Stripe_Order_Reconciliation {
 	/**
 	 * Remove all pending checks, when the plugin is deactivated.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 */
 	public static function unschedule(): void {
 		if ( ! did_action( 'action_scheduler_init' ) || ! function_exists( 'as_unschedule_all_actions' ) ) {
@@ -108,7 +108,7 @@ class WC_Stripe_Order_Reconciliation {
 	/**
 	 * Register the check callback, and the hooks that schedule checks after payment processing.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 */
 	public function register_hooks(): void {
 		add_action( self::ORDER_HOOK, [ $this, 'reconcile_order_payment' ], 10, 2 );
@@ -130,7 +130,7 @@ class WC_Stripe_Order_Reconciliation {
 	/**
 	 * Schedule a check after a successful classic payment, if the order is still waiting for Stripe.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @param mixed $result   Result of the gateway's process_payment().
 	 * @param mixed $order_id Order that was paid for.
 	 * @return mixed The result, unchanged.
@@ -146,7 +146,7 @@ class WC_Stripe_Order_Reconciliation {
 	/**
 	 * Schedule a check after a successful Store API payment, if the order is still waiting for Stripe.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @param mixed $context Payment context, holding the order.
 	 * @param mixed $result  Payment result.
 	 */
@@ -167,7 +167,7 @@ class WC_Stripe_Order_Reconciliation {
 	 *
 	 * The order stays pending until Stripe attempts the charge at `completes_at`, so the checks start then.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @param mixed $response      PaymentIntent returned for the renewal.
 	 * @param mixed $renewal_order Renewal order.
 	 */
@@ -192,7 +192,7 @@ class WC_Stripe_Order_Reconciliation {
 	 * example card payments confirmed on the spot, are no longer eligible and get no check.
 	 * A new payment attempt on the same order starts the checks over, possibly with another method.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @param mixed $order Order or order ID.
 	 */
 	public function schedule_order_check( $order ): void {
@@ -274,7 +274,7 @@ class WC_Stripe_Order_Reconciliation {
 	 * The extra argument keeps it apart from the scheduled check of the same order, so a pending
 	 * scheduled check doesn't block it. Only another queued manual check does.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @param mixed $order Order or order ID.
 	 */
 	public function enqueue_order( $order ): bool {
@@ -304,7 +304,7 @@ class WC_Stripe_Order_Reconciliation {
 	 * Scheduled checks reschedule themselves while Stripe may still complete the payment, until the
 	 * payment method's window has passed. Manual checks run once and leave any scheduled check in place.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @param mixed $order_id
 	 * @param mixed $is_manual
 	 */
@@ -383,6 +383,7 @@ class WC_Stripe_Order_Reconciliation {
 			$intent_id        = $stored_intent_id;
 			$session          = null;
 			$intent           = null;
+			$session_missing  = false;
 
 			if ( $session_id ) {
 				// One request for everything settling needs: the session, its PaymentIntent and the charge.
@@ -397,10 +398,23 @@ class WC_Stripe_Order_Reconciliation {
 						'checkout/sessions/' . rawurlencode( $session_id )
 					)
 				);
-				if ( ! is_object( $session ) || isset( $session->error ) ) {
+				if ( '' !== $stored_intent_id && 'resource_missing' === ( $session->error->code ?? '' ) ) {
+					WC_Stripe_Logger::debug(
+						'Reconciliation found no Checkout Session for the current account and mode, and checks the PaymentIntent of a later payment attempt instead.',
+						[
+							'order_id'   => $order_id,
+							'session_id' => $session_id,
+							'intent_id'  => $stored_intent_id,
+						]
+					);
+					$session         = null;
+					$session_missing = true;
+				} elseif ( ! is_object( $session ) || isset( $session->error ) ) {
 					return $this->get_request_error_result( $session, $order_id, $session_id );
 				}
+			}
 
+			if ( $session ) {
 				$session_intent = null;
 				if ( is_object( $session->payment_intent ?? null ) ) {
 					$session_intent = $session->payment_intent;
@@ -527,6 +541,19 @@ class WC_Stripe_Order_Reconciliation {
 			// A new payment attempt replaced the IDs while Stripe was being queried; check the new ones next time.
 			if ( ! $this->stripe_ids_match( $fresh_order, $session_id, $stored_intent_id ) ) {
 				return $this->retry( 'The order got a new payment attempt during the check.', $order_id, $intent_id );
+			}
+
+			if ( $session_missing ) {
+				// Warned only when settling, so a pending intent doesn't repeat it on every check. The session may
+				// still have been paid on the other account or mode, which this check can't see.
+				WC_Stripe_Logger::warning(
+					'Reconciliation settles an order through the PaymentIntent of a later payment attempt, but its Checkout Session no longer exists for the current account and mode. Check that the customer does not pay twice.',
+					[
+						'order_id'   => $order_id,
+						'session_id' => $session_id,
+						'intent_id'  => $intent_id,
+					]
+				);
 			}
 
 			// Both settle through the webhook code, which also holds the order when the payment doesn't match it.
@@ -846,7 +873,7 @@ class WC_Stripe_Order_Reconciliation {
 	 * IDs are validated before calling wc_get_order(), which falls back to the order on the current
 	 * admin screen when given false, and returns refunds as well as orders.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @param mixed $order Order or order ID.
 	 * @return WC_Order|null The current order, or null when the reference doesn't point to a saved order.
 	 */
@@ -966,7 +993,7 @@ class WC_Stripe_Order_Reconciliation {
 	 * reached Stripe, so there is nothing to look up. Subscriptions are WC_Order objects too, but their
 	 * payments are taken on renewal orders, so only regular orders are checked.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @param WC_Order $order Order to check.
 	 * @return bool
 	 */
