@@ -5029,7 +5029,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		$session_id = 'cs_test_locked_failure';
 		$order      = $this->create_checkout_session_order( $session_id, OrderStatus::ON_HOLD );
 
-		// A real helper, so another request's lock is held the way production holds it.
+		// A real helper, so the handler's own lock_order_payment() call reports the order as locked.
 		$order_helper = new WC_Stripe_Order_Helper();
 		WC_Stripe_Order_Helper::set_instance( $order_helper );
 		$this->assertFalse( $order_helper->lock_order_payment( $order ) );
