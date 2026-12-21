@@ -88,7 +88,7 @@ class WC_Stripe_Email_Failed_Renewal_Authentication extends WC_Stripe_Email_Fail
 	 * @return array
 	 */
 	public function prevent_retry_notification_email( $rule_array, $retry_number, $order_id ) {
-		if ( function_exists( 'wcs_get_objects_property' ) && wcs_get_objects_property( $this->object, 'id' ) === $order_id ) {
+		if ( $this->object instanceof WC_Order && $this->object->get_id() === $order_id ) {
 			$rule_array['email_template_customer'] = '';
 		}
 
@@ -105,8 +105,8 @@ class WC_Stripe_Email_Failed_Renewal_Authentication extends WC_Stripe_Email_Fail
 	 */
 	public function set_store_owner_custom_email( $rule_array, $retry_number, $order_id ) {
 		if (
-			function_exists( 'wcs_get_objects_property' ) &&
-			wcs_get_objects_property( $this->object, 'id' ) === $order_id &&
+			$this->object instanceof WC_Order &&
+			$this->object->get_id() === $order_id &&
 			'' !== $rule_array['email_template_admin'] // Only send our email if a retry admin email was already going to be sent.
 		) {
 			$rule_array['email_template_admin'] = 'WC_Stripe_Email_Failed_Authentication_Retry';

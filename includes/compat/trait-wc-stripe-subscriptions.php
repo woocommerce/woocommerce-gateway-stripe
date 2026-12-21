@@ -142,7 +142,7 @@ trait WC_Stripe_Subscriptions_Trait {
 			return;
 		}
 
-		if ( function_exists( 'wcs_user_has_subscription' ) && wcs_user_has_subscription( get_current_user_id(), '', $statuses ) ) {
+		if ( function_exists( 'wcs_user_has_subscription' ) && wcs_user_has_subscription( get_current_user_id(), 0, $statuses ) ) {
 			/**
 			 * Filters the checkbox label for updating current subscriptions.
 			 *
