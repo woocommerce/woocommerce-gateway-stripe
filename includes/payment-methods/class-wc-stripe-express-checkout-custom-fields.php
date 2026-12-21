@@ -225,21 +225,45 @@ class WC_Stripe_Express_Checkout_Custom_Fields {
 	 * Whether the classic checkout's shipping fields are in use for the request.
 	 *
 	 * We need to match WooCommerce Core's behaviour for required shipping fields,
-	 * where the shipping fields are only required when the shipping fields are expanded,
-	 * or when the cart requires a shipping address. We use the submitted flag to determine
-	 * whether the shipping fields were expanded and can thus be enforced.
+	 * where the shipping fields are only required when the shipping fields are expanded
+	 * and the cart requires a shipping address.
+	 *
+	 * Only the classic checkout form sends the flag. Requests from pages without that form
+	 * (e.g. product or cart) do not include the flag, in which case we fall back to the default
+	 * state of the checkbox to match the classic checkout experience for shoppers.
 	 *
 	 * @param WP_REST_Request $request The request object.
 	 * @return bool
 	 */
-	private function are_classic_shipping_fields_in_use( $request ) {
-		$extensions = $request->get_param( 'extensions' );
-		if ( true !== ( $extensions['wc-stripe/express-checkout']['ship_to_different_address'] ?? null ) ) {
+	private function are_classic_shipping_fields_in_use( $request ): bool {
+		$extensions                = $request->get_param( 'extensions' );
+		$ship_to_different_address = $extensions['wc-stripe/express-checkout']['ship_to_different_address'] ?? null;
+		if ( null === $ship_to_different_address ) {
+			$ship_to_different_address = $this->is_ship_to_different_address_checked_by_default();
+		}
+
+		if ( true !== $ship_to_different_address ) {
 			return false;
 		}
 
 		$cart = WC()->cart;
 		return $cart instanceof WC_Cart && $cart->needs_shipping_address();
+	}
+
+	/**
+	 * Whether WooCommerce renders the classic "Ship to a different address" checkbox as checked by default.
+	 *
+	 * Mirrors the logic in WooCommerce's `checkout/form-shipping.php` template.
+	 *
+	 * @return bool
+	 */
+	private function is_ship_to_different_address_checked_by_default(): bool {
+		$checked = apply_filters(
+			'woocommerce_ship_to_different_address_checked',
+			'shipping' === get_option( 'woocommerce_ship_to_destination' ) ? 1 : 0
+		);
+
+		return is_scalar( $checked ) && '1' === (string) $checked;
 	}
 
 	/**

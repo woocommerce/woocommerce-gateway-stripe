@@ -27,6 +27,7 @@ const CUSTOM_FIELD_LABEL = 'E2E custom field';
 const CUSTOM_SHIPPING_FIELD_COOKIE =
 	'wc_stripe_e2e_required_custom_shipping_field';
 const CUSTOM_SHIPPING_FIELD_KEY = 'shipping_e2e_custom_field';
+const CUSTOM_SHIPPING_FIELD_LABEL = 'E2E custom shipping field';
 
 // 4 minutes. The Link popup flow far exceeds the suite-default test timeout:
 // opening the popup retries with backoff, and the signup, OTP, and close steps
@@ -155,5 +156,28 @@ test.describe( 'express checkout with a required classic custom shipping field',
 				( meta ) => meta.key === CUSTOM_SHIPPING_FIELD_KEY
 			)
 		).toBe( false );
+	} );
+
+	test( 'refuses the purchase on the classic checkout when shipping to a different address and the field is empty @express-checkout', async ( {
+		page,
+	} ) => {
+		test.setTimeout( LINK_TEST_TIMEOUT );
+		await addProductToCart( page );
+		await page.goto( '/checkout-shortcode' );
+
+		// Expand the shipping section so the shipping fields are visible and required.
+		await page.locator( '#ship-to-different-address-checkbox' ).check();
+		await expect(
+			page.locator( `#${ CUSTOM_SHIPPING_FIELD_KEY }` )
+		).toBeVisible();
+
+		await payWithNewLinkAccount( page, false );
+
+		await expect(
+			page.getByText(
+				`${ CUSTOM_SHIPPING_FIELD_LABEL } is a required field.`
+			)
+		).toBeVisible( { timeout: 30 * 1000 } );
+		expect( page.url() ).not.toContain( 'order-received' );
 	} );
 } );

@@ -541,31 +541,38 @@ class WC_Stripe_Express_Checkout_Custom_Fields_Test extends WP_UnitTestCase {
 		};
 
 		return [
-			// [ extensions, cart needs a shipping address, rejected, saved value or null when nothing is saved ].
-			'unticked, hidden input left blank'      => [ $payload( [ 'shipping_custom_field' => '' ], false ), true, false, null ],
-			'unticked, hidden input holds a value'   => [ $payload( [ 'shipping_custom_field' => 'stale' ], false ), true, false, null ],
-			'no flag from a cached script'           => [ $payload( [ 'shipping_custom_field' => '' ] ), true, false, null ],
-			'flag is not a boolean'                  => [ $payload( [ 'shipping_custom_field' => '' ], '1' ), true, false, null ],
-			'ticked, field left blank'               => [ $payload( [ 'shipping_custom_field' => '' ], true ), true, true, null ],
-			'ticked, field filled in'                => [ $payload( [ 'shipping_custom_field' => 'Dock 4' ], true ), true, false, 'Dock 4' ],
-			'cart needs no shipping address'         => [ $payload( [], false ), false, false, null ],
-			'ticked, cart needs no shipping address' => [ $payload( [ 'shipping_custom_field' => '' ], true ), false, false, null ],
-			'no classic form (product or cart page)' => [ [], true, false, null ],
+			// [ extensions, cart needs a shipping address, rejected, saved value or null when nothing is saved, ship to destination option ].
+			'unticked, hidden input left blank'                 => [ $payload( [ 'shipping_custom_field' => '' ], false ), true, false, null ],
+			'unticked, hidden input holds a value'              => [ $payload( [ 'shipping_custom_field' => 'stale' ], false ), true, false, null ],
+			'no flag from a cached script'                      => [ $payload( [ 'shipping_custom_field' => '' ] ), true, false, null ],
+			'flag is not a boolean'                             => [ $payload( [ 'shipping_custom_field' => '' ], '1' ), true, false, null ],
+			'ticked, field left blank'                          => [ $payload( [ 'shipping_custom_field' => '' ], true ), true, true, null ],
+			'ticked, field filled in'                           => [ $payload( [ 'shipping_custom_field' => 'Dock 4' ], true ), true, false, 'Dock 4' ],
+			'cart needs no shipping address'                    => [ $payload( [], false ), false, false, null ],
+			'ticked, cart needs no shipping address'            => [ $payload( [ 'shipping_custom_field' => '' ], true ), false, false, null ],
+			'no classic form (product or cart page)'            => [ [], true, false, null ],
+			// Stores where core renders the checkbox ticked, so the shipping fields show by default.
+			'ticked by default, no classic form'                => [ [], true, true, null, 'shipping' ],
+			'ticked by default, no flag from a cached script'   => [ $payload( [ 'shipping_custom_field' => '' ] ), true, true, null, 'shipping' ],
+			'ticked by default, shopper unticked it'            => [ $payload( [ 'shipping_custom_field' => '' ], false ), true, false, null, 'shipping' ],
+			'ticked by default, cart needs no shipping address' => [ [], false, false, null, 'shipping' ],
 		];
 	}
 
 	/**
 	 * Core only applies required shipping field checks when the shopper ticked "Ship to a
-	 * different address" OR the cart needs a shipping address. We need to apply the same logic.
+	 * different address" AND the cart needs a shipping address. We need to apply the same logic,
+	 * falling back to core's default checkbox state when the request carries no flag.
 	 *
 	 * @dataProvider provide_shipping_fieldset_scenarios
 	 * @param array       $extensions                  Extensions param to set on the request.
 	 * @param bool        $cart_needs_shipping_address Whether the cart needs a shipping address.
 	 * @param bool        $expects_rejection           Whether the order should be refused.
 	 * @param string|null $expected_saved_value        Value saved on the order, or null when no meta is written.
+	 * @param string      $ship_to_destination         Value of the `woocommerce_ship_to_destination` option.
 	 * @return void
 	 */
-	public function test_process_custom_checkout_data_follows_core_shipping_fieldset_rules( $extensions, $cart_needs_shipping_address, $expects_rejection, $expected_saved_value ) {
+	public function test_process_custom_checkout_data_follows_core_shipping_fieldset_rules( $extensions, $cart_needs_shipping_address, $expects_rejection, $expected_saved_value, $ship_to_destination = 'billing' ) {
 		$custom_checkout_fields = function ( $fields ) {
 			$fields['shipping']['shipping_custom_field'] = [
 				'type'     => 'text',
@@ -581,6 +588,9 @@ class WC_Stripe_Express_Checkout_Custom_Fields_Test extends WP_UnitTestCase {
 		$needs_shipping_address = $cart_needs_shipping_address ? '__return_true' : '__return_false';
 		add_filter( 'woocommerce_cart_needs_shipping_address', $needs_shipping_address );
 
+		$original_ship_to_destination = get_option( 'woocommerce_ship_to_destination' );
+		update_option( 'woocommerce_ship_to_destination', $ship_to_destination );
+
 		$request = new \WP_REST_Request( 'POST', '/wc/stripe-ece/v1/test-request' );
 		$request->set_param( 'extensions', $extensions );
 
@@ -592,6 +602,7 @@ class WC_Stripe_Express_Checkout_Custom_Fields_Test extends WP_UnitTestCase {
 		} catch ( RouteException $e ) {
 			$rejection = $e;
 		} finally {
+			update_option( 'woocommerce_ship_to_destination', $original_ship_to_destination );
 			remove_filter( 'woocommerce_cart_needs_shipping_address', $needs_shipping_address );
 			remove_filter( 'woocommerce_checkout_fields', $custom_checkout_fields );
 			WC()->checkout()->checkout_fields = null;
@@ -602,6 +613,8 @@ class WC_Stripe_Express_Checkout_Custom_Fields_Test extends WP_UnitTestCase {
 			$this->assertNotNull( $rejection, 'Expected the blank required shipping field to refuse the order.' );
 			$this->assertSame( 'wc_stripe_express_checkout_missing_required_fields', $rejection->getErrorCode() );
 			$this->assertSame( 'Shipping Custom Field is a required field.', $rejection->getMessage() );
+			// Without the classic form, the shopper must be sent to checkout to fill the field in.
+			$this->assertSame( empty( $extensions ) ? [ 'link_to_checkout' => true ] : [], $rejection->getAdditionalData() );
 		} else {
 			$this->assertNull( $rejection, 'Unexpected rejection: ' . ( $rejection ? $rejection->getMessage() : '' ) );
 		}
