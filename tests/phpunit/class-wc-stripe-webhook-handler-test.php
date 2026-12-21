@@ -5036,6 +5036,11 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 
 		$notification = $this->build_checkout_session_notification( $event_type, $session_id );
 		$handler      = new WC_Stripe_Webhook_Handler();
+		$retry_args   = [
+			'type'         => $event_type,
+			'data'         => [ 'session_id' => $session_id ],
+			'notification' => $notification,
+		];
 
 		$fired    = 0;
 		$listener = function () use ( &$fired ) {
@@ -5050,10 +5055,10 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 			} else {
 				$handler->process_webhook( wp_json_encode( $notification ) );
 			}
-			$retry_at = as_next_scheduled_action( 'wc_stripe_deferred_webhook', null, WC_Stripe_Action_Scheduler_Service::GROUP_ID );
+			$retry_at = as_next_scheduled_action( 'wc_stripe_deferred_webhook', $retry_args, WC_Stripe_Action_Scheduler_Service::GROUP_ID );
 		} finally {
 			remove_action( 'wc_stripe_webhook_received', $listener );
-			as_unschedule_all_actions( 'wc_stripe_deferred_webhook', [], WC_Stripe_Action_Scheduler_Service::GROUP_ID );
+			as_unschedule_all_actions( 'wc_stripe_deferred_webhook', $retry_args, WC_Stripe_Action_Scheduler_Service::GROUP_ID );
 			$order_helper->unlock_order_payment( $order );
 		}
 
