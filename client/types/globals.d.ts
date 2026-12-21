@@ -2,7 +2,7 @@
  * Values localized by `WC_Stripe_Settings_Controller::admin_scripts()`.
  *
  * `wp_localize_script()` casts scalars to strings, so booleans arrive as `'1'` or `''`.
- * Read them through `client/settings-next/params.ts` rather than directly.
+ * Read them through `client/settings-ui/params.ts` rather than directly.
  */
 interface WCStripeSettingsParams {
 	is_test_mode?: string;

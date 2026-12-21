@@ -1,6 +1,6 @@
 /**
  * `@wordpress/data` 6.x ships no type declarations. Declare only what the rebuilt settings UI uses;
- * callers cast the result in `client/settings-next/data.ts`.
+ * callers cast the result in `client/settings-ui/data.ts`.
  */
 declare module '@wordpress/data' {
 	export function useDispatch( storeName: string ): unknown;

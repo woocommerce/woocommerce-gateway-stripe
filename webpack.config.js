@@ -151,6 +151,6 @@ module.exports = {
 		'link-settings': './client/entrypoints/link-settings/index.js',
 		'plugins-page': './client/entrypoints/plugins-page/index.js',
 		'command-palette': './client/entrypoints/command-palette/index.js',
-		'stripe-settings': './client/settings-next/index.tsx',
+		'stripe-settings': './client/settings-ui/index.tsx',
 	},
 };

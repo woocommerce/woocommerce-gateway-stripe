@@ -19,5 +19,5 @@
 		},
 		"types": [ "jest", "node", "testing-library__jest-dom" ]
 	},
-	"include": [ "client/settings-next/**/*", "client/types/**/*" ]
+	"include": [ "client/settings-ui/**/*", "client/types/**/*" ]
 }
