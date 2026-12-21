@@ -4,10 +4,8 @@ import ExpressCheckoutSimulator from '..';
 import { STATUS } from '../build-checks';
 
 // `<Notice />` (via InlineNotice) calls into `@wordpress/a11y`'s speak(); silence it in tests.
-const realPathToA11yModule =
-	'@wordpress/components/node_modules/@wordpress/a11y';
-jest.mock( realPathToA11yModule, () => ( {
-	...jest.requireActual( realPathToA11yModule ),
+jest.mock( '@wordpress/a11y', () => ( {
+	...jest.requireActual( '@wordpress/a11y' ),
 	speak: jest.fn(),
 } ) );
 

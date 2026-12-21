@@ -10,6 +10,7 @@ const DebugMode = () => {
 		<>
 			<h4>{ __( 'Debug mode', 'woocommerce-gateway-stripe' ) }</h4>
 			<CheckboxControl
+				__nextHasNoMarginBottom
 				data-testid="logging-checkbox"
 				label={ __(
 					'Log debug messages',
