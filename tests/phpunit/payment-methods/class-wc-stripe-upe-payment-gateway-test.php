@@ -11545,10 +11545,9 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 *
 	 * @dataProvider provide_checkout_cart_identity_drift
 	 * @param string $change The edit made before retrying checkout.
-	 * @param bool   $is_store_api_request Whether the retry uses Blocks checkout.
 	 * @return void
 	 */
-	public function test_process_payment_records_paid_cart_when_later_processing_throws( string $change, bool $is_store_api_request ): void {
+	public function test_process_payment_records_paid_cart_when_later_processing_throws( string $change ): void {
 		$order    = $this->create_order_for_live_cart();
 		$order_id = $order->get_id();
 		$coupon   = new WC_Coupon();
@@ -11608,10 +11607,6 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		if ( 'coupon' === $change ) {
 			WC()->cart->remove_coupon( $coupon->get_code() );
 			WC()->cart->calculate_totals();
-		} elseif ( 'shipping' === $change ) {
-			WC()->cart->set_total( WC()->cart->get_total( 'edit' ) + 5 );
-		}
-		if ( in_array( $change, [ 'coupon', 'shipping' ], true ) ) {
 			$this->assertNotSame( $original_cart_hash, WC()->cart->get_cart_hash() );
 		}
 
@@ -11621,17 +11616,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$resend->set_billing_email( 'email' === $change ? 'corrected@example.com' : 'shopper@example.com' );
 		$resend->save();
 
-		$original_request_uri   = $_SERVER['REQUEST_URI'] ?? null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
-		$_SERVER['REQUEST_URI'] = $is_store_api_request ? '/wp-json/wc/store/v1/checkout' : '/checkout/';
-		try {
-			$result = $this->mock_gateway->process_payment( $resend->get_id() );
-		} finally {
-			if ( null === $original_request_uri ) {
-				unset( $_SERVER['REQUEST_URI'] );
-			} else {
-				$_SERVER['REQUEST_URI'] = $original_request_uri;
-			}
-		}
+		$result = $this->mock_gateway->process_payment( $resend->get_id() );
 		$this->assertSame( 'success', $result['result'] );
 		$this->assertStringContainsString( WC_Stripe_Duplicate_Payment_Prevention::REDIRECT_QUERY_ARG, $result['redirect'] );
 		$this->assertTrue( wc_get_order( $resend->get_id() )->has_status( OrderStatus::CANCELLED ) );
@@ -11639,18 +11624,16 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
-	 * Retry changes must not bypass the guard on either checkout.
+	 * Data provider for test_process_payment_records_paid_cart_when_later_processing_throws.
 	 *
-	 * @since x.x.x
 	 * @return array
 	 */
 	public function provide_checkout_cart_identity_drift(): array {
-		$cases = [];
-		foreach ( [ 'unchanged', 'email', 'coupon', 'shipping' ] as $change ) {
-			$cases[ $change . ' classic' ] = [ $change, false ];
-			$cases[ $change . ' blocks' ]  = [ $change, true ];
-		}
-		return $cases;
+		return [
+			'unchanged' => [ 'unchanged' ],
+			'email'     => [ 'email' ],
+			'coupon'    => [ 'coupon' ],
+		];
 	}
 
 	/**

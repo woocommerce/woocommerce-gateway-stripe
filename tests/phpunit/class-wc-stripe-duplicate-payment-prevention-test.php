@@ -106,7 +106,9 @@ class WC_Stripe_Duplicate_Payment_Prevention_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * @since x.x.x
+	 * Email and total changes must not give the same shopper's basket a different key or lock,
+	 * while another shopper or basket must remain independent.
+	 *
 	 * @dataProvider provide_checkout_identity_changes
 	 * @param array $changes Changes made before the next checkout attempt.
 	 * @param bool  $matches Whether the attempt belongs to the same shopper and basket.
@@ -156,7 +158,8 @@ class WC_Stripe_Duplicate_Payment_Prevention_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * @since x.x.x
+	 * Data provider for test_checkout_identity_matches_only_the_same_shopper_and_items.
+	 *
 	 * @return array
 	 */
 	public function provide_checkout_identity_changes(): array {
@@ -238,7 +241,8 @@ class WC_Stripe_Duplicate_Payment_Prevention_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * @since x.x.x
+	 * A snapshot must survive sessionless payment recording so only the paying guest can retry
+	 * and confirmation can still clear the record.
 	 */
 	public function test_checkout_snapshot_survives_sessionless_payment_and_confirmation_cleanup(): void {
 		$original_session = WC()->session;
@@ -273,7 +277,7 @@ class WC_Stripe_Duplicate_Payment_Prevention_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * @since x.x.x
+	 * Guests without a session retain the legacy key, while a zero window disables both keys.
 	 */
 	public function test_checkout_without_guest_session_keeps_legacy_key_and_honors_disabled_guard(): void {
 		$original_session = WC()->session;
