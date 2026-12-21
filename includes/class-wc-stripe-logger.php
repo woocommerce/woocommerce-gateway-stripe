@@ -22,6 +22,34 @@ class WC_Stripe_Logger {
 		'stripe_api_version' => WC_Stripe_API::STRIPE_API_VERSION,
 	];
 
+	private const ALLOWED_LOG_URL_PARAMETERS = [
+		'wc-ajax'    => [
+			'checkout',
+			'update_order_review',
+			'wc_stripe_create_setup_intent',
+			'wc_stripe_create_checkout_session',
+			'wc_stripe_update_checkout_session',
+			'wc_stripe_create_payment_intent',
+			'wc_stripe_update_payment_intent',
+			'wc_stripe_init_setup_intent',
+			'wc_stripe_update_order_status',
+			'wc_stripe_update_failed_order',
+			'wc_stripe_confirm_change_payment',
+			'wc_stripe_verify_intent',
+			'wc_stripe_get_cart_details',
+			'wc_stripe_get_shipping_options',
+			'wc_stripe_normalize_address',
+			'wc_stripe_update_shipping_method',
+			'wc_stripe_add_to_cart',
+			'wc_stripe_get_selected_product_data',
+			'wc_stripe_clear_cart',
+			'wc_stripe_log_errors',
+			'wc_stripe_get_express_checkout_nonces',
+		],
+		'wc-api'     => [ 'wc_stripe' ],
+		'rest_route' => [ '/wc/store/v1/checkout' ],
+	];
+
 	/**
 	 * Log handler instance.
 	 *
@@ -318,35 +346,8 @@ class WC_Stripe_Logger {
 		}
 		if ( $include_path && isset( $parts['query'] ) ) {
 			parse_str( $parts['query'], $query_parameters );
-			$allowed_parameters = [
-				'wc-ajax'    => [
-					'checkout',
-					'update_order_review',
-					'wc_stripe_create_setup_intent',
-					'wc_stripe_create_checkout_session',
-					'wc_stripe_update_checkout_session',
-					'wc_stripe_create_payment_intent',
-					'wc_stripe_update_payment_intent',
-					'wc_stripe_init_setup_intent',
-					'wc_stripe_update_order_status',
-					'wc_stripe_update_failed_order',
-					'wc_stripe_confirm_change_payment',
-					'wc_stripe_verify_intent',
-					'wc_stripe_get_cart_details',
-					'wc_stripe_get_shipping_options',
-					'wc_stripe_normalize_address',
-					'wc_stripe_update_shipping_method',
-					'wc_stripe_add_to_cart',
-					'wc_stripe_get_selected_product_data',
-					'wc_stripe_clear_cart',
-					'wc_stripe_log_errors',
-					'wc_stripe_get_express_checkout_nonces',
-				],
-				'wc-api'     => [ 'wc_stripe' ],
-				'rest_route' => [ '/wc/store/v1/checkout' ],
-			];
-			$safe_parameters    = [];
-			foreach ( $allowed_parameters as $key => $allowed_values ) {
+			$safe_parameters = [];
+			foreach ( self::ALLOWED_LOG_URL_PARAMETERS as $key => $allowed_values ) {
 				if ( isset( $query_parameters[ $key ] ) && is_string( $query_parameters[ $key ] ) && in_array( $query_parameters[ $key ], $allowed_values, true ) ) {
 					$safe_parameters[ $key ] = $query_parameters[ $key ];
 				}
