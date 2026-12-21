@@ -199,6 +199,69 @@ class WC_Stripe_Checkout_Session_Manager_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * A retained record must not reuse an earlier order's session or a session whose context
+	 * is gone, even when a new cart has exactly the same total.
+	 *
+	 * @since x.x.x
+	 * @dataProvider provide_stale_session_contexts
+	 * @param bool $linked_to_order Whether the original context is linked to an order instead of missing.
+	 */
+	public function test_synchronize_replaces_stale_context_once_after_cart_is_refilled( bool $linked_to_order ): void {
+		$product = WC_Helper_Product::create_simple_product( true, [ 'regular_price' => 10 ] );
+		WC()->cart->add_to_cart( $product->get_id(), 1 );
+		WC()->cart->calculate_totals();
+
+		$requested_urls = [];
+		$mock_request   = $this->mock_finished_session_stripe( [], null, $requested_urls );
+		add_filter( 'pre_http_request', $mock_request, 10, 3 );
+
+		try {
+			$manager = new WC_Stripe_Checkout_Session_Manager();
+			$initial = $manager->synchronize();
+
+			if ( $linked_to_order ) {
+				WC_Stripe_Checkout_Session_Context::mark_linked_to_order( $initial['session_id'], wc_create_order() );
+			} else {
+				WC_Stripe_Checkout_Session_Context::delete_context( $initial['session_id'] );
+			}
+			$original_context = WC_Stripe_Checkout_Session_Context::get_context( $initial['session_id'] );
+
+			WC()->cart->empty_cart();
+			WC()->cart->add_to_cart( $product->get_id(), 1 );
+			WC()->cart->calculate_totals();
+
+			$replacement = $manager->synchronize();
+			$reused      = $manager->synchronize();
+
+			$this->assertNotSame( $initial['session_id'], $replacement['session_id'] );
+			$this->assertNotSame( $initial['client_secret'], $replacement['client_secret'] );
+			$this->assertSame( 'success', $replacement['status'] );
+			$this->assertSame( $replacement, $reused );
+			$this->assertSame( $replacement, $manager->get_current_data() );
+			$this->assertSame(
+				[
+					'POST https://api.stripe.com/v1/checkout/sessions',
+					'POST https://api.stripe.com/v1/checkout/sessions',
+				],
+				$requested_urls
+			);
+			$this->assertSame( $original_context, WC_Stripe_Checkout_Session_Context::get_context( $initial['session_id'] ) );
+			$this->assertSame( 0, WC_Stripe_Checkout_Session_Context::get_context( $replacement['session_id'] )['order_id'] );
+		} finally {
+			remove_filter( 'pre_http_request', $mock_request, 10 );
+			WC_Stripe_Checkout_Session_Context::delete_context( 'cs_test_finished_1' );
+			WC_Stripe_Checkout_Session_Context::delete_context( 'cs_test_finished_2' );
+		}
+	}
+
+	public function provide_stale_session_contexts(): array {
+		return [
+			'missing context'         => [ false ],
+			'context linked to order' => [ true ],
+		];
+	}
+
+	/**
 	 * Stripe expires a session 24 hours after creation while the record can outlive it, so an
 	 * unchanged cart must get a new session once Stripe's expiry has passed, and keep reusing one
 	 * that is still live. A record stored before expires_at was tracked is never assumed expired,

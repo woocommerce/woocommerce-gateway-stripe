@@ -35,6 +35,8 @@ Stripe is available for store owners and merchants in [46 countries worldwide](h
 
 The following items note specific versions that include important changes, features, or deprecations.
 
+* 11.4.0
+   - The WC_Stripe_Option_Lock class no longer allows custom locks from outside the plugin to be specified, only allowlisted locks are supported
 * 11.3.0
    - Orders placed on hold due to a dispute no longer send a failed order email - can be re-enabled via the wc_stripe_send_failed_order_email_for_dispute filter
    - Orders that are already in a failed status no longer send a failed order email when the order status is updated and stays failed
