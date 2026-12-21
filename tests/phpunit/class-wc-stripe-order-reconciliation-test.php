@@ -265,7 +265,7 @@ class WC_Stripe_Order_Reconciliation_Test extends WP_UnitTestCase {
 		$double_payment_warnings = preg_grep( '/Checkout Session no longer exists.*does not pay twice/', $warnings );
 		$this->assertCount( $expect_paid ? 1 : 0, $double_payment_warnings );
 		// Without a stored intent, a missing session still stops the checks for good rather than ending quietly.
-		$this->assertCount( $expect_paid || $expect_retry ? 0 : 1, preg_grep( '/^Stopped reconciling/', $warnings ) );
+		$this->assertCount( $expect_paid || $expect_retry ? 0 : 1, preg_grep( '/\A[a-f0-9-]+-\d{4,} Stopped reconciling/', $warnings ) );
 	}
 
 	public static function provide_missing_sessions(): array {
