@@ -5,7 +5,6 @@ module.exports = {
 	presets: [ '@wordpress/babel-preset-default' ],
 	plugins: [
 		'@emotion',
-		[ '@babel/transform-runtime', { corejs: 3 } ],
 		'@babel/plugin-transform-optional-chaining',
 		'@babel/plugin-transform-nullish-coalescing-operator',
 	],

@@ -55,8 +55,16 @@ const Wallets = () => {
 	const { control } = usePMCSyncControl( 'google_pay', false, jest.fn() );
 	return (
 		<>
-			<ToggleControl label="Apple Pay" { ...apple.control } />
-			<ToggleControl label="Google Pay" { ...control } />
+			<ToggleControl
+				__nextHasNoMarginBottom
+				label="Apple Pay"
+				{ ...apple.control }
+			/>
+			<ToggleControl
+				__nextHasNoMarginBottom
+				label="Google Pay"
+				{ ...control }
+			/>
 		</>
 	);
 };
