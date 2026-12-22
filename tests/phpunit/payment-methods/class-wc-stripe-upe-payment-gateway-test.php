@@ -7123,6 +7123,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	public function test_process_payment_deferred_intent_with_existing_intent( string $status, string $outcome, string $flow = 'payment_method', string $old_payment_type = 'card' ) {
 		$order = WC_Helper_Order::create_order();
 		$order->set_status( OrderStatus::PENDING );
+		$order->set_payment_method_title( 'Original payment' );
 		$order->update_meta_data( '_stripe_intent_id', 'pi_old' );
 		$order->update_meta_data( '_stripe_source_id', 'pm_old' );
 		$order->update_meta_data( '_stripe_upe_payment_type', $old_payment_type );
@@ -7161,7 +7162,10 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		}
 
 		$this->mock_gateway->method( 'get_stripe_customer_id' )->willReturn( 'cus_mock' );
-		$this->mock_gateway->method( 'get_intent_from_order' )->willReturn( $old_intent );
+		$raced_payment = 0 === strpos( $outcome, 'raced_' );
+		$this->mock_gateway->expects( $raced_payment ? $this->never() : $this->any() )
+			->method( 'get_intent_from_order' )
+			->willReturn( $raced_payment && 'raced_success' !== $outcome ? false : $old_intent );
 		$cancel_calls = 0;
 		$this->mock_gateway->method( 'stripe_request' )->willReturnCallback(
 			function ( $path, $params = null ) use ( $order, $old_intent, $outcome, &$cancel_calls ) {
@@ -7186,6 +7190,10 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 				if ( 'timeout_canceled' === $outcome ) {
 					$old_intent->status = WC_Stripe_Intent_Status::CANCELED;
 					throw new WC_Stripe_Exception( 'Request timed out.' );
+				}
+				if ( 0 === strpos( $outcome, 'raced_' ) && 'raced_success' !== $outcome ) {
+					$old_intent->status = substr( $outcome, strlen( 'raced_' ) );
+					return (object) [ 'error' => (object) [ 'message' => 'Payment already submitted' ] ];
 				}
 				if ( 'raced_success' === $outcome ) {
 					$old_intent->status = WC_Stripe_Intent_Status::SUCCEEDED;
@@ -7214,10 +7222,10 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			}
 		);
 
-		$proceed = in_array( $outcome, [ 'success', 'reuse', 'raced_success', 'timeout_canceled' ], true );
+		$proceed = in_array( $outcome, [ 'success', 'reuse', 'timeout_canceled' ], true );
 		$reuse   = 'reuse' === $outcome;
 		$this->mock_gateway->intent_controller
-			->expects( $proceed && ! $reuse && 'raced_success' !== $outcome ? $this->once() : $this->never() )
+			->expects( $proceed && ! $reuse ? $this->once() : $this->never() )
 			->method( 'create_and_confirm_payment_intent' )
 			->willReturnCallback(
 				function ( $information ) use ( $old_intent, $new_intent, $flow ) {
@@ -7242,6 +7250,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$processed_order = wc_get_order( $order->get_id() );
 		$this->assertSame( $proceed ? 'success' : 'failure', $response['result'] );
 		if ( ! $proceed ) {
+			$this->assertSame( 'Original payment', $processed_order->get_payment_method_title() );
 			$this->assertSame( 'pm_old', $processed_order->get_meta( '_stripe_source_id' ) );
 			$this->assertSame( $old_payment_type, $processed_order->get_meta( '_stripe_upe_payment_type' ) );
 			$this->assertSame( 'cus_mock', $processed_order->get_meta( '_stripe_customer_id' ) );
@@ -7305,26 +7314,32 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 	public function provide_pending_payment_intent_retries(): array {
 		return [
-			'3DS retry'                      => [ 'requires_action', 'success' ],
-			'unconfirmed retry'              => [ 'requires_confirmation', 'success' ],
-			'ACH to card retry'              => [ 'requires_action', 'success', 'payment_method', 'us_bank_account' ],
-			'confirmation token retry'       => [ 'requires_action', 'success', 'confirmation_token' ],
-			'DPM retry'                      => [ 'requires_action', 'success', 'dpm' ],
-			'compatible declined intent'     => [ 'requires_payment_method', 'reuse' ],
-			'missing intent'                 => [ 'requires_action', 'lookup_missing' ],
-			'lookup error'                   => [ 'requires_action', 'lookup_error' ],
-			'lookup returned null'           => [ 'requires_action', 'lookup_null' ],
-			'ACH to card cancel failure'     => [ 'requires_action', 'error', 'payment_method', 'us_bank_account' ],
-			'ACH to token cancel failure'    => [ 'requires_action', 'error', 'confirmation_token', 'us_bank_account' ],
-			'cancel error'                   => [ 'requires_action', 'error' ],
-			'timeout after cancel succeeded' => [ 'requires_action', 'timeout_canceled' ],
-			'token timeout after cancel'     => [ 'requires_action', 'timeout_canceled', 'confirmation_token' ],
-			'cancel timeout'                 => [ 'requires_action', 'throws' ],
-			'cancel returned null'           => [ 'requires_action', 'null' ],
-			'cancel returned wrong ID'       => [ 'requires_action', 'wrong_id' ],
-			'cancel not confirmed'           => [ 'requires_action', 'wrong_status' ],
-			'original payment won race'      => [ 'requires_action', 'raced_success' ],
-			'token cancellation race'        => [ 'requires_action', 'raced_success', 'confirmation_token' ],
+			'3DS retry'                                           => [ 'requires_action', 'success' ],
+			'unconfirmed retry'                                   => [ 'requires_confirmation', 'success' ],
+			'ACH to card retry'                                   => [ 'requires_action', 'success', 'payment_method', 'us_bank_account' ],
+			'confirmation token retry'                            => [ 'requires_action', 'success', 'confirmation_token' ],
+			'DPM retry'                                           => [ 'requires_action', 'success', 'dpm' ],
+			'compatible declined intent'                          => [ 'requires_payment_method', 'reuse' ],
+			'missing intent'                                      => [ 'requires_action', 'lookup_missing' ],
+			'lookup error'                                        => [ 'requires_action', 'lookup_error' ],
+			'lookup returned null'                                => [ 'requires_action', 'lookup_null' ],
+			'ACH to card cancel failure'                          => [ 'requires_action', 'error', 'payment_method', 'us_bank_account' ],
+			'ACH to token cancel failure'                         => [ 'requires_action', 'error', 'confirmation_token', 'us_bank_account' ],
+			'cancel error'                                        => [ 'requires_action', 'error' ],
+			'timeout after cancel succeeded'                      => [ 'requires_action', 'timeout_canceled' ],
+			'token timeout after cancel'                          => [ 'requires_action', 'timeout_canceled', 'confirmation_token' ],
+			'cancel timeout'                                      => [ 'requires_action', 'throws' ],
+			'cancel returned null'                                => [ 'requires_action', 'null' ],
+			'cancel returned wrong ID'                            => [ 'requires_action', 'wrong_id' ],
+			'cancel not confirmed'                                => [ 'requires_action', 'wrong_status' ],
+			'original payment won race'                           => [ 'requires_action', 'raced_success' ],
+			'token cancellation race'                             => [ 'requires_action', 'raced_success', 'confirmation_token' ],
+			'payment_method succeeded without webhook'            => [ 'requires_action', 'raced_succeeded', 'payment_method' ],
+			'payment_method processing without webhook'           => [ 'requires_action', 'raced_processing', 'payment_method' ],
+			'payment_method requires_capture without webhook'     => [ 'requires_action', 'raced_requires_capture', 'payment_method' ],
+			'confirmation_token succeeded without webhook'        => [ 'requires_action', 'raced_succeeded', 'confirmation_token' ],
+			'confirmation_token processing without webhook'       => [ 'requires_action', 'raced_processing', 'confirmation_token' ],
+			'confirmation_token requires_capture without webhook' => [ 'requires_action', 'raced_requires_capture', 'confirmation_token' ],
 		];
 	}
 

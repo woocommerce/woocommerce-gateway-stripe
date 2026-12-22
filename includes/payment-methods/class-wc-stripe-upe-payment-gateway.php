@@ -4293,6 +4293,10 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 				if ( ! is_object( $intent ) || ! empty( $intent->error ) || ( $intent->id ?? '' ) !== $intent_id || ! is_string( $intent->status ?? null ) ) {
 					throw new WC_Stripe_Exception( 'Unable to retrieve the stored PaymentIntent after cancellation.' );
 				}
+				// A later lookup can fail, so deferred checkout must not proceed past an observed payment.
+				if ( in_array( $intent->status, WC_Stripe_Intent_Status::SUCCESSFUL_STATUSES, true ) ) {
+					throw new WC_Stripe_Exception( 'The stored PaymentIntent was paid during cancellation.' );
+				}
 			}
 
 			if ( ! in_array( $intent->status, array_merge( WC_Stripe_Intent_Status::SUCCESSFUL_STATUSES, [ WC_Stripe_Intent_Status::CANCELED, WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD ] ), true ) ) {
