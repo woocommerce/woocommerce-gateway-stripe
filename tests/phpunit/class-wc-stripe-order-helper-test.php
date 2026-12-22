@@ -911,24 +911,6 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		return null === $minutes ? null : (int) $minutes;
 	}
 
-	public function test_get_raw_order_transaction_fraud_flags_ignores_flags_for_previous_charge(): void {
-		$order     = WC_Helper_Order::create_order();
-		$charge_id = 'charge_id';
-		$order->set_transaction_id( 'ch_current_charge' );
-		$order->update_meta_data(
-			WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME,
-			wp_json_encode(
-				[
-					'charge_id'     => $charge_id,
-					'fraud_details' => [ 'stripe_report' => 'fraudulent' ],
-				]
-			)
-		);
-		$order->save();
-
-		$this->assertNull( $this->helper->get_order_transaction_fraud_and_risk_flags( $order ) );
-	}
-
 	public function test_get_raw_order_transaction_fraud_flags_keeps_flags_without_transaction_id(): void {
 		$charge_id = 'ch_failed_charge';
 		$order     = WC_Helper_Order::create_order();
@@ -953,15 +935,16 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	 * @param array $fields Additional charge fields received from Stripe.
 	 */
 	public function test_set_order_transaction_fraud_flags_preserves_additional_fields( array $fields ): void {
-		$order  = WC_Helper_Order::create_order();
-		$charge = (object) array_merge( [ 'id' => 'ch_additional_risk_fields' ], $fields );
-		$order->set_transaction_id( $charge->id );
+		$order     = WC_Helper_Order::create_order();
+		$charge_id = 'ch_additional_risk_fields';
+		$charge    = (object) array_merge( [ 'id' => $charge_id ], $fields );
+		$order->set_transaction_id( $charge_id );
 
 		$this->helper->set_order_transaction_fraud_flags( $order, $charge );
 
-		$flags = $this->helper->get_order_transaction_fraud_and_risk_flags( wc_get_order( $order->get_id() ) );
+		$flags = $this->helper->get_order_transaction_fraud_and_risk_flags( wc_get_order( $order->get_id() ), $charge_id );
 		$this->assertInstanceOf( WC_Stripe_Fraud_Risk_Result::class, $flags );
-		$this->assertSame( $charge->id, $flags->get_charge_id() );
+		$this->assertSame( $charge_id, $flags->get_charge_id() );
 		$this->assertNull( $flags->get_event_api_version() );
 		$this->assert_fraud_and_risk_fields_preserved( $fields, $flags );
 		$this->assertFalse( $flags->has_adverse_fraud_and_risk_flags() );
@@ -1542,5 +1525,29 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		$this->assertSame( 'fraudulent', $flags->get_stripe_risk_report() );
 		$this->assertEquals( true, $flags->has_adverse_fraud_and_risk_flags() );
 		$this->assertSame( $metadata, $order->get_meta( WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME, true ) );
+	}
+
+	public function test_get_order_transaction_fraud_and_risk_flags_history_returns_valid_results(): void {
+		$order  = WC_Helper_Order::create_order();
+		$prefix = WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME;
+		$key    = $prefix . '_ch_previous';
+
+		$order->add_meta_data( 'unrelated_' . $prefix, 'ignore' );
+		$this->assertSame( [], $this->helper->get_order_transaction_fraud_and_risk_flags_history( $order ) );
+
+		$order->add_meta_data( $prefix, '{"charge_id":"ch_current"}' );
+		$order->add_meta_data( $key, 'invalid JSON' );
+		$order->add_meta_data( $key, '{"charge_id":"ch_previous","outcome":{"risk_level":"highest"}}' );
+		$order->add_meta_data( $key, [ 'charge_id' => 'ch_not_json' ] );
+		$order->add_meta_data( $key, '{"charge_id":"ch_previous","review":"prv_123"}' );
+		$order->save();
+
+		$history = $this->helper->get_order_transaction_fraud_and_risk_flags_history( wc_get_order( $order->get_id() ) );
+
+		$this->assertCount( 3, $history );
+		$this->assertInstanceOf( WC_Stripe_Fraud_Risk_Result::class, $history[0] );
+		$this->assertSame( 'ch_current', $history[0]->get_charge_id() );
+		$this->assertSame( 'highest', $history[1]->get_risk_level() );
+		$this->assertSame( 'prv_123', $history[2]->get_review() );
 	}
 }

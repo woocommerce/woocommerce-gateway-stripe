@@ -2136,7 +2136,7 @@ class WC_Stripe_Order_Helper {
 			return;
 		}
 
-		$order->update_meta_data( self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME, $fraud_flags_json );
+		$order->update_meta_data( self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME . '_' . $result->get_charge_id(), $fraud_flags_json );
 		$order->save();
 	}
 
@@ -2145,29 +2145,60 @@ class WC_Stripe_Order_Helper {
 	 *
 	 * @since x.x.x
 	 * @param WC_Order $order The order.
+	 * @param string $charge_id Charge id.
 	 * @return WC_Stripe_Fraud_Risk_Result|null
 	 */
-	public function get_order_transaction_fraud_and_risk_flags( $order ): ?WC_Stripe_Fraud_Risk_Result {
-		if ( ! $order->meta_exists( self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME ) ) {
-			return null;
-		}
+	public function get_order_transaction_fraud_and_risk_flags( $order, $charge_id = null ): ?WC_Stripe_Fraud_Risk_Result {
+		if ( is_null( $charge_id ) ) {
+			$fraud_flags_history = $this->get_order_transaction_fraud_and_risk_flags_history( $order );
+			$fraud_flags         = count( $fraud_flags_history ) > 0 ? $fraud_flags_history[0] : null;
+		} else {
+			if ( ! $order->meta_exists( self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME . '_' . $charge_id ) ) {
+				return null;
+			}
+			$fraud_flags_as_json = $order->get_meta( self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME . '_' . $charge_id, true );
 
-		$fraud_flags_as_json = $order->get_meta( self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME, true );
-		if ( ! is_string( $fraud_flags_as_json ) ) {
-			return null;
-		}
+			if ( ! is_string( $fraud_flags_as_json ) ) {
+				return null;
+			}
 
-		$fraud_flags = WC_Stripe_Fraud_Risk_Result::unserialize( $fraud_flags_as_json );
-		if ( null === $fraud_flags ) {
-			return null;
-		}
-
-		$transaction_id = $order->get_transaction_id();
-		// Failed-charge webhooks can store flags without populating WooCommerce's transaction ID.
-		if ( is_string( $transaction_id ) && '' !== $transaction_id && $fraud_flags->has_charge_id() && $fraud_flags->get_charge_id() !== $transaction_id ) {
-			return null;
+			$fraud_flags = WC_Stripe_Fraud_Risk_Result::unserialize( $fraud_flags_as_json );
+			if ( null === $fraud_flags ) {
+				return null;
+			}
 		}
 
 		return $fraud_flags;
+	}
+
+	/**
+	 * Returns deserialized fraud and risk results from the order metadata.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order $order The order.
+	 * @return WC_Stripe_Fraud_Risk_Result[] Valid results, including the unsuffixed key.
+	 */
+	public function get_order_transaction_fraud_and_risk_flags_history( $order ): array {
+		$history = [];
+
+		foreach ( $order->get_meta_data() as $meta ) {
+			$key = $meta->key;
+			if ( ! is_string( $key ) || 0 !== strpos( $key, self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME ) ) {
+				continue;
+			}
+
+			$value = $meta->value;
+			if ( ! is_string( $value ) ) {
+				continue;
+			}
+
+			$fraud_flags = WC_Stripe_Fraud_Risk_Result::unserialize( $value );
+			if ( null === $fraud_flags ) {
+				continue;
+			}
+			$history[] = $fraud_flags;
+		}
+
+		return $history;
 	}
 }
