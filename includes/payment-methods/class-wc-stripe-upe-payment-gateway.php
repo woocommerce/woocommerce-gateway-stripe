@@ -4268,7 +4268,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 
 	/**
 	 * A pending intent remains payable in another tab even after its order is retried.
-	 * Keep its association until Stripe confirms cancellation so a raced payment can still reconcile.
+	 * Keep its association while retiring it so a raced payment can still reconcile.
 	 *
 	 * @since x.x.x
 	 * @param WC_Order $order The order being retried.
@@ -4282,6 +4282,10 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 
 		try {
 			$intent = $this->stripe_request( 'payment_intents/' . $intent_id );
+			// The connected account cannot cancel a missing intent; deferred checkout must be able to retry.
+			if ( is_object( $intent ) && 'resource_missing' === ( $intent->error->code ?? '' ) ) {
+				return true;
+			}
 			if ( ! is_object( $intent ) || ! empty( $intent->error ) || ( $intent->id ?? '' ) !== $intent_id || ! is_string( $intent->status ?? null ) ) {
 				throw new WC_Stripe_Exception( 'Unable to retrieve the stored PaymentIntent.' );
 			}

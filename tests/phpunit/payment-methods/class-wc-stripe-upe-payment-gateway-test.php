@@ -3603,6 +3603,9 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 				}
 				if ( 'payment_intents/pi_earlier_attempt' === $path ) {
 					++$intent_lookups;
+					if ( ! empty( $scenario['initial_missing'] ) ) {
+						return (object) [ 'error' => (object) [ 'code' => 'resource_missing' ] ];
+					}
 					if ( $intent_lookups > 1 && ! empty( $scenario['reread_unavailable'] ) ) {
 						return null;
 					}
@@ -3673,6 +3676,9 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			$mismatch_detected = WC_Stripe_Checkout_Session_Context::was_amount_mismatch_detected();
 			$remaining_context = WC_Stripe_Checkout_Session_Context::get_context( $session_id );
 			$errors            = wc_get_notices( 'error' );
+			if ( ! empty( $scenario['initial_missing'] ) ) {
+				$this->assertFalse( $expire_requested );
+			}
 			if ( array_key_exists( 'persisted_context', $scenario ) ) {
 				$lock_prefix = WC_Stripe_Test_Helper::get_class_const_value( WC_Stripe_Checkout_Session_Context::class, 'MUTATION_LOCK_OPTION_PREFIX', 'string' );
 				$this->assertFalse( get_option( $lock_prefix . md5( $session_id ), false ) );
@@ -3758,6 +3764,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 */
 	public function provide_checkout_session_retries_for_order_with_earlier_intent(): array {
 		return [
+			'initial missing intent still blocks Session link'  => [ 1, 0, null, true, true, 'failure', false, false, OrderStatus::PENDING, [], false, false, true, false, [ 'initial_missing' => true ] ],
 			'pending action canceled before linking'            => [ 1, 1, WC_Stripe_Intent_Status::REQUIRES_ACTION, true, true, 'success', false, true, OrderStatus::PENDING ],
 			'unconfirmed intent canceled before link'           => [ 1, 1, WC_Stripe_Intent_Status::REQUIRES_CONFIRMATION, true, true, 'success', false, true, OrderStatus::PENDING ],
 			'cancel failure prevents linking'                   => [ 2, 1, WC_Stripe_Intent_Status::REQUIRES_ACTION, true, true, 'failure', false, false, OrderStatus::PENDING, [], false, false, false ],
@@ -7238,8 +7245,9 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 * @param string $outcome Stripe lookup/cancellation outcome.
 	 * @param string $flow Checkout request type.
 	 * @param string $old_payment_type Earlier payment method type.
+	 * @param bool $creation_fails Whether the first creation fails before returning an intent.
 	 */
-	public function test_process_payment_deferred_intent_with_existing_intent( string $status, string $outcome, string $flow = 'payment_method', string $old_payment_type = 'card' ) {
+	public function test_process_payment_deferred_intent_with_existing_intent( string $status, string $outcome, string $flow = 'payment_method', string $old_payment_type = 'card', bool $creation_fails = false ) {
 		$order = WC_Helper_Order::create_order();
 		$order->set_status( OrderStatus::PENDING );
 		$order->set_payment_method_title( 'Original payment' );
@@ -7283,17 +7291,36 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		}
 
 		$this->mock_gateway->method( 'get_stripe_customer_id' )->willReturn( 'cus_mock' );
-		$raced_payment = 0 === strpos( $outcome, 'raced_' );
-		$this->mock_gateway->expects( $raced_payment ? $this->never() : $this->any() )
+		$raced_payment  = 0 === strpos( $outcome, 'raced_' );
+		$missing_intent = 'lookup_missing' === $outcome;
+		$proceed        = in_array( $outcome, [ 'success', 'reuse', 'timeout_canceled', 'lookup_missing', 'cancel_missing_canceled' ], true );
+		$this->mock_gateway->expects( $proceed ? $this->any() : $this->never() )
 			->method( 'get_intent_from_order' )
-			->willReturn( $raced_payment && 'raced_success' !== $outcome ? false : $old_intent );
-		$cancel_calls = 0;
+			->willReturn( $missing_intent || ( $raced_payment && 'raced_success' !== $outcome ) ? false : $old_intent );
+		$cancel_calls   = 0;
+		$intent_lookups = 0;
 		$this->mock_gateway->method( 'stripe_request' )->willReturnCallback(
-			function ( $path, $params = null ) use ( $order, $old_intent, $outcome, &$cancel_calls ) {
+			function ( $path, $params = null ) use ( $order, $old_intent, $outcome, &$cancel_calls, &$intent_lookups ) {
 				if ( 'payment_methods/pm_mock' === $path ) {
 					return (object) self::MOCK_CARD_PAYMENT_METHOD_TEMPLATE;
 				}
 				if ( 'payment_intents/pi_old' === $path ) {
+					++$intent_lookups;
+					if ( 'reread_missing' === $outcome && $intent_lookups > 1 ) {
+						return (object) [ 'error' => (object) [ 'code' => 'resource_missing' ] ];
+					}
+					if ( 'lookup_throws' === $outcome ) {
+						throw new WC_Stripe_Exception( 'Lookup timed out.' );
+					}
+					if ( 'lookup_wrong_id' === $outcome ) {
+						return (object) [
+							'id'     => 'pi_other',
+							'status' => 'requires_action',
+						];
+					}
+					if ( 'lookup_no_error_code' === $outcome ) {
+						return (object) [ 'error' => (object) [ 'message' => 'Not found' ] ];
+					}
 					if ( in_array( $outcome, [ 'lookup_error', 'lookup_missing' ], true ) ) {
 						return (object) [ 'error' => (object) [ 'code' => 'lookup_missing' === $outcome ? 'resource_missing' : 'api_error' ] ];
 					}
@@ -7323,8 +7350,14 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 					$fresh_order->payment_complete( 'ch_old' );
 					return (object) [ 'error' => (object) [ 'message' => 'Payment already succeeded' ] ];
 				}
-				if ( 'error' === $outcome ) {
+				if ( in_array( $outcome, [ 'error', 'reread_missing' ], true ) ) {
 					return (object) [ 'error' => (object) [ 'message' => 'Cancellation failed' ] ];
+				}
+				if ( 0 === strpos( $outcome, 'cancel_missing_' ) ) {
+					if ( 'cancel_missing_canceled' === $outcome ) {
+						$old_intent->status = WC_Stripe_Intent_Status::CANCELED;
+					}
+					return (object) [ 'error' => (object) [ 'code' => 'resource_missing' ] ];
 				}
 				if ( 'null' === $outcome ) {
 					return null;
@@ -7343,14 +7376,20 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			}
 		);
 
-		$proceed = in_array( $outcome, [ 'success', 'reuse', 'timeout_canceled' ], true );
-		$reuse   = 'reuse' === $outcome;
+		$reuse             = 'reuse' === $outcome;
+		$creation_attempts = 0;
 		$this->mock_gateway->intent_controller
-			->expects( $proceed && ! $reuse ? $this->once() : $this->never() )
+			->expects( $proceed && ! $reuse ? $this->exactly( $creation_fails ? 2 : 1 ) : $this->never() )
 			->method( 'create_and_confirm_payment_intent' )
 			->willReturnCallback(
-				function ( $information ) use ( $old_intent, $new_intent, $flow ) {
-					$this->assertSame( WC_Stripe_Intent_Status::CANCELED, $old_intent->status );
+				function ( $information ) use ( $order, $old_intent, $new_intent, $flow, $missing_intent, $creation_fails, &$creation_attempts ) {
+					$this->assertSame( 'pi_old', wc_get_order( $order->get_id() )->get_meta( '_stripe_intent_id' ) );
+					if ( ! $missing_intent ) {
+						$this->assertSame( WC_Stripe_Intent_Status::CANCELED, $old_intent->status );
+					}
+					if ( $creation_fails && 1 === ++$creation_attempts ) {
+						throw new WC_Stripe_Exception( 'Creation failed without an intent.' );
+					}
 					$this->assertSame( 'dpm' === $flow, ! empty( $information['automatic_payment_methods'] ) );
 					return $new_intent;
 				}
@@ -7363,6 +7402,14 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		// Use the real order lock to verify early failures release it.
 		WC_Stripe_Order_Helper::set_instance( new WC_Stripe_Order_Helper() );
 		try {
+			if ( $creation_fails ) {
+				$failed_response = $this->mock_gateway->process_payment( $order->get_id() );
+				$failed_order    = wc_get_order( $order->get_id() );
+				$this->assertSame( 'failure', $failed_response['result'] );
+				$this->assertSame( 'pi_old', $failed_order->get_meta( '_stripe_intent_id' ) );
+				$this->assertSame( OrderStatus::FAILED, $failed_order->get_status() );
+				$this->assertEmpty( WC_Stripe_Order_Helper::get_instance()->get_order_existing_payment_lock( $failed_order ) );
+			}
 			$response = $this->mock_gateway->process_payment( $order->get_id() );
 		} finally {
 			$_POST = [];
@@ -7376,10 +7423,13 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			$this->assertSame( $old_payment_type, $processed_order->get_meta( '_stripe_upe_payment_type' ) );
 			$this->assertSame( 'cus_mock', $processed_order->get_meta( '_stripe_customer_id' ) );
 		}
-		$this->assertSame( in_array( $outcome, [ 'success', 'timeout_canceled' ], true ) ? 'pi_new' : 'pi_old', $processed_order->get_meta( '_stripe_intent_id' ) );
-		$this->assertSame( 'raced_success' === $outcome ? OrderStatus::PROCESSING : OrderStatus::PENDING, $processed_order->get_status() );
+		$this->assertSame( $proceed && ! $reuse ? 'pi_new' : 'pi_old', $processed_order->get_meta( '_stripe_intent_id' ) );
+		$this->assertSame( 'raced_success' === $outcome ? OrderStatus::PROCESSING : ( $creation_fails ? OrderStatus::FAILED : OrderStatus::PENDING ), $processed_order->get_status() );
 		$this->assertEmpty( WC_Stripe_Order_Helper::get_instance()->get_order_existing_payment_lock( $processed_order ) );
-		$this->assertSame( $reuse || in_array( $outcome, [ 'lookup_error', 'lookup_null', 'lookup_missing' ], true ) ? 0 : 1, $cancel_calls );
+		$this->assertSame( $reuse || 0 === strpos( $outcome, 'lookup_' ) ? 0 : 1, $cancel_calls );
+		if ( 'reread_missing' === $outcome || 0 === strpos( $outcome, 'cancel_missing_' ) ) {
+			$this->assertSame( 'cancel_missing_canceled' === $outcome ? 3 : 2, $intent_lookups );
+		}
 	}
 
 	/**
@@ -7623,6 +7673,19 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			'DPM retry'                                           => [ 'requires_action', 'success', 'dpm' ],
 			'compatible declined intent'                          => [ 'requires_payment_method', 'reuse' ],
 			'missing intent'                                      => [ 'requires_action', 'lookup_missing' ],
+			'token missing intent'                                => [ 'requires_action', 'lookup_missing', 'confirmation_token' ],
+			'DPM missing intent'                                  => [ 'requires_action', 'lookup_missing', 'dpm' ],
+			'missing intent creation fails then recovers'         => [ 'requires_action', 'lookup_missing', 'payment_method', 'card', true ],
+			'token missing creation fails then recovers'          => [ 'requires_action', 'lookup_missing', 'confirmation_token', 'card', true ],
+			'missing after cancellation'                          => [ 'requires_action', 'reread_missing' ],
+			'token missing after cancellation'                    => [ 'requires_action', 'reread_missing', 'confirmation_token' ],
+			'missing cancel with pending reread'                  => [ 'requires_action', 'cancel_missing_pending' ],
+			'missing cancel with canceled reread'                 => [ 'requires_action', 'cancel_missing_canceled' ],
+			'lookup timeout'                                      => [ 'requires_action', 'lookup_throws' ],
+			'lookup wrong ID'                                     => [ 'requires_action', 'lookup_wrong_id' ],
+			'lookup error without code'                           => [ 'requires_action', 'lookup_no_error_code' ],
+			'token lookup error'                                  => [ 'requires_action', 'lookup_error', 'confirmation_token' ],
+			'token lookup returned null'                          => [ 'requires_action', 'lookup_null', 'confirmation_token' ],
 			'lookup error'                                        => [ 'requires_action', 'lookup_error' ],
 			'lookup returned null'                                => [ 'requires_action', 'lookup_null' ],
 			'ACH to card cancel failure'                          => [ 'requires_action', 'error', 'payment_method', 'us_bank_account' ],
