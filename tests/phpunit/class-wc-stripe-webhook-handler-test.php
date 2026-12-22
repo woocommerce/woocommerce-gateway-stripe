@@ -7148,7 +7148,10 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 			'pi_test_fraud_update_by_metadata',
 			[
 				'id'       => 'ch_test_fraud_update_by_metadata',
-				'metadata' => (object) [ 'order_id' => (string) $order->get_id() ],
+				'metadata' => (object) [
+					'order_id' => (string) $order->get_id(),
+					'site_url' => get_site_url(),
+				],
 			]
 		);
 		$hook         = 'wc_stripe_update_order_fraud_and_risk_flags';
@@ -7163,6 +7166,41 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 			$this->mock_webhook_handler->process_charge_fraud_and_risk_flags( $notification );
 
 			$this->assertTrue( as_has_scheduled_action( $hook, $args, $group ) );
+		} finally {
+			as_unschedule_all_actions( $hook, $args, $group );
+		}
+	}
+
+	/**
+	 * Verifies that the webhook cannot schedule a fraud and risk update using the order ID
+	 * in the charge metadata when neither payment ID has been saved on the order and the site_url meta data does not
+	 * match the site url.
+	 */
+	public function test_process_charge_fraud_and_risk_flags_does_not_match_charge_metadata_site_url(): void {
+		$order        = WC_Helper_Order::create_order();
+		$notification = $this->build_charge_notification(
+			'charge.succeeded',
+			'pi_test_fraud_update_by_metadata',
+			[
+				'id'       => 'ch_test_fraud_update_by_metadata',
+				'metadata' => (object) [
+					'order_id' => (string) $order->get_id(),
+					'site_url' => get_site_url() . 'other',
+				],
+			]
+		);
+		$hook         = 'wc_stripe_update_order_fraud_and_risk_flags';
+		$args         = [ 'order_id' => $order->get_id() ];
+		$group        = WC_Stripe_Action_Scheduler_Service::GROUP_ID;
+
+		$this->assertSame( '', $order->get_transaction_id() );
+		$this->assertEmpty( WC_Stripe_Order_Helper::get_instance()->get_stripe_intent_id( $order ) );
+		$this->assertFalse( as_has_scheduled_action( $hook, $args, $group ) );
+
+		try {
+			$this->mock_webhook_handler->process_charge_fraud_and_risk_flags( $notification );
+
+			$this->assertFalse( as_has_scheduled_action( $hook, $args, $group ) );
 		} finally {
 			as_unschedule_all_actions( $hook, $args, $group );
 		}

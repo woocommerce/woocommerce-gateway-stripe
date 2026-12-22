@@ -3501,18 +3501,20 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 			$order = WC_Stripe_Helper::get_order_by_intent_id( $intent_id );
 
 			if ( ! $order ) {
-				// Find the order by charge meta data order id if present
-				$metadata_order_id = $charge->metadata->order_id ?? null;
+				if ( get_site_url() === ( $charge->metadata->site_url ?? null ) ) {
+					// Find the order by charge meta data order id if present
+					$metadata_order_id = $charge->metadata->order_id ?? null;
 
-				if ( ! is_null( $metadata_order_id ) ) {
-					$order = wc_get_order( $metadata_order_id );
+					if ( ! is_null( $metadata_order_id ) ) {
+						$order = wc_get_order( $metadata_order_id );
 
-					if ( $order && $order instanceof WC_Order ) {
-						$existing_intent_id = WC_Stripe_Order_Helper::get_instance()->get_stripe_intent_id( $order );
+						if ( $order && $order instanceof WC_Order ) {
+							$existing_intent_id = WC_Stripe_Order_Helper::get_instance()->get_stripe_intent_id( $order );
 
-						if ( $existing_intent_id && $existing_intent_id !== $intent_id ) {
-							// The order has already an intent id set, which is different than current charge intent id
-							$order = false;
+							if ( $existing_intent_id && $existing_intent_id !== $intent_id ) {
+								// The order has already an intent id set, which is different than current charge intent id
+								$order = false;
+							}
 						}
 					}
 				}
