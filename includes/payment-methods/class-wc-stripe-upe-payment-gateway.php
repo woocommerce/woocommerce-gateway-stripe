@@ -2488,14 +2488,16 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 
 			// Retrieve the payment method object from Stripe.
 			$payment_method = $this->stripe_request( 'payment_methods/' . $payment_method_id );
-			$intent_id      = $order_helper->get_stripe_intent_id( $order );
 			// Do not cancel a payable intent when the replacement cannot be validated.
 			// Legacy source/card IDs are not validated through the PaymentMethods endpoint.
-			if ( $payment_needed && is_string( $intent_id ) && '' !== $intent_id && $this->is_type_payment_method( $payment_method_id )
-				&& ( ! is_object( $payment_method ) || is_wp_error( $payment_method ) || isset( $payment_method->error )
-					|| ( $payment_method->id ?? '' ) !== $payment_method_id || ! is_string( $payment_method->type ?? null ) || '' === $payment_method->type ) ) {
-				$order_helper->unlock_order_payment( $order );
-				return $this->get_checkout_failure_response( __( "We're not able to process this payment. Please try again later.", 'woocommerce-gateway-stripe' ) );
+			if ( $payment_needed && $order instanceof WC_Order && $this->is_type_payment_method( $payment_method_id ) ) {
+				$intent_id = $order_helper->get_stripe_intent_id( $order );
+				if ( is_string( $intent_id ) && '' !== $intent_id
+					&& ( ! is_object( $payment_method ) || is_wp_error( $payment_method ) || isset( $payment_method->error )
+						|| ( $payment_method->id ?? '' ) !== $payment_method_id || ! is_string( $payment_method->type ?? null ) || '' === $payment_method->type ) ) {
+					$order_helper->unlock_order_payment( $order );
+					return $this->get_checkout_failure_response( __( "We're not able to process this payment. Please try again later.", 'woocommerce-gateway-stripe' ) );
+				}
 			}
 
 			// Throw an exception when the payment method is a prepaid card and it's disallowed.
