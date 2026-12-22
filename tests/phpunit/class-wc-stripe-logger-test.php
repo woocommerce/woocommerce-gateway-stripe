@@ -300,6 +300,51 @@ class WC_Stripe_Logger_Test extends WP_UnitTestCase {
 		$this->assertSame( $original, wp_json_encode( $data ) );
 	}
 
+	/**
+	 * @dataProvider provide_additional_personal_data_fields
+	 */
+	public function test_redaction_masks_additional_personal_data_fields( string $field, string $value ) {
+		$details  = [
+			$field => $value,
+			'id'   => 'pm_example',
+		];
+		$redacted = [
+			$field => '[REDACTED]',
+			'id'   => 'pm_example',
+		];
+		$data     = [
+			'array'  => $details,
+			'object' => (object) $details,
+			'empty'  => [ $field => '' ],
+			'null'   => [ $field => null ],
+			'form'   => 'details%5B' . $field . '%5D=' . rawurlencode( $value ) . '&' . $field . '=&status=failed',
+		];
+		$original = wp_json_encode( $data );
+
+		$this->assertSame(
+			[
+				'array'  => $redacted,
+				'object' => $redacted,
+				'empty'  => [ $field => '' ],
+				'null'   => [ $field => null ],
+				'form'   => 'details%5B' . $field . '%5D=[REDACTED]&' . $field . '=&status=failed',
+			],
+			WC_Stripe_Logger::redact_sensitive_data( $data )
+		);
+		$this->assertSame( $original, wp_json_encode( $data ) );
+	}
+
+	public function provide_additional_personal_data_fields(): array {
+		return [
+			'IBAN suffix'     => [ 'iban_last4', '1234' ],
+			'payer email'     => [ 'payer_email', 'jenny@example.com' ],
+			'payer name'      => [ 'payer_name', 'Jenny Rosen' ],
+			'cardholder name' => [ 'cardholder_name', 'Jenny Rosen' ],
+			'first name'      => [ 'first_name', 'Jenny' ],
+			'last name'       => [ 'last_name', 'Rosen' ],
+		];
+	}
+
 	public function provide_redact_sensitive_data_cases() {
 		return [
 			'form credentials'   => [

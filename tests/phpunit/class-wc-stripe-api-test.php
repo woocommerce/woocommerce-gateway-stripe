@@ -1120,6 +1120,19 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 				false,
 			],
 			'JSON array'                 => [ '[{"email":"jenny@example.com"}]', [ [ 'email' => '[REDACTED]' ] ], false ],
+			'JSON PayPal details'        => [
+				'{"payment_method_details":{"type":"paypal","paypal":{"payer_email":"jenny@example.com","payer_name":"Jenny Rosen"}}}',
+				[
+					'payment_method_details' => [
+						'type'   => 'paypal',
+						'paypal' => [
+							'payer_email' => '[REDACTED]',
+							'payer_name'  => '[REDACTED]',
+						],
+					],
+				],
+				false,
+			],
 			'JSON beyond fallback limit' => [ '"' . str_repeat( 'x', 4097 ) . '"', str_repeat( 'x', 4097 ), false ],
 			'internal server error'      => [ $html, $html, false, 500 ],
 			'bad gateway'                => [ $html, $html, false, 502 ],
