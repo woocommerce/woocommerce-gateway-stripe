@@ -1550,4 +1550,57 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		$this->assertSame( 'highest', $history[1]->get_risk_level() );
 		$this->assertSame( 'prv_123', $history[2]->get_review() );
 	}
+
+	public function test_get_order_transaction_fraud_and_risk_flags_history() {
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$order        = WC_Helper_Order::create_order();
+		$pi_id_1      = 'pi_test_1';
+		$pi_id_2      = 'pi_test_2';
+
+		$charge1_1 = (object) [
+			'id'             => 'ch_test_1_1',
+			'created'        => 1679090539,
+			'payment_intent' => $pi_id_1,
+		];
+
+		$charge1_2 = (object) [
+			'id'             => 'ch_test_1_2',
+			'created'        => 1679090540,
+			'payment_intent' => $pi_id_1,
+		];
+
+		$charge2_1 = (object) [
+			'id'             => 'ch_test_2_1',
+			'created'        => 1679090541,
+			'payment_intent' => $pi_id_2,
+		];
+
+		$charge2_2 = (object) [
+			'id'             => 'ch_test_2_2',
+			'created'        => 1679090542,
+			'payment_intent' => $pi_id_2,
+		];
+
+		$order_helper->update_stripe_intent_id( $order, $pi_id_1 );
+		$order->set_transaction_id( $charge1_1 );
+		$order_helper->set_order_transaction_fraud_flags( $order, $charge1_1 );
+		$order->set_transaction_id( $charge1_2 );
+		$order_helper->set_order_transaction_fraud_flags( $order, $charge1_2 );
+
+		$order_helper->update_stripe_intent_id( $order, $pi_id_2 );
+		$order->set_transaction_id( $charge2_1 );
+		$order_helper->set_order_transaction_fraud_flags( $order, $charge2_1 );
+		$order->set_transaction_id( $charge2_2 );
+		$order_helper->set_order_transaction_fraud_flags( $order, $charge2_2 );
+
+		$history = $order_helper->get_order_transaction_fraud_and_risk_flags_history( $order );
+
+		$this->assertEquals( 4, count( $history ) );
+
+		$this->assertEquals( 'ch_test_2_2', $history[0]->get_charge_id() );
+		$this->assertEquals( 'ch_test_2_1', $history[1]->get_charge_id() );
+		$this->assertEquals( 'ch_test_1_2', $history[2]->get_charge_id() );
+		$this->assertEquals( 'ch_test_1_1', $history[3]->get_charge_id() );
+		$var = 'break';
+	}
 }

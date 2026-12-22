@@ -2199,6 +2199,44 @@ class WC_Stripe_Order_Helper {
 			$history[] = $fraud_flags;
 		}
 
+		// Sort fraud and risk flags list by
+		// - payment intent match current order payment intent
+		// - charge created timestamp descendant
+
+		if ( count( $history ) > 1 ) {
+			$current_payment_intent_id = $this->get_stripe_intent_id( $order );
+
+			usort(
+				$history,
+				function ( $charge1, $charge2 ) use ( $current_payment_intent_id ) {
+					$payment_intent_id1 = $charge1->get_payment_intent_id();
+					$payment_intent_id2 = $charge2->get_payment_intent_id();
+
+					if ( $payment_intent_id1 !== $payment_intent_id2 ) {
+						if ( $payment_intent_id1 === $current_payment_intent_id ) {
+							return -1;
+						}
+
+						if ( $payment_intent_id2 === $current_payment_intent_id ) {
+							return 1;
+						}
+					}
+
+					$charge_created1 = $charge1->get_charge_created();
+					$charge_created2 = $charge2->get_charge_created();
+
+					if ( $charge_created1 < $charge_created2 ) {
+						return 1;
+					}
+					if ( $charge_created1 > $charge_created2 ) {
+						return -1;
+					}
+
+					return 0;
+				}
+			);
+		}
+
 		return $history;
 	}
 }

@@ -19,6 +19,22 @@ class WC_Stripe_Fraud_Risk_Result {
 	protected string $charge_id = '';
 
 	/**
+	 * Stripe payment intent ID.
+	 *
+	 * @since x.x.x
+	 * @var string
+	 */
+	protected string $payment_intent_id = '';
+
+	/**
+	 * Stripe charge created timestamp.
+	 *
+	 * @since x.x.x
+	 * @var int
+	 */
+	protected int $charge_created = 0;
+
+	/**
 	 * API version used to render the source webhook event, if available.
 	 *
 	 * @since x.x.x
@@ -72,6 +88,8 @@ class WC_Stripe_Fraud_Risk_Result {
 
 		$result                    = new self();
 		$result->charge_id         = (string) ( $charge->id ?? '' );
+		$result->payment_intent_id = (string) ( $charge->payment_intent ?? '' );
+		$result->charge_created    = (int) ( $charge->created ?? 0 );
 		$result->event_api_version = $event_api_version;
 		$result->fraud_details     = is_object( $fraud_details ) ? $fraud_details : null; // @phpstan-ignore assign.propertyType (Stripe JSON fraud details decode as stdClass.)
 		$result->review            = ( is_string( $review ) || is_object( $review ) ) ? $review : null; // @phpstan-ignore assign.propertyType (Expanded Stripe JSON reviews decode as stdClass.)
@@ -116,6 +134,8 @@ class WC_Stripe_Fraud_Risk_Result {
 		$json = wp_json_encode(
 			[
 				'charge_id'              => $result->charge_id,
+				'payment_intent_id'      => $result->payment_intent_id,
+				'charge_created'         => $result->charge_created,
 				'event_api_version'      => $result->event_api_version,
 				'outcome'                => $result->outcome,
 				'fraud_details'          => $result->fraud_details,
@@ -144,8 +164,8 @@ class WC_Stripe_Fraud_Risk_Result {
 			return null;
 		}
 
-		foreach ( [ 'charge_id', 'event_api_version' ] as $field ) {
-			if ( isset( $data->charge_id ) && ! is_string( $data->charge_id ) ) {
+		foreach ( [ 'charge_id', 'payment_intent_id', 'event_api_version' ] as $field ) {
+			if ( isset( $data->$field ) && ! is_string( $data->$field ) ) {
 				return null;
 			}
 		}
@@ -157,6 +177,10 @@ class WC_Stripe_Fraud_Risk_Result {
 		}
 
 		if ( isset( $data->review ) && ! is_string( $data->review ) && ! is_object( $data->review ) ) {
+			return null;
+		}
+
+		if ( isset( $data->charge_created ) && ! is_int( $data->charge_created ) ) {
 			return null;
 		}
 
@@ -204,6 +228,8 @@ class WC_Stripe_Fraud_Risk_Result {
 
 		$charge = (object) [
 			'id'                     => $data->charge_id ?? '',
+			'payment_intent'         => $data->payment_intent_id ?? '',
+			'created'                => $data->charge_created ?? 0,
 			'outcome'                => $data->outcome ?? null,
 			'fraud_details'          => $data->fraud_details ?? null,
 			'review'                 => $data->review ?? null,
@@ -251,6 +277,25 @@ class WC_Stripe_Fraud_Risk_Result {
 		return '' !== $this->get_charge_id();
 	}
 
+	/**
+	 * Returns the Stripe payment intent ID.
+	 *
+	 * @since x.x.x
+	 * @return string
+	 */
+	public function get_payment_intent_id(): string {
+		return $this->payment_intent_id;
+	}
+
+	/**
+	 * Returns the Stripe charge created timestamp.
+	 *
+	 * @since x.x.x
+	 * @return int
+	 */
+	public function get_charge_created(): int {
+		return $this->charge_created;
+	}
 
 	/**
 	 * Returns the source event API version.

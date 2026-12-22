@@ -7,6 +7,8 @@ class WC_Stripe_Fraud_Risk_Result_Test extends WP_UnitTestCase {
 	public function test_create_from_charge_preserves_fraud_and_risk_data(): void {
 		$charge = (object) [
 			'id'                     => 'ch_fraud_risk_result',
+			'created'                => 1679090539,
+			'payment_intent'         => 'pi_test',
 			'outcome'                => (object) [
 				'risk_level'           => 'highest',
 				'risk_score'           => 90,
@@ -35,6 +37,8 @@ class WC_Stripe_Fraud_Risk_Result_Test extends WP_UnitTestCase {
 
 		$this->assertInstanceOf( WC_Stripe_Fraud_Risk_Result::class, $result );
 		$this->assertSame( $charge->id, $result->get_charge_id() );
+		$this->assertSame( $charge->payment_intent, $result->get_payment_intent_id() );
+		$this->assertSame( $charge->created, $result->get_charge_created() );
 		$this->assertSame( '2020-08-27', $result->get_event_api_version() );
 		$this->assertEquals( $charge->fraud_details->stripe_report, $result->get_stripe_risk_report() );
 		$this->assertSame( $charge->review, $result->get_review() );
