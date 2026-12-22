@@ -264,16 +264,45 @@ class WC_Stripe_Checkout_Session_Context {
 		$order_currency = strtolower( $order->get_currency() );
 		$order_amount   = WC_Stripe_Helper::get_stripe_amount( (float) $order->get_total(), $order_currency );
 
-		if (
-			(int) ( $context['amount'] ?? 0 ) !== $order_amount
-			|| strtolower( (string) ( $context['currency'] ?? '' ) ) !== $order_currency
-		) {
+		if ( ! self::context_matches_order_total( $context, $order_amount, $order_currency ) ) {
 			self::invalidate_session_after_amount_mismatch( $session_id, $order, $context, $order_amount, $order_currency );
 
 			throw new Exception( __( 'The payment amount no longer matches the order total. Please refresh the page and try again.', 'woocommerce-gateway-stripe' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 		}
 
 		return $context;
+	}
+
+	/**
+	 * Check replacement eligibility without invalidating context needed to reconcile an earlier payment.
+	 *
+	 * @since x.x.x
+	 * @param string   $session_id Checkout Session ID.
+	 * @param WC_Order $order Order the Session would pay.
+	 * @return bool
+	 */
+	public static function is_linkable_to_order( string $session_id, WC_Order $order ): bool {
+		try {
+			$context  = self::get_owned_context_for_order( $session_id, $order );
+			$currency = strtolower( $order->get_currency() );
+			$amount   = WC_Stripe_Helper::get_stripe_amount( (float) $order->get_total(), $currency );
+			return self::context_matches_order_total( $context, $amount, $currency );
+		} catch ( Exception $e ) {
+			return false;
+		}
+	}
+
+	/**
+	 * Preflight and final validation must agree on which Session totals can pay the order.
+	 *
+	 * @param array     $context Stored context.
+	 * @param int|float $order_amount Order amount in Stripe minor units.
+	 * @param string    $order_currency Order currency.
+	 * @return bool
+	 */
+	private static function context_matches_order_total( array $context, $order_amount, string $order_currency ): bool {
+		return (int) ( $context['amount'] ?? 0 ) === $order_amount
+			&& strtolower( (string) ( $context['currency'] ?? '' ) ) === $order_currency;
 	}
 
 	/**

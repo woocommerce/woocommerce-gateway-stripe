@@ -2138,15 +2138,49 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		// same cart would go on to pay through the open Session on a new order.
 		try {
 			if ( ! $is_already_paid ) {
-				// A Session's own intent must stay payable on reentry. For a replacement, cancel before
-				// checking for payment so an intent that just succeeded still reaches the paid-order guard.
-				$stored_session_id = WC_Stripe_Order_Helper::get_instance()->get_stripe_checkout_session_id( $order );
-				if ( $checkout_session_id !== $stored_session_id && ! $this->cancel_pending_payment_intent( $order ) ) {
-					return $this->get_checkout_failure_response( __( "We're not able to process this payment. Please try again later.", 'woocommerce-gateway-stripe' ) );
+				$blocked      = false;
+				$rejected     = false;
+				$order_helper = WC_Stripe_Order_Helper::get_instance();
+				$intent_id    = $order_helper->get_stripe_intent_id( $order );
+				if ( is_string( $intent_id ) && '' !== $intent_id ) {
+					$stored_session_id = $order_helper->get_stripe_checkout_session_id( $order );
+					$owner             = is_string( $stored_session_id ) && '' !== $stored_session_id
+						? $this->get_stored_intent_owner( $stored_session_id, $intent_id )
+						: 'standalone';
+					if ( 'unknown' === $owner ) {
+						$blocked = true;
+					} elseif ( 'standalone' === $owner ) {
+						$rejected = ! WC_Stripe_Checkout_Session_Context::is_linkable_to_order( $checkout_session_id, $order );
+						if ( ! $rejected ) {
+							$blocked = ! $this->cancel_pending_payment_intent( $order );
+						}
+					}
 				}
 
+				// Even a blocked retry can observe a payment that completed during cancellation.
 				$paid_intent     = $this->get_earlier_intent_that_paid_order( $order );
 				$is_already_paid = null !== $paid_intent;
+
+				if ( ! $is_already_paid && $rejected ) {
+					$message = __( "We're not able to process this payment. Please try again later.", 'woocommerce-gateway-stripe' );
+					try {
+						// Amount validation clears the context needed by paid-order expiry, so defer its
+						// side effects until the paid check has ruled out reconciliation in this request.
+						WC_Stripe_Checkout_Session_Context::with_mutation_lock(
+							$checkout_session_id,
+							function () use ( $checkout_session_id, $order ): void {
+								WC_Stripe_Checkout_Session_Context::validate_for_order( $checkout_session_id, $order );
+							}
+						);
+					} catch ( Exception $e ) {
+						WC_Stripe_Logger::error( 'Checkout Session validation failed before order linking.', [ 'error_message' => $e->getMessage() ] );
+						$message = $e->getMessage();
+					}
+					return $this->get_checkout_failure_response( $message );
+				}
+				if ( ! $is_already_paid && $blocked ) {
+					return $this->get_checkout_failure_response( __( "We're not able to process this payment. Please try again later.", 'woocommerce-gateway-stripe' ) );
+				}
 			}
 
 			if ( $is_already_paid ) {
@@ -4194,6 +4228,33 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		}
 
 		return $address_data;
+	}
+
+	/**
+	 * A Session-owned intent must be retired through its Session, not canceled directly.
+	 * Missing ownership data cannot establish that a legacy standalone intent is safe to cancel.
+	 *
+	 * @since x.x.x
+	 * @param string $session_id Stored Checkout Session ID.
+	 * @param string $intent_id Stored PaymentIntent ID.
+	 * @return string 'session', 'standalone', or 'unknown'.
+	 */
+	private function get_stored_intent_owner( string $session_id, string $intent_id ): string {
+		try {
+			$session = $this->retrieve_checkout_session( $session_id );
+		} catch ( WC_Stripe_Exception $e ) {
+			$session = null;
+		}
+		if ( is_object( $session ) && ! isset( $session->error ) && ( $session->id ?? null ) === $session_id && property_exists( $session, 'payment_intent' ) ) {
+			if ( null === $session->payment_intent ) {
+				return 'standalone';
+			}
+			if ( WC_Stripe_Helper::is_valid_stripe_id( $session->payment_intent, 'pi' ) ) {
+				return $session->payment_intent === $intent_id ? 'session' : 'standalone';
+			}
+		}
+		WC_Stripe_Logger::warning( 'Unable to establish the stored Checkout Session intent ownership.', [ 'checkout_session_id' => $session_id ] );
+		return 'unknown';
 	}
 
 	/**
