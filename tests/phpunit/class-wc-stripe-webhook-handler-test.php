@@ -5071,6 +5071,63 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Provider for order changes made by another request just before the failure handler gets the lock.
+	 *
+	 * @return array
+	 */
+	public function provide_order_changes_before_checkout_session_failure_lock(): array {
+		return [
+			'order paid'       => [ 'checkout.session.async_payment_failed', 'paid', OrderStatus::PROCESSING ],
+			'session unlinked' => [ 'checkout.session.expired', 'unlinked', OrderStatus::PENDING ],
+		];
+	}
+
+	/**
+	 * A failure event must not cancel or fail an order that was paid, or moved on to another payment
+	 * attempt, between the order lookup and the lock.
+	 *
+	 * @dataProvider provide_order_changes_before_checkout_session_failure_lock
+	 *
+	 * @param string $event_type      Checkout session failure event type.
+	 * @param string $change          What the other request does: 'paid' or 'unlinked'.
+	 * @param string $expected_status Order status after the event.
+	 * @return void
+	 */
+	public function test_checkout_session_failure_skips_an_order_changed_before_the_lock( string $event_type, string $change, string $expected_status ): void {
+		$session_id = 'cs_test_changed_before_lock';
+		$order_id   = $this->create_checkout_session_order( $session_id )->get_id();
+
+		$order_helper = new WC_Stripe_Order_Helper();
+		WC_Stripe_Order_Helper::set_instance( $order_helper );
+
+		// Taking the lock inserts its row, so the other request's change lands right before that query.
+		$changed      = false;
+		$change_order = function ( $query ) use ( &$changed, $order_id, $order_helper, $change ) {
+			if ( ! $changed && str_starts_with( $query, 'INSERT IGNORE' ) && str_contains( $query, 'wc_stripe_order_payment_lock_' . $order_id ) ) {
+				$changed = true;
+				$order   = $order_helper->get_uncached_order( wc_get_order( $order_id ) );
+				if ( 'paid' === $change ) {
+					$order->payment_complete( 'ch_test_changed_before_lock' );
+				} else {
+					$order_helper->delete_stripe_checkout_session_id( $order );
+					$order->save();
+				}
+			}
+			return $query;
+		};
+		add_filter( 'query', $change_order );
+		try {
+			( new WC_Stripe_Webhook_Handler() )->process_checkout_session_failure( $this->build_checkout_session_notification( $event_type, $session_id ) );
+		} finally {
+			remove_filter( 'query', $change_order );
+		}
+
+		$this->assertTrue( $changed, 'The order must change before the lock is taken.' );
+		$this->assertSame( $expected_status, $order_helper->get_uncached_order( wc_get_order( $order_id ) )->get_status() );
+		$this->assertFalse( get_option( 'wc_stripe_order_payment_lock_' . $order_id ), 'The lock must be released.' );
+	}
+
+	/**
 	 * Provider for cancelled order email expectations on expired checkout sessions.
 	 *
 	 * @return array
