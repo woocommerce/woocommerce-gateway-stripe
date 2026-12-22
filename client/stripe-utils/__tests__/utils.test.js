@@ -6,6 +6,7 @@ import {
 	getHiddenBillingFields,
 	getUserDataForCheckoutSession,
 	getStripeServerData,
+	showClassicCheckoutError,
 	showErrorCheckout,
 	getExcludedPaymentMethodTypesForBillingCountry,
 	stripeJsSupportsCheckoutSessions,
@@ -957,6 +958,66 @@ describe( 'showErrorCheckout', () => {
 		expect( global.jQuery.scroll_to_notices ).toHaveBeenCalledWith(
 			checkoutForm
 		);
+	} );
+
+	describe( 'showClassicCheckoutError', () => {
+		it( 'renders the classic notice even when core/notices is registered', () => {
+			const createErrorNotice = jest.fn();
+			dispatch.mockReturnValue( { createErrorNotice } );
+			global.wcSettings = { wcBlocksConfig: { foo: true } };
+
+			showClassicCheckoutError( 'Your card number is incomplete.' );
+
+			expect( createErrorNotice ).not.toHaveBeenCalled();
+			expect( container.prepend ).toHaveBeenCalledWith(
+				'<ul class="woocommerce-error" role="alert"><li>Your card number is incomplete.</li></ul>'
+			);
+			expect( global.jQuery.scroll_to_notices ).toHaveBeenCalledWith(
+				container
+			);
+		} );
+
+		it( 'does not use the Blocks StoreNotice component', () => {
+			dispatch.mockReturnValue( null );
+			global.wcSettings = { wcBlocksConfig: { foo: true } };
+			global.wc = { blocksCheckout: { StoreNotice: jest.fn() } };
+
+			showClassicCheckoutError( 'Your card was declined.' );
+
+			expect( container.prepend ).toHaveBeenCalledWith(
+				expect.stringContaining( 'woocommerce-error' )
+			);
+			expect(
+				global.wc.blocksCheckout.StoreNotice
+			).not.toHaveBeenCalled();
+		} );
+
+		it( 'keeps markup that already has a woocommerce-error list', () => {
+			const html =
+				'<ul class="woocommerce-error" role="alert"><li>One</li><li>Two</li></ul>';
+
+			showClassicCheckoutError( html );
+
+			expect( container.prepend ).toHaveBeenCalledWith( html );
+		} );
+
+		it( 'accepts an error object', () => {
+			showClassicCheckoutError( { message: 'Card declined' } );
+
+			expect( container.prepend ).toHaveBeenCalledWith(
+				expect.stringContaining( 'Card declined' )
+			);
+		} );
+
+		it( 'falls back to the checkout form when the notices wrapper is missing', () => {
+			hasNoticesWrapper = false;
+
+			showClassicCheckoutError( 'Your card was declined.' );
+
+			expect( checkoutForm.prepend ).toHaveBeenCalledWith(
+				expect.stringContaining( 'Your card was declined.' )
+			);
+		} );
 	} );
 
 	describe( 'getExcludedPaymentMethodTypesForBillingCountry', () => {

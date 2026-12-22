@@ -9,7 +9,7 @@ import {
 	isUsingSavedPaymentMethod,
 	paymentMethodSupportsDeferredIntent,
 	removeCheckoutSessionIdFromForm,
-	showErrorCheckout,
+	showClassicCheckoutError,
 	togglePaymentMethodForCountry,
 } from '../../stripe-utils';
 import './style.scss';
@@ -163,11 +163,10 @@ jQuery( function ( $ ) {
 		}
 
 		const items = messages.map( ( message ) => `<li>${ message }</li>` );
-		showErrorCheckout(
+		showClassicCheckoutError(
 			`<ul class="woocommerce-error" role="alert">${ items.join(
 				''
-			) }</ul>`,
-			{ isBlocksCheckout: false }
+			) }</ul>`
 		);
 	}
 

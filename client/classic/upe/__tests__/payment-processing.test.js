@@ -49,6 +49,8 @@ jest.mock( 'wcstripe/stripe-utils', () => ( {
 
 	isLinkEnabled: jest.fn().mockReturnValue( false ),
 	resetBlockCheckoutPaymentState: jest.fn(),
+	showClassicCheckoutError: jest.fn(),
+	// Still used by the shared voucher and wallet confirmation module.
 	showErrorCheckout: jest.fn(),
 	showErrorPaymentMethod: jest.fn(),
 	unblockBlockCheckout: jest.fn(),
@@ -354,10 +356,9 @@ describe( 'payment-processing', () => {
 				);
 
 				expect( result ).toBe( false );
-				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					'Payment failed. Please try again.',
-					{ isBlocksCheckout: false }
-				);
+				expect(
+					stripeUtils.showClassicCheckoutError
+				).toHaveBeenCalledWith( 'Payment failed. Please try again.' );
 				expect( form.trigger ).not.toHaveBeenCalled();
 			} );
 
@@ -607,7 +608,9 @@ describe( 'payment-processing', () => {
 				paymentProcessing.processPayment( api, form, 'card' );
 				await flushPromises();
 
-				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalled();
+				expect(
+					stripeUtils.showClassicCheckoutError
+				).toHaveBeenCalled();
 				expect( form.trigger ).not.toHaveBeenCalledWith( 'submit' );
 			} );
 		} );
@@ -1174,7 +1177,9 @@ describe( 'payment-processing', () => {
 				paymentProcessing.processPayment( api, form, 'card' );
 				await flushPromises();
 
-				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalled();
+				expect(
+					stripeUtils.showClassicCheckoutError
+				).toHaveBeenCalled();
 				expect( mockActions.confirm ).not.toHaveBeenCalled();
 			} );
 
@@ -1205,10 +1210,9 @@ describe( 'payment-processing', () => {
 
 				expect( form.removeClass ).toHaveBeenCalledWith( 'processing' );
 				expect( form.unblock ).toHaveBeenCalled();
-				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					errorHtml,
-					{ isBlocksCheckout: false }
-				);
+				expect(
+					stripeUtils.showClassicCheckoutError
+				).toHaveBeenCalledWith( errorHtml );
 				expect( mockActions.confirm ).not.toHaveBeenCalled();
 			} );
 
@@ -1225,10 +1229,9 @@ describe( 'payment-processing', () => {
 				paymentProcessing.processPayment( api, form, 'card' );
 				await flushPromises();
 
-				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					'AP payment error',
-					{ isBlocksCheckout: false }
-				);
+				expect(
+					stripeUtils.showClassicCheckoutError
+				).toHaveBeenCalledWith( 'AP payment error' );
 				expect(
 					stripeUtils.appendCheckoutSessionIdToForm
 				).not.toHaveBeenCalled();
@@ -1304,9 +1307,10 @@ describe( 'payment-processing', () => {
 					stripeUtils.appendCheckoutSessionIdToForm
 				).not.toHaveBeenCalled();
 				expect( mockActions.confirm ).not.toHaveBeenCalled();
-				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					'Your payment information is incomplete.',
-					{ isBlocksCheckout: false }
+				expect(
+					stripeUtils.showClassicCheckoutError
+				).toHaveBeenCalledWith(
+					'Your payment information is incomplete.'
 				);
 				expect( form.unblock ).toHaveBeenCalled();
 			} );
@@ -1353,9 +1357,10 @@ describe( 'payment-processing', () => {
 				paymentProcessing.processPayment( api, form, 'card' );
 				await flushPromises();
 
-				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					'Payment could not be completed. Please try again.',
-					{ isBlocksCheckout: false }
+				expect(
+					stripeUtils.showClassicCheckoutError
+				).toHaveBeenCalledWith(
+					'Payment could not be completed. Please try again.'
 				);
 				expect(
 					stripeUtils.appendCheckoutSessionIdToForm
@@ -1389,10 +1394,9 @@ describe( 'payment-processing', () => {
 				await flushPromises();
 
 				expect( mockActions.confirm ).toHaveBeenCalled();
-				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					'Card declined',
-					{ isBlocksCheckout: false }
-				);
+				expect(
+					stripeUtils.showClassicCheckoutError
+				).toHaveBeenCalledWith( 'Card declined' );
 			} );
 
 			it( 'redirects to the order instead of showing the error when another tab already paid it', async () => {
@@ -1430,7 +1434,9 @@ describe( 'payment-processing', () => {
 					'shopper@example.com'
 				);
 				expect( navigateTo ).toHaveBeenCalledWith( alreadyPaidUrl );
-				expect( stripeUtils.showErrorCheckout ).not.toHaveBeenCalled();
+				expect(
+					stripeUtils.showClassicCheckoutError
+				).not.toHaveBeenCalled();
 			} );
 
 			it( 'does not run the standard elements.submit() validation or appendPaymentMethodIdToForm', async () => {
@@ -1477,15 +1483,16 @@ describe( 'payment-processing', () => {
 				dom.dataset.paymentMethodType = 'card';
 
 				await paymentProcessing.mountStripePaymentElement( api, dom );
-				stripeUtils.showErrorCheckout.mockClear();
+				stripeUtils.showClassicCheckoutError.mockClear();
 
 				const form = createMockForm();
 				paymentProcessing.processPayment( api, form, 'card' );
 				await flushPromises();
 
-				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					'Invalid or missing payment details. Please ensure the provided payment method is correctly entered.',
-					{ isBlocksCheckout: false }
+				expect(
+					stripeUtils.showClassicCheckoutError
+				).toHaveBeenCalledWith(
+					'Invalid or missing payment details. Please ensure the provided payment method is correctly entered.'
 				);
 				expect( form.trigger ).not.toHaveBeenCalledWith( 'submit' );
 			} );
@@ -1558,17 +1565,15 @@ describe( 'payment-processing', () => {
 					await mountElement( api, checkoutElements );
 
 					makeFail( checkoutElements, api );
-					stripeUtils.showErrorCheckout.mockClear();
+					stripeUtils.showClassicCheckoutError.mockClear();
 
 					await paymentProcessing.maybeUpdateAdaptivePricingCheckoutSession(
 						api
 					);
 
 					expect(
-						stripeUtils.showErrorCheckout
-					).toHaveBeenCalledWith( STALE_TOTAL_MESSAGE, {
-						isBlocksCheckout: false,
-					} );
+						stripeUtils.showClassicCheckoutError
+					).toHaveBeenCalledWith( STALE_TOTAL_MESSAGE );
 				}
 			);
 
@@ -1581,11 +1586,13 @@ describe( 'payment-processing', () => {
 					revision: '',
 					status: 'uninitialized',
 				} );
-				stripeUtils.showErrorCheckout.mockClear();
+				stripeUtils.showClassicCheckoutError.mockClear();
 
 				await paymentProcessing.maybeUpdateAdaptivePricingCheckoutSession();
 
-				expect( stripeUtils.showErrorCheckout ).not.toHaveBeenCalled();
+				expect(
+					stripeUtils.showClassicCheckoutError
+				).not.toHaveBeenCalled();
 			} );
 
 			it( 'shows a notice when the server reports a failed synchronization', async () => {
@@ -1594,14 +1601,13 @@ describe( 'payment-processing', () => {
 				await mountElement( api, checkoutElements );
 
 				setNativeCheckoutSessionData( { status: 'error' } );
-				stripeUtils.showErrorCheckout.mockClear();
+				stripeUtils.showClassicCheckoutError.mockClear();
 
 				await paymentProcessing.maybeUpdateAdaptivePricingCheckoutSession();
 
-				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					STALE_TOTAL_MESSAGE,
-					{ isBlocksCheckout: false }
-				);
+				expect(
+					stripeUtils.showClassicCheckoutError
+				).toHaveBeenCalledWith( STALE_TOTAL_MESSAGE );
 				expect(
 					checkoutElements.checkoutActions.runServerUpdate
 				).not.toHaveBeenCalled();
@@ -1618,7 +1624,9 @@ describe( 'payment-processing', () => {
 				expect(
 					checkoutElements.checkoutActions.runServerUpdate
 				).not.toHaveBeenCalled();
-				expect( stripeUtils.showErrorCheckout ).not.toHaveBeenCalled();
+				expect(
+					stripeUtils.showClassicCheckoutError
+				).not.toHaveBeenCalled();
 			} );
 
 			it( 'shows a notice and blocks payment when only the session data is removed', async () => {
@@ -1631,10 +1639,9 @@ describe( 'payment-processing', () => {
 
 				await paymentProcessing.maybeUpdateAdaptivePricingCheckoutSession();
 
-				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					STALE_TOTAL_MESSAGE,
-					{ isBlocksCheckout: false }
-				);
+				expect(
+					stripeUtils.showClassicCheckoutError
+				).toHaveBeenCalledWith( STALE_TOTAL_MESSAGE );
 
 				paymentProcessing.processPayment(
 					api,
@@ -1655,11 +1662,13 @@ describe( 'payment-processing', () => {
 				await mountElement( api, checkoutElements );
 				const [ { value: replacedElement } ] =
 					checkoutElements.createPaymentElement.mock.results;
-				stripeUtils.showErrorCheckout.mockClear();
+				stripeUtils.showClassicCheckoutError.mockClear();
 
 				await replaceSession();
 
-				expect( stripeUtils.showErrorCheckout ).not.toHaveBeenCalled();
+				expect(
+					stripeUtils.showClassicCheckoutError
+				).not.toHaveBeenCalled();
 				expect( replacedElement.destroy ).toHaveBeenCalled();
 				// The updated_checkout handler mounts next and must build the element from the replacement.
 				const replacementNode = await mountElement(
@@ -1770,14 +1779,13 @@ describe( 'payment-processing', () => {
 				const api = createMockApi( checkoutElements );
 				await mountElement( api, checkoutElements );
 
-				stripeUtils.showErrorCheckout.mockClear();
+				stripeUtils.showClassicCheckoutError.mockClear();
 
 				await replaceSession( { status: 'error' } );
 
-				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					STALE_TOTAL_MESSAGE,
-					{ isBlocksCheckout: false }
-				);
+				expect(
+					stripeUtils.showClassicCheckoutError
+				).toHaveBeenCalledWith( STALE_TOTAL_MESSAGE );
 
 				// Without a usable replacement the existing element must be kept.
 				await mountElement( api, checkoutElements );
@@ -1790,7 +1798,7 @@ describe( 'payment-processing', () => {
 				const checkoutElements = createMockElements();
 				const api = createMockApi( checkoutElements );
 				await mountElement( api, checkoutElements );
-				stripeUtils.showErrorCheckout.mockClear();
+				stripeUtils.showClassicCheckoutError.mockClear();
 
 				// Hold the older resync open so it can only fail after the
 				// newer one has already succeeded.
@@ -1829,7 +1837,9 @@ describe( 'payment-processing', () => {
 
 				// The superseded failure must not resurrect the stale-total
 				// block after the newer resync cleared it.
-				expect( stripeUtils.showErrorCheckout ).not.toHaveBeenCalled();
+				expect(
+					stripeUtils.showClassicCheckoutError
+				).not.toHaveBeenCalled();
 			} );
 
 			it( 'clears the payment-area block when the superseding resync never blocks of its own', async () => {
@@ -1897,13 +1907,15 @@ describe( 'payment-processing', () => {
 				const checkoutElements = createMockElements();
 				const api = createMockApi( checkoutElements );
 				await mountElement( api, checkoutElements );
-				stripeUtils.showErrorCheckout.mockClear();
+				stripeUtils.showClassicCheckoutError.mockClear();
 
 				await paymentProcessing.maybeUpdateAdaptivePricingCheckoutSession(
 					api
 				);
 
-				expect( stripeUtils.showErrorCheckout ).not.toHaveBeenCalled();
+				expect(
+					stripeUtils.showClassicCheckoutError
+				).not.toHaveBeenCalled();
 			} );
 
 			it( 'retracts the stale-total notice once a later resync succeeds', async () => {
@@ -1961,7 +1973,7 @@ describe( 'payment-processing', () => {
 					type: 'success',
 					actions: mockActions,
 				} );
-				stripeUtils.showErrorCheckout.mockClear();
+				stripeUtils.showClassicCheckoutError.mockClear();
 				paymentProcessing.processPayment(
 					api,
 					createMockForm(),
@@ -1969,10 +1981,9 @@ describe( 'payment-processing', () => {
 				);
 				await flushPromises();
 
-				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
-					STALE_TOTAL_MESSAGE,
-					{ isBlocksCheckout: false }
-				);
+				expect(
+					stripeUtils.showClassicCheckoutError
+				).toHaveBeenCalledWith( STALE_TOTAL_MESSAGE );
 				expect(
 					stripeUtils.appendCheckoutSessionIdToForm
 				).not.toHaveBeenCalled();

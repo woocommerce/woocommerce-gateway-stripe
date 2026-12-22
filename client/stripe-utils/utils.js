@@ -939,6 +939,18 @@ export const showErrorCheckout = (
 };
 
 /**
+ * Show an error notice at the top of the classic checkout form.
+ *
+ * Classic checkout code should use this instead of calling showErrorCheckout() directly, so it
+ * never ends up writing to the core/notices store, which a classic page does not render.
+ *
+ * @param {string|Object} errorMessage The error message or error object.
+ */
+export const showClassicCheckoutError = ( errorMessage ) => {
+	showErrorCheckout( errorMessage, { isBlocksCheckout: false } );
+};
+
+/**
  * Show an error notice inside a specific payment method container.
  * Will try to use a translatable message using the message code if available.
  *
