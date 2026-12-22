@@ -1785,7 +1785,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			return '';
 		}
 
-		return $cart_key;
+		return WC_Stripe_Duplicate_Payment_Prevention::prepare_cart_key( $order, $cart );
 	}
 
 	/**
