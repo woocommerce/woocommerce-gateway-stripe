@@ -63,8 +63,9 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 			}
 			wp_set_current_user( $user->ID );
 
-			$order = WC_Helper_Order::create_order();
-			$order->set_transaction_id( 'ch_test_fraud_flags' );
+			$order     = WC_Helper_Order::create_order();
+			$charge_id = 'ch_test_fraud_flags';
+			$order->set_transaction_id( $charge_id );
 			$order->update_meta_data(
 				WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME,
 				wp_json_encode( [ 'fraud_details' => [ 'stripe_report' => 'fraudulent' ] ] )

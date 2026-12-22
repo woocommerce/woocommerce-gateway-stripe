@@ -912,13 +912,14 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	}
 
 	public function test_get_raw_order_transaction_fraud_flags_ignores_flags_for_previous_charge(): void {
-		$order = WC_Helper_Order::create_order();
+		$order     = WC_Helper_Order::create_order();
+		$charge_id = 'charge_id';
 		$order->set_transaction_id( 'ch_current_charge' );
 		$order->update_meta_data(
 			WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME,
 			wp_json_encode(
 				[
-					'charge_id'     => 'ch_previous_charge',
+					'charge_id'     => $charge_id,
 					'fraud_details' => [ 'stripe_report' => 'fraudulent' ],
 				]
 			)
@@ -929,12 +930,13 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	}
 
 	public function test_get_raw_order_transaction_fraud_flags_keeps_flags_without_transaction_id(): void {
-		$order = WC_Helper_Order::create_order();
+		$charge_id = 'ch_failed_charge';
+		$order     = WC_Helper_Order::create_order();
 		$order->update_meta_data(
 			WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME,
 			wp_json_encode(
 				[
-					'charge_id'     => 'ch_failed_charge',
+					'charge_id'     => $charge_id,
 					'fraud_details' => [ 'stripe_report' => 'fraudulent' ],
 				]
 			)
@@ -942,7 +944,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		$order->save();
 
 		$flags = $this->helper->get_order_transaction_fraud_and_risk_flags( $order );
-		$this->assertSame( 'ch_failed_charge', $flags->get_charge_id() );
+		$this->assertSame( $charge_id, $flags->get_charge_id() );
 		$this->assertSame( 'fraudulent', $flags->get_stripe_risk_report() );
 	}
 
@@ -1505,10 +1507,12 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	}
 
 	public function test_set_order_transaction_fraud_flags_preserves_metadata_when_serialization_fails(): void {
-		$order = WC_Helper_Order::create_order();
-		$order->set_transaction_id( 'ch_serialization_failure' );
+		$order     = WC_Helper_Order::create_order();
+		$charge_id = 'ch_serialization_failure';
+		$order->set_transaction_id( $charge_id );
+
 		$charge = (object) [
-			'id'      => 'ch_serialization_failure',
+			'id'      => $charge_id,
 			'outcome' => (object) [ 'risk_level' => 'highest' ],
 		];
 		$this->helper->set_order_transaction_fraud_flags( $order, $charge, '2020-08-27' );
@@ -1523,8 +1527,9 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	}
 
 	public function test_get_order_transaction_fraud_and_risk_flags_restores_legacy_metadata_without_charge_id(): void {
-		$order = WC_Helper_Order::create_order();
-		$order->set_transaction_id( 'ch_legacy_fraud_flags' );
+		$order     = WC_Helper_Order::create_order();
+		$charge_id = 'ch_legacy_fraud_flags';
+		$order->set_transaction_id( $charge_id );
 		$metadata = '{"fraud_details":{"stripe_report":"fraudulent"}}';
 		$order->update_meta_data( WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME, $metadata );
 		$order->save();
