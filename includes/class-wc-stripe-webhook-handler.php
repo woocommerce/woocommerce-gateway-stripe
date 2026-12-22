@@ -3276,11 +3276,11 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 		try {
 			// Another request can pay the order, or unlink this session for a new payment attempt, between the
 			// lookup above and taking the lock. The checks below would miss that on the copy read before the lock.
-			$order = $order_helper->get_uncached_order( $order );
+			$order                = $order_helper->get_uncached_order( $order );
+			$this->resolved_order = $order;
 			if ( ! $order || $checkout_session->id !== $order_helper->get_stripe_checkout_session_id( $order ) ) {
 				return;
 			}
-			$this->resolved_order = $order;
 
 			if ( ! $this->order_uses_stripe_gateway( $order ) ) {
 				return;
