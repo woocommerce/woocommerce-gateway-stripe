@@ -2147,7 +2147,7 @@ class WC_Stripe_Order_Helper {
 	 * @param WC_Order $order The order.
 	 * @return WC_Stripe_Fraud_Risk_Result|null
 	 */
-	public function get_raw_order_transaction_fraud_and_risk_flags( $order ): ?WC_Stripe_Fraud_Risk_Result {
+	public function get_order_transaction_fraud_and_risk_flags( $order ): ?WC_Stripe_Fraud_Risk_Result {
 		if ( ! $order->meta_exists( self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME ) ) {
 			return null;
 		}

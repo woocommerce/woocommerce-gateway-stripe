@@ -925,7 +925,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		);
 		$order->save();
 
-		$this->assertNull( $this->helper->get_raw_order_transaction_fraud_and_risk_flags( $order ) );
+		$this->assertNull( $this->helper->get_order_transaction_fraud_and_risk_flags( $order ) );
 	}
 
 	public function test_get_raw_order_transaction_fraud_flags_keeps_flags_without_transaction_id(): void {
@@ -941,7 +941,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		);
 		$order->save();
 
-		$flags = $this->helper->get_raw_order_transaction_fraud_and_risk_flags( $order );
+		$flags = $this->helper->get_order_transaction_fraud_and_risk_flags( $order );
 		$this->assertSame( 'ch_failed_charge', $flags->get_charge_id() );
 		$this->assertSame( 'fraudulent', $flags->get_stripe_risk_report() );
 	}
@@ -957,7 +957,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 
 		$this->helper->set_order_transaction_fraud_flags( $order, $charge );
 
-		$flags = $this->helper->get_raw_order_transaction_fraud_and_risk_flags( wc_get_order( $order->get_id() ) );
+		$flags = $this->helper->get_order_transaction_fraud_and_risk_flags( wc_get_order( $order->get_id() ) );
 		$this->assertInstanceOf( WC_Stripe_Fraud_Risk_Result::class, $flags );
 		$this->assertSame( $charge->id, $flags->get_charge_id() );
 		$this->assertNull( $flags->get_event_api_version() );
@@ -1029,7 +1029,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		$this->helper->set_order_transaction_fraud_flags( $order, $charge );
 
 		$order = wc_get_order( $order->get_id() );
-		$flags = $this->helper->get_raw_order_transaction_fraud_and_risk_flags( $order );
+		$flags = $this->helper->get_order_transaction_fraud_and_risk_flags( $order );
 		$this->assertInstanceOf( WC_Stripe_Fraud_Risk_Result::class, $flags );
 		$this->assertSame( $charge->id, $flags->get_charge_id() );
 		$this->assertNull( $flags->get_event_api_version() );
@@ -1522,14 +1522,14 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		$this->assertSame( $previous_meta, wc_get_order( $order->get_id() )->get_meta( WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME, true ) );
 	}
 
-	public function test_get_raw_order_transaction_fraud_and_risk_flags_restores_legacy_metadata_without_charge_id(): void {
+	public function test_get_order_transaction_fraud_and_risk_flags_restores_legacy_metadata_without_charge_id(): void {
 		$order = WC_Helper_Order::create_order();
 		$order->set_transaction_id( 'ch_legacy_fraud_flags' );
 		$metadata = '{"fraud_details":{"stripe_report":"fraudulent"}}';
 		$order->update_meta_data( WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME, $metadata );
 		$order->save();
 
-		$flags = $this->helper->get_raw_order_transaction_fraud_and_risk_flags( $order );
+		$flags = $this->helper->get_order_transaction_fraud_and_risk_flags( $order );
 
 		$this->assertInstanceOf( WC_Stripe_Fraud_Risk_Result::class, $flags );
 		$this->assertFalse( $flags->has_charge_id() );
