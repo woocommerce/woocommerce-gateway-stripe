@@ -7476,6 +7476,45 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$this->assertSame( 'cus_mock', $order->get_meta( '_stripe_customer_id' ) );
 	}
 
+	public function test_whitespace_confirmation_token_preserves_original_payment(): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_status( OrderStatus::PENDING );
+		$order->set_payment_method_title( 'Original payment' );
+		$order->update_meta_data( '_stripe_intent_id', 'pi_old' );
+		$order->update_meta_data( '_stripe_source_id', 'pm_old' );
+		$order->update_meta_data( '_stripe_upe_payment_type', 'us_bank_account' );
+		$order->update_meta_data( '_stripe_customer_id', 'cus_mock' );
+		$order->save();
+
+		$_POST = [
+			'payment_method'               => 'stripe',
+			'wc-stripe-payment-method'     => '',
+			'wc-stripe-confirmation-token' => '   ',
+		];
+
+		$this->mock_gateway->method( 'get_stripe_customer_id' )->willReturn( 'cus_mock' );
+		$this->mock_gateway->expects( $this->never() )->method( 'stripe_request' );
+		$this->mock_gateway->expects( $this->never() )->method( 'get_intent_from_order' );
+		$this->mock_gateway->intent_controller->expects( $this->never() )->method( 'create_and_confirm_payment_intent' );
+		$this->mock_gateway->intent_controller->expects( $this->never() )->method( 'update_and_confirm_payment_intent' );
+		$this->mock_gateway->intent_controller->expects( $this->never() )->method( 'create_and_confirm_setup_intent' );
+
+		try {
+			$result = $this->mock_gateway->process_payment( $order->get_id() );
+		} finally {
+			$_POST = [];
+		}
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( 'failure', $result['result'] );
+		$this->assertSame( OrderStatus::FAILED, $order->get_status() );
+		$this->assertSame( 'Original payment', $order->get_payment_method_title() );
+		$this->assertSame( 'pi_old', $order->get_meta( '_stripe_intent_id' ) );
+		$this->assertSame( 'pm_old', $order->get_meta( '_stripe_source_id' ) );
+		$this->assertSame( 'us_bank_account', $order->get_meta( '_stripe_upe_payment_type' ) );
+		$this->assertSame( 'cus_mock', $order->get_meta( '_stripe_customer_id' ) );
+	}
+
 	/**
 	 * @dataProvider provide_unusable_replacement_payment_methods
 	 * @param mixed $response Stripe response for the replacement.
@@ -8696,15 +8735,18 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 * The shopper-facing message must describe the missing payment details rather than blame the
 	 * selected gateway, and must not name a cause: this guard is shared by every deferred-intent
 	 * flow, so it also fires on Stripe.js failures, element remounts and tampered requests.
+	 *
+	 * @dataProvider provide_missing_payment_details
+	 * @param string $confirmation_token Submitted confirmation token.
 	 */
-	public function test_prepare_payment_information_reports_missing_payment_details_without_naming_a_cause() {
+	public function test_prepare_payment_information_reports_missing_payment_details_without_naming_a_cause( string $confirmation_token ) {
 		$order     = WC_Helper_Order::create_order();
 		$exception = null;
 
 		$_POST = [
 			'payment_method'               => 'stripe',
 			'wc-stripe-payment-method'     => '',
-			'wc-stripe-confirmation-token' => '',
+			'wc-stripe-confirmation-token' => $confirmation_token,
 		];
 
 		$reflection = new \ReflectionClass( WC_Stripe_UPE_Payment_Gateway::class );
@@ -8725,6 +8767,13 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			'Your payment details were not submitted. Please review the checkout form and try again.',
 			$exception->getLocalizedMessage()
 		);
+	}
+
+	public function provide_missing_payment_details(): array {
+		return [
+			'empty token'      => [ '' ],
+			'whitespace token' => [ '   ' ],
+		];
 	}
 
 	/**
