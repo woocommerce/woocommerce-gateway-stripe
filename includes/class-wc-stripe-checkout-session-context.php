@@ -295,6 +295,7 @@ class WC_Stripe_Checkout_Session_Context {
 	/**
 	 * Preflight and final validation must agree on which Session totals can pay the order.
 	 *
+	 * @since x.x.x
 	 * @param array     $context Stored context.
 	 * @param int|float $order_amount Order amount in Stripe minor units.
 	 * @param string    $order_currency Order currency.
