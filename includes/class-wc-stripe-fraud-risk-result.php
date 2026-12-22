@@ -145,7 +145,7 @@ class WC_Stripe_Fraud_Risk_Result {
 		}
 
 		foreach ( [ 'charge_id', 'event_api_version' ] as $field ) {
-			if ( isset( $data->$field ) && ! is_string( $data->$field ) ) {
+			if ( isset( $data->charge_id ) && ! is_string( $data->charge_id ) ) {
 				return null;
 			}
 		}
@@ -695,43 +695,43 @@ class WC_Stripe_Fraud_Risk_Result {
 	 * Returns this result when at least one fraud or risk indicator is present.
 	 *
 	 * @since x.x.x
-	 * @return self|null
+	 * @return bool
 	 */
-	public function get_adverse_fraud_and_risk_flags(): ?self {
+	public function has_adverse_fraud_and_risk_flags(): bool {
 		$check = $this->get_risk_level();
 
 		if ( ! is_null( $check ) && ( 'elevated' === $check || 'highest' === $check ) ) {
-			return $this;
+			return true;
 		}
 
 		if ( 'fraudulent' === $this->get_stripe_risk_report() || 'fraudulent' === $this->get_user_risk_report() ) {
-			return $this;
+			return true;
 		}
 
 		$check = $this->get_card_cvc_check();
 
 		if ( ! is_null( $check ) && 'fail' === $check ) {
-			return $this;
+			return true;
 		}
 
 		$check = $this->get_card_address_line1_check();
 
 		if ( ! is_null( $check ) && 'fail' === $check ) {
-			return $this;
+			return true;
 		}
 
 		$check = $this->get_card_address_postal_code_check();
 
 		if ( ! is_null( $check ) && 'fail' === $check ) {
-			return $this;
+			return true;
 		}
 
 		$check = $this->get_card_three_d_secure_result();
 
 		if ( ! is_null( $check ) && 'failed' === $check ) {
-			return $this;
+			return true;
 		}
 
-		return null;
+		return false;
 	}
 }

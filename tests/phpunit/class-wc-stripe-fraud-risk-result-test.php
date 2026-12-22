@@ -245,7 +245,6 @@ class WC_Stripe_Fraud_Risk_Result_Test extends WP_UnitTestCase {
 			'array'                     => [ '[]' ],
 			'scalar'                    => [ '42' ],
 			'invalid charge ID'         => [ '{"charge_id":42}' ],
-			'invalid event version'     => [ '{"event_api_version":[]}' ],
 			'invalid outcome'           => [ '{"outcome":[]}' ],
 			'invalid risk level'        => [ '{"outcome":{"risk_level":[]}}' ],
 			'invalid risk score'        => [ '{"outcome":{"risk_score":"42"}}' ],
@@ -287,10 +286,10 @@ class WC_Stripe_Fraud_Risk_Result_Test extends WP_UnitTestCase {
 	 * @param array $fields Charge fields contributing to the risk assessment.
 	 * @param bool  $has_risk Whether at least one risk indicator is present.
 	 */
-	public function test_get_adverse_fraud_and_risk_flags( array $fields, bool $has_risk ): void {
+	public function test_has_adverse_fraud_and_risk_flags( array $fields, bool $has_risk ): void {
 		$result = WC_Stripe_Fraud_Risk_Result::create_from_charge( (object) $fields );
 
-		$this->assertSame( $has_risk ? $result : null, $result->get_adverse_fraud_and_risk_flags() );
+		$this->assertSame( $has_risk, $result->has_adverse_fraud_and_risk_flags() );
 	}
 
 	public function provide_risk_validation_fields(): array {

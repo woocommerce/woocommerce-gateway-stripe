@@ -1105,7 +1105,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 			return;
 		}
 
-		if ( null === $fraud_flags->get_adverse_fraud_and_risk_flags() ) {
+		if ( ! $fraud_flags->has_adverse_fraud_and_risk_flags() ) {
 			return;
 		}
 
@@ -1148,7 +1148,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 		 */
 		$fraud_flags = WC_Stripe_Order_Helper::get_instance()->get_raw_order_transaction_fraud_and_risk_flags( $order );
 
-		if ( null === $fraud_flags || null === $fraud_flags->get_adverse_fraud_and_risk_flags() ) {
+		if ( null === $fraud_flags || ! $fraud_flags->has_adverse_fraud_and_risk_flags() ) {
 			return;
 		}
 

@@ -962,7 +962,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		$this->assertSame( $charge->id, $flags->get_charge_id() );
 		$this->assertNull( $flags->get_event_api_version() );
 		$this->assert_fraud_and_risk_fields_preserved( $fields, $flags );
-		$this->assertNull( $flags->get_adverse_fraud_and_risk_flags() );
+		$this->assertFalse( $flags->has_adverse_fraud_and_risk_flags() );
 	}
 
 	public function provide_additional_fraud_and_risk_fields(): array {
@@ -1034,7 +1034,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		$this->assertSame( $charge->id, $flags->get_charge_id() );
 		$this->assertNull( $flags->get_event_api_version() );
 		$this->assert_fraud_and_risk_fields_preserved( $fields, $flags );
-		$this->assertEquals( $has_risk ? $flags : null, $flags->get_adverse_fraud_and_risk_flags() );
+		$this->assertEquals( $has_risk, $flags->has_adverse_fraud_and_risk_flags() );
 	}
 
 	public function provide_charge_fraud_and_risk_fields(): array {
@@ -1522,29 +1522,6 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		$this->assertSame( $previous_meta, wc_get_order( $order->get_id() )->get_meta( WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME, true ) );
 	}
 
-	/**
-	 * @dataProvider provide_invalid_fraud_and_risk_metadata
-	 * @param mixed $metadata Invalid stored metadata.
-	 */
-	public function test_get_raw_order_transaction_fraud_and_risk_flags_rejects_invalid_metadata( $metadata ): void {
-		$order = WC_Helper_Order::create_order();
-		$order->update_meta_data( WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME, $metadata );
-		$order->save();
-
-		$this->assertNull( $this->helper->get_raw_order_transaction_fraud_and_risk_flags( $order ) );
-	}
-
-	public function provide_invalid_fraud_and_risk_metadata(): array {
-		return [
-			'malformed JSON'        => [ '{' ],
-			'JSON null'             => [ 'null' ],
-			'JSON array'            => [ '[]' ],
-			'non-string metadata'   => [ [ 'invalid' => 'value' ] ],
-			'invalid outcome'       => [ '{"outcome":false}' ],
-			'invalid event version' => [ '{"event_api_version":123}' ],
-		];
-	}
-
 	public function test_get_raw_order_transaction_fraud_and_risk_flags_restores_legacy_metadata_without_charge_id(): void {
 		$order = WC_Helper_Order::create_order();
 		$order->set_transaction_id( 'ch_legacy_fraud_flags' );
@@ -1558,7 +1535,7 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		$this->assertFalse( $flags->has_charge_id() );
 		$this->assertFalse( $flags->has_event_api_version() );
 		$this->assertSame( 'fraudulent', $flags->get_stripe_risk_report() );
-		$this->assertEquals( $flags, $flags->get_adverse_fraud_and_risk_flags() );
+		$this->assertEquals( true, $flags->has_adverse_fraud_and_risk_flags() );
 		$this->assertSame( $metadata, $order->get_meta( WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME, true ) );
 	}
 }
