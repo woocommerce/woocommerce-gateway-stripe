@@ -3525,7 +3525,14 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 		}
 
 		if ( ! $order ) {
-			WC_Stripe_Logger::warning( 'Could not find order via charge or PaymentIntent ID: ' . $charge_id );
+			WC_Stripe_Logger::warning(
+				'Could not find order via charge or PaymentIntent ID: ' . $charge_id,
+				[
+					'charge_id'         => $charge_id,
+					'payment_intent_id' => is_string( $intent_id ) ? $intent_id : null,
+					'event_id'          => is_string( $notification->id ?? null ) ? $notification->id : null,
+				]
+			);
 			return;
 		}
 
