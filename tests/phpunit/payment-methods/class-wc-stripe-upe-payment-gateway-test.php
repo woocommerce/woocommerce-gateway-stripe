@@ -9125,6 +9125,62 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
+	 * Theme and page-builder checkouts can render the payment form without `woocommerce_before_checkout_form`.
+	 *
+	 * @since x.x.x
+	 * @dataProvider provide_checkout_renderers_without_form_hook
+	 * @param string $renderer What the layout renders.
+	 * @return void
+	 */
+	public function test_payment_scripts_load_without_checkout_form_hook( string $renderer ): void {
+		$original_actions = $GLOBALS['wp_actions'];
+		unset(
+			$GLOBALS['wp_actions']['woocommerce_before_checkout_form'],
+			$GLOBALS['wp_actions']['woocommerce_review_order_before_payment'],
+			$GLOBALS['wp_actions']['wc_stripe_payment_fields_stripe']
+		);
+		add_filter( 'woocommerce_is_checkout', '__return_true' );
+
+		$gateway = $this->getMockBuilder( WC_Stripe_UPE_Payment_Gateway::class )
+			->onlyMethods( [ 'javascript_params', 'should_skip_full_payment_scripts' ] )
+			->getMock();
+		$gateway->method( 'javascript_params' )->willReturn( [ 'key' => 'pk_test_example' ] );
+		$gateway->method( 'should_skip_full_payment_scripts' )->willReturn( false );
+		$gateway->enabled = 'yes';
+		$this->clean_up_scripts( [ 'stripe', 'wc-stripe-upe-classic', 'wc-stripe-checkout-settings' ], [ 'stripelink_styles', 'wc-stripe-upe-classic' ] );
+
+		try {
+			ob_start();
+			if ( 'payment section' === $renderer ) {
+				woocommerce_checkout_payment();
+			} elseif ( 'payment fields' === $renderer ) {
+				( new WC_Stripe_UPE_Payment_Gateway() )->payment_fields();
+			}
+			ob_end_clean();
+
+			$gateway->payment_scripts();
+
+			$this->assertSame( 'nothing' !== $renderer, wp_script_is( 'wc-stripe-upe-classic', 'enqueued' ) );
+		} finally {
+			$GLOBALS['wp_actions'] = $original_actions; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restore the render signals.
+			remove_filter( 'woocommerce_is_checkout', '__return_true' );
+			$this->clean_up_scripts( [ 'stripe', 'wc-stripe-upe-classic', 'wc-stripe-checkout-settings' ], [ 'stripelink_styles', 'wc-stripe-upe-classic' ] );
+		}
+	}
+
+	/**
+	 * @since x.x.x
+	 * @return array
+	 */
+	public function provide_checkout_renderers_without_form_hook(): array {
+		return [
+			'payment section'  => [ 'payment section' ],
+			'payment fields'   => [ 'payment fields' ],
+			'no checkout form' => [ 'nothing' ],
+		];
+	}
+
+	/**
 	 * Settings must survive layout gating, including filters used by extensions on Blocks pages.
 	 *
 	 * @since x.x.x
