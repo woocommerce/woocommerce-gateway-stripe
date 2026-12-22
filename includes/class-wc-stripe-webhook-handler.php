@@ -253,6 +253,13 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 				]
 			);
 
+			// Both modes share this URL, but inactive-mode events must not affect the active connection's health.
+			$is_inactive_mode_event = is_bool( $event->livemode ?? null ) && WC_Stripe_Mode::is_live() !== $event->livemode;
+			if ( $is_inactive_mode_event ) {
+				status_header( 204 );
+				exit;
+			}
+
 			WC_Stripe_Webhook_State::set_last_webhook_failure_at( time() );
 
 			if ( WC_Stripe_Webhook_State::VALIDATION_FAILED_SIGNATURE_MISMATCH === $validation_result && $this->has_duplicate_webhooks_setup() ) {
@@ -266,10 +273,8 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 
 			WC_Stripe_Webhook_State::set_last_error_reason( $validation_result );
 
-			// A webhook endpoint must return a 2xx HTTP status code to prevent future webhook
-			// delivery failures.
-			// @see https://docs.stripe.com/webhooks#acknowledge-events-immediately
-			status_header( 204 );
+			// A successful response would stop Stripe from retrying a rejected event.
+			status_header( 400 );
 			exit;
 		}
 

@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   review:
-    uses: woocommerce/.github/.github/workflows/ai-code-review.yml@e862b6fe5c0c04e3040611cd9b41b407b2deed24 # shared @ 2026-11-18
+    uses: woocommerce/.github/.github/workflows/ai-code-review.yml@60b8aca00c1c94c5fbd495503bcdec3c11cf1859 # shared @ 2026-11-18
     secrets:
       AI_CODE_REVIEW_ANTHROPIC_API_KEY: ${{ secrets.AI_CODE_REVIEW_ANTHROPIC_API_KEY }}
       AI_REVIEW_TELEMETRY_TOKEN: ${{ secrets.AI_REVIEW_TELEMETRY_TOKEN }}
