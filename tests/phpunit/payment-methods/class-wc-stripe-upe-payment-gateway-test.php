@@ -54,6 +54,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 * Base template for Stripe card payment method.
 	 */
 	const MOCK_CARD_PAYMENT_METHOD_TEMPLATE = [
+		'id'                            => 'pm_mock',
 		'type'                          => WC_Stripe_Payment_Methods::CARD,
 		WC_Stripe_Payment_Methods::CARD => [
 			'brand'     => 'visa',
@@ -7151,7 +7152,9 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			'payment_method'           => 'stripe',
 			'wc-stripe-payment-method' => 'pm_mock',
 		];
-		if ( 'payment_method' !== $flow ) {
+		if ( 'saved_payment_method' === $flow ) {
+			$this->set_postvars_for_saved_payment_method();
+		} elseif ( 'payment_method' !== $flow ) {
 			$_POST['wc-stripe-payment-method']     = '';
 			$_POST['wc-stripe-confirmation-token'] = 'ctoken_mock';
 		}
@@ -7305,6 +7308,186 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$this->assertSame( 'cus_mock', $order->get_meta( '_stripe_customer_id' ) );
 	}
 
+	/**
+	 * @dataProvider provide_unusable_replacement_payment_methods
+	 * @param mixed $response Stripe response for the replacement.
+	 * @param bool $saved Whether the shopper selected a saved method.
+	 */
+	public function test_unusable_replacement_payment_method_preserves_original( $response, bool $saved ): void {
+		if ( $saved ) {
+			$this->set_postvars_for_saved_payment_method();
+		} else {
+			$_POST = [
+				'payment_method'           => 'stripe',
+				'wc-stripe-payment-method' => 'pm_mock',
+			];
+		}
+		$order = WC_Helper_Order::create_order();
+		$order->set_status( OrderStatus::PENDING );
+		$order->set_payment_method_title( 'Original payment' );
+		$order->update_meta_data( '_stripe_intent_id', 'pi_old' );
+		$order->update_meta_data( '_stripe_source_id', 'pm_old' );
+		$order->update_meta_data( '_stripe_upe_payment_type', 'us_bank_account' );
+		$order->update_meta_data( '_stripe_customer_id', 'cus_mock' );
+		$order->save();
+
+		$this->mock_gateway->method( 'get_stripe_customer_id' )->willReturn( 'cus_mock' );
+		$this->mock_gateway->expects( $this->once() )->method( 'stripe_request' )
+			->with( 'payment_methods/pm_mock' )->willReturn( $response );
+		$this->mock_gateway->expects( $this->never() )->method( 'get_intent_from_order' );
+		$this->mock_gateway->expects( $this->never() )->method( 'update_saved_payment_method_address' );
+		$this->mock_gateway->intent_controller->expects( $this->never() )->method( 'create_and_confirm_payment_intent' );
+		$this->mock_gateway->intent_controller->expects( $this->never() )->method( 'update_and_confirm_payment_intent' );
+		$this->mock_gateway->intent_controller->expects( $this->never() )->method( 'create_and_confirm_setup_intent' );
+
+		WC_Stripe_Order_Helper::set_instance( new WC_Stripe_Order_Helper() );
+		try {
+			$result = $this->mock_gateway->process_payment( $order->get_id() );
+		} finally {
+			$_POST = [];
+		}
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( 'failure', $result['result'] );
+		$this->assertSame( OrderStatus::PENDING, $order->get_status() );
+		$this->assertSame( 'Original payment', $order->get_payment_method_title() );
+		$this->assertSame( 'pi_old', $order->get_meta( '_stripe_intent_id' ) );
+		$this->assertSame( 'pm_old', $order->get_meta( '_stripe_source_id' ) );
+		$this->assertSame( 'us_bank_account', $order->get_meta( '_stripe_upe_payment_type' ) );
+		$this->assertSame( 'cus_mock', $order->get_meta( '_stripe_customer_id' ) );
+		$this->assertEmpty( WC_Stripe_Order_Helper::get_instance()->get_order_existing_payment_lock( $order ) );
+		$this->assertFalse( get_option( $this->get_payment_method_lock_option_name( 'pm_mock' ), false ) );
+	}
+
+	public function provide_unusable_replacement_payment_methods(): array {
+		$responses = [
+			'error'          => (object) [ 'error' => (object) [ 'code' => 'resource_missing' ] ],
+			'null'           => null,
+			'WP_Error'       => new WP_Error( 'http_request_failed', 'Unavailable' ),
+			'array'          => [
+				'id'   => 'pm_mock',
+				'type' => 'card',
+			],
+			'string'         => 'unavailable',
+			'missing ID'     => (object) [ 'type' => 'card' ],
+			'wrong ID'       => (object) [
+				'id'   => 'pm_other',
+				'type' => 'card',
+			],
+			'missing type'   => (object) [ 'id' => 'pm_mock' ],
+			'empty type'     => (object) [
+				'id'   => 'pm_mock',
+				'type' => '',
+			],
+			'nonstring type' => (object) [
+				'id'   => 'pm_mock',
+				'type' => [ 'card' ],
+			],
+			'false error'    => (object) [
+				'id'    => 'pm_mock',
+				'type'  => 'card',
+				'error' => false,
+			],
+		];
+		$cases     = [];
+		foreach ( $responses as $name => $response ) {
+			$cases[ 'new ' . $name ]   = [ $response, false ];
+			$cases[ 'saved ' . $name ] = [ $response, true ];
+		}
+		return $cases;
+	}
+
+	/**
+	 * @dataProvider provide_replacement_validation_exclusions
+	 * @param string $payment_method_id Selected identifier.
+	 * @param bool $stored_intent Whether an earlier intent is associated.
+	 * @param bool $payment_needed Whether this order needs a payment.
+	 */
+	public function test_replacement_validation_preserves_existing_flows( string $payment_method_id, bool $stored_intent, bool $payment_needed ): void {
+		$_POST = [
+			'payment_method'           => 'stripe',
+			'wc-stripe-payment-method' => $payment_method_id,
+		];
+		$order = WC_Helper_Order::create_order();
+		$order->set_status( OrderStatus::PENDING );
+		if ( ! $payment_needed ) {
+			$order->set_total( 0 );
+		}
+		if ( $stored_intent ) {
+			$order->update_meta_data( '_stripe_intent_id', 'pi_old' );
+		}
+		$order->save();
+		$this->mock_gateway->method( 'get_stripe_customer_id' )->willReturn( 'cus_mock' );
+		$this->mock_gateway->method( 'get_intent_from_order' )->willReturn( false );
+		$this->mock_gateway->method( 'stripe_request' )->willReturnCallback(
+			function ( $path ) use ( $payment_method_id ) {
+				if ( 'payment_methods/' . $payment_method_id === $path ) {
+					return (object) [ 'error' => (object) [ 'code' => 'resource_missing' ] ];
+				}
+				$this->assertSame( 'payment_intents/pi_old', $path );
+				return (object) [
+					'id'     => 'pi_old',
+					'status' => 'canceled',
+				];
+			}
+		);
+		$intent = $this->array_to_object(
+			array_merge(
+				self::MOCK_CARD_PAYMENT_INTENT_TEMPLATE,
+				[
+					'id'             => 'pi_new',
+					'status'         => 'requires_action',
+					'payment_method' => $payment_method_id,
+				]
+			)
+		);
+		$this->mock_gateway->intent_controller->expects( $payment_needed ? $this->once() : $this->never() )
+			->method( 'create_and_confirm_payment_intent' )->willReturn( $intent );
+		$this->mock_gateway->intent_controller->expects( $payment_needed ? $this->never() : $this->once() )
+			->method( 'create_and_confirm_setup_intent' )->willReturn( (object) array_merge( self::MOCK_CARD_SETUP_INTENT_TEMPLATE, [ 'id' => 'seti_new' ] ) );
+		$this->mock_gateway->intent_controller->expects( $this->never() )->method( 'update_and_confirm_payment_intent' );
+
+		// Source preparation uses its own endpoint; the redundant PaymentMethods lookup above fails.
+		$source_prepared    = false;
+		$preparation_filter = function ( $response, $args, $url ) use ( $payment_method_id, &$source_prepared ) {
+			if ( WC_Stripe_API::ENDPOINT . 'sources/src_mock' === $url ) {
+				$source_prepared = true;
+				return [
+					'response' => [ 'code' => 200 ],
+					'body'     => wp_json_encode(
+						array_merge(
+							self::MOCK_CARD_PAYMENT_METHOD_TEMPLATE,
+							[
+								'id'     => $payment_method_id,
+								'object' => 'source',
+							]
+						)
+					),
+				];
+			}
+			return $response;
+		};
+		add_filter( 'pre_http_request', $preparation_filter, 10, 3 );
+		WC_Stripe_Order_Helper::set_instance( new WC_Stripe_Order_Helper() );
+		try {
+			$result = $this->mock_gateway->process_payment( $order->get_id() );
+		} finally {
+			remove_filter( 'pre_http_request', $preparation_filter );
+			$_POST = [];
+		}
+		$this->assertSame( 'src_mock' === $payment_method_id, $source_prepared );
+		$this->assertSame( 'success', $result['result'] );
+		$this->assertEmpty( WC_Stripe_Order_Helper::get_instance()->get_order_existing_payment_lock( wc_get_order( $order->get_id() ) ) );
+	}
+
+	public function provide_replacement_validation_exclusions(): array {
+		return [
+			'first attempt' => [ 'pm_mock', false, true ],
+			'zero cost'     => [ 'pm_mock', true, false ],
+			'legacy source' => [ 'src_mock', true, true ],
+			'legacy card'   => [ 'card_mock', true, true ],
+		];
+	}
+
 	public function provide_invalid_replacement_payments(): array {
 		return [
 			'prepaid card'   => [ 'prepaid' ],
@@ -7318,6 +7501,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			'unconfirmed retry'                                   => [ 'requires_confirmation', 'success' ],
 			'ACH to card retry'                                   => [ 'requires_action', 'success', 'payment_method', 'us_bank_account' ],
 			'confirmation token retry'                            => [ 'requires_action', 'success', 'confirmation_token' ],
+			'saved method retry'                                  => [ 'requires_action', 'success', 'saved_payment_method' ],
 			'DPM retry'                                           => [ 'requires_action', 'success', 'dpm' ],
 			'compatible declined intent'                          => [ 'requires_payment_method', 'reuse' ],
 			'missing intent'                                      => [ 'requires_action', 'lookup_missing' ],
