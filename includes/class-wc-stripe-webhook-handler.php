@@ -3395,13 +3395,11 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 
 			case 'charge.succeeded':
 				$this->process_webhook_charge_succeeded( $notification );
-				$this->process_charge_fraud_and_risk_flags( $notification );
 				break;
 
 			case 'charge.failed':
 			case 'charge.expired':
 				$this->process_webhook_charge_failed( $notification );
-				$this->process_charge_fraud_and_risk_flags( $notification );
 				break;
 
 			case 'charge.captured':
@@ -3452,6 +3450,11 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 			case 'checkout.session.async_payment_failed':
 				$checkout_session_deferred = $this->process_checkout_session_failure( $notification );
 				break;
+		}
+
+		// Process fraud and risk flags for all notifications containing charge objects
+		if ( 'charge' === ( $notification->data->object->object ?? null ) ) {
+			$this->process_charge_fraud_and_risk_flags( $notification );
 		}
 
 		// payment_intent.succeeded and payment_intent.amount_capturable_updated are always deferred via
