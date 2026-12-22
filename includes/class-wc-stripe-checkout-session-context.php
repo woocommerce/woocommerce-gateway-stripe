@@ -337,6 +337,8 @@ class WC_Stripe_Checkout_Session_Context {
 	 * @throws Exception When the context is missing, owned by another browser session, or linked to another order.
 	 */
 	private static function get_owned_context_for_order( string $session_id, WC_Order $order ): array {
+		// A preflight read can precede another request's update or order association.
+		WC_Stripe_Database_Cache::invalidate_runtime_cache( self::get_context_cache_key( $session_id ) );
 		$context = self::get_context( $session_id );
 		if ( empty( $context ) ) {
 			throw new Exception( self::get_unavailable_message() ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped

@@ -3522,6 +3522,14 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			$this->store_checkout_session_context_for_order( $session_id, $order, $scenario['context'] ?? [] );
 		}
 
+		$context_option = WC_Stripe_Database_Cache::CACHE_KEY_PREFIX . ( WC_Stripe_Mode::is_test() ? 'test_' : 'live_' )
+			. WC_Stripe_Test_Helper::get_class_const_value( WC_Stripe_Checkout_Session_Context::class, 'CONTEXT_CACHE_PREFIX', 'string' ) . md5( $session_id );
+		if ( isset( $scenario['persisted_context']['order_id'] ) ) {
+			$other_order                               = WC_Helper_Order::create_order();
+			$scenario['persisted_context']['order_id'] = $other_order->get_id();
+		}
+		get_option( $context_option );
+
 		list( $amount, , , $currency ) = $this->get_order_details( $order );
 
 		$intent = null === $intent_status ? false : $this->array_to_object(
@@ -3578,7 +3586,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			);
 
 		$this->mock_gateway->method( 'stripe_request' )->willReturnCallback(
-			function ( $path, $params = null ) use ( $session_id, $intent, $cancel_succeeds, $scenario, &$cancel_calls, &$intent_lookups, &$session_lookups ) {
+			function ( $path, $params = null ) use ( $session_id, $intent, $cancel_succeeds, $scenario, $context_option, &$cancel_calls, &$intent_lookups, &$session_lookups ) {
 				if ( 'checkout/sessions/' . $session_id === $path ) {
 					++$session_lookups;
 					if ( 1 === $session_lookups && array_key_exists( 'ownership', $scenario ) ) {
@@ -3608,6 +3616,22 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 				}
 				if ( ! empty( $scenario['remove_context'] ) ) {
 					WC_Stripe_Checkout_Session_Context::delete_context( $session_id );
+				}
+				if ( array_key_exists( 'persisted_context', $scenario ) ) {
+					global $wpdb;
+					$stored = get_option( $context_option );
+					if ( null === $scenario['persisted_context'] ) {
+						$wpdb->delete( $wpdb->options, [ 'option_name' => $context_option ] );
+					} else {
+						$stored['data'] = array_merge( $stored['data'], $scenario['persisted_context'] );
+						// Another request changes only persistence; this request still holds its preflight snapshot.
+						$wpdb->update( $wpdb->options, [ 'option_value' => maybe_serialize( $stored ) ], [ 'option_name' => $context_option ] );
+						if ( isset( $scenario['persisted_context']['order_id'] ) ) {
+							$other_order = wc_get_order( $scenario['persisted_context']['order_id'] );
+							WC_Stripe_Order_Helper::get_instance()->update_stripe_checkout_session_id( $other_order, $session_id );
+							$other_order->save();
+						}
+					}
 				}
 				if ( ! $cancel_succeeds ) {
 					return (object) [ 'error' => (object) [ 'message' => 'Cancellation failed' ] ];
@@ -3649,6 +3673,16 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			$mismatch_detected = WC_Stripe_Checkout_Session_Context::was_amount_mismatch_detected();
 			$remaining_context = WC_Stripe_Checkout_Session_Context::get_context( $session_id );
 			$errors            = wc_get_notices( 'error' );
+			if ( array_key_exists( 'persisted_context', $scenario ) ) {
+				$lock_prefix = WC_Stripe_Test_Helper::get_class_const_value( WC_Stripe_Checkout_Session_Context::class, 'MUTATION_LOCK_OPTION_PREFIX', 'string' );
+				$this->assertFalse( get_option( $lock_prefix . md5( $session_id ), false ) );
+				$this->assertFalse( $expire_requested );
+				$this->assertSame( $scenario['cancel_status'] ?? 'canceled', $intent->status );
+				if ( isset( $scenario['persisted_context']['order_id'] ) ) {
+					$this->assertSame( $scenario['persisted_context']['order_id'], $remaining_context['order_id'] );
+					$this->assertSame( $session_id, WC_Stripe_Order_Helper::get_instance()->get_stripe_checkout_session_id( wc_get_order( $scenario['persisted_context']['order_id'] ) ) );
+				}
+			}
 		} finally {
 			remove_filter( 'pre_http_request', $pre_http_filter );
 			WC_Stripe_Checkout_Session_Context::delete_context( $session_id );
@@ -4021,6 +4055,90 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 				[
 					'context'  => [ 'amount' => 1 ],
 					'mismatch' => true,
+				],
+			],
+			'persisted Session amount changed'                  => [
+				1,
+				1,
+				'requires_action',
+				true,
+				true,
+				'failure',
+				false,
+				false,
+				OrderStatus::PENDING,
+				[],
+				false,
+				false,
+				true,
+				false,
+				[
+					'persisted_context' => [ 'amount' => 1 ],
+					'mismatch'          => true,
+				],
+			],
+			'persisted Session currency changed'                => [
+				1,
+				1,
+				'requires_action',
+				true,
+				true,
+				'failure',
+				false,
+				false,
+				OrderStatus::PENDING,
+				[],
+				false,
+				false,
+				true,
+				false,
+				[
+					'persisted_context' => [ 'currency' => 'xyz' ],
+					'mismatch'          => true,
+				],
+			],
+			'persisted Session owner changed'                   => [
+				1,
+				1,
+				'requires_action',
+				true,
+				true,
+				'failure',
+				false,
+				false,
+				OrderStatus::PENDING,
+				[],
+				false,
+				false,
+				true,
+				false,
+				[
+					'persisted_context' => [
+						'owner_key'  => 'other',
+						'owner_keys' => [ 'other' ],
+					],
+				],
+			],
+			'persisted Session linked elsewhere'                => [ 1, 1, 'requires_action', true, true, 'failure', false, false, OrderStatus::PENDING, [], false, false, true, false, [ 'persisted_context' => [ 'order_id' => -1 ] ] ],
+			'persisted Session deleted'                         => [ 1, 1, 'requires_action', true, true, 'failure', false, false, OrderStatus::PENDING, [], false, false, true, false, [ 'persisted_context' => null ] ],
+			'paid intent cannot expire reassigned Session'      => [
+				2,
+				1,
+				'requires_action',
+				true,
+				true,
+				'failure',
+				false,
+				false,
+				OrderStatus::PENDING,
+				[],
+				false,
+				false,
+				false,
+				false,
+				[
+					'persisted_context' => [ 'order_id' => -1 ],
+					'cancel_status'     => 'succeeded',
 				],
 			],
 			'final validation rejects changed context'          => [ 1, 1, 'requires_action', true, true, 'failure', false, false, OrderStatus::PENDING, [], false, false, true, false, [ 'remove_context' => true ] ],
