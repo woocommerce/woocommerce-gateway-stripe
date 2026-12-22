@@ -556,7 +556,7 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 		$logger           = $this->createMock( WC_Logger::class );
 		$logger->method( 'debug' )->willReturnCallback(
 			function ( $message, $context ) use ( &$logged_responses ) {
-				if ( 0 === strpos( $message, 'Stripe API response:' ) ) {
+				if ( 1 === preg_match( '/\A[a-f0-9-]+-\d{4,} Stripe API response:/', $message ) ) {
 					$logged_responses[] = $context;
 				}
 			}
@@ -812,6 +812,7 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 		foreach ( [ 'debug', 'error' ] as $level ) {
 			$logger->method( $level )->willReturnCallback(
 				function ( $message, $context ) use ( &$logged, $level ) {
+					$message                      = preg_replace( '/\A[a-f0-9-]+-\d{4,} /', '', $message );
 					$logged[ "$level: $message" ] = $context;
 				}
 			);
@@ -901,7 +902,7 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 		$logger           = $this->createMock( WC_Logger::class );
 		$logger->method( 'debug' )->willReturnCallback(
 			function ( $message, $context ) use ( &$logged_request ) {
-				if ( 'Stripe API request: POST payment_methods' === $message ) {
+				if ( 1 === preg_match( '/\A[a-f0-9-]+-\d{4,} Stripe API request: POST payment_methods\z/', $message ) ) {
 					$logged_request = $context['request'];
 				}
 			}
@@ -934,7 +935,7 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 		$logger           = $this->createMock( WC_Logger::class );
 		$logger->method( 'debug' )->willReturnCallback(
 			function ( $message, $context ) use ( &$logged_request ) {
-				if ( 'Stripe API request: POST payment_methods' === $message ) {
+				if ( 1 === preg_match( '/\A[a-f0-9-]+-\d{4,} Stripe API request: POST payment_methods\z/', $message ) ) {
 					$logged_request = $context['request'];
 				}
 			}
@@ -1077,7 +1078,7 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 		$mock_logger->expects( $this->once() )
 			->method( 'error' )
 			->with(
-				$this->stringStartsWith( "Stripe API error: $method $api" ),
+				$this->matchesRegularExpression( '/\A[a-f0-9-]+-\d{4,} ' . preg_quote( "Stripe API error: $method $api", '/' ) . '(?:; Possible DNS resolution problem for api\.stripe\.com)?\z/' ),
 				$this->callback( $expected_data_keys_callback )
 			);
 
@@ -1650,7 +1651,7 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 		$mock_logger->expects( $this->once() )
 			->method( 'warning' )
 			->with(
-				'Platform fee fields removed from Stripe API request',
+				$this->matchesRegularExpression( '/\A[a-f0-9-]+-\d{4,} Platform fee fields removed from Stripe API request\z/' ),
 				$this->callback(
 					function ( $context ) use ( $expected_removed_fields ) {
 						$this->assertSame( 'payment_intents/pi_123', $context['api'] ?? null );
