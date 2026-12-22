@@ -262,8 +262,6 @@ class WC_Stripe_Logger_Test extends WP_UnitTestCase {
 	 * @dataProvider provide_credential_masks
 	 */
 	public function test_credential_mask_compatibility( string $value, string $expected ) {
-		$this->assertSame( $expected, WC_Stripe_Logger::redact_string( $value ) );
-
 		$context = [
 			'code'          => $value,
 			'state'         => $value,

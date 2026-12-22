@@ -236,11 +236,22 @@ class WC_Stripe_Logger {
 	 * @since x.x.x
 	 *
 	 * @param mixed $data The value to redact for logging.
+	 * @return mixed
+	 */
+	public static function redact_sensitive_data( $data ) {
+		return self::redact_data( $data, 0 );
+	}
+
+	/**
+	 * Bounds recursion because extension-provided log data can contain cycles.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param mixed $data The value to redact for logging.
 	 * @param int   $depth Current nesting depth.
 	 * @return mixed
 	 */
-	public static function redact_sensitive_data( $data, int $depth = 0 ) {
-		// Log contexts can contain cyclic objects or arrays supplied by extensions.
+	private static function redact_data( $data, int $depth ) {
 		if ( $depth >= 20 ) {
 			return '[REDACTED]';
 		}
@@ -322,7 +333,7 @@ class WC_Stripe_Logger {
 				} elseif ( in_array( $field, $sensitive_keys, true ) && is_string( $value ) && ! empty( $value ) ) {
 					$redacted[ $key ] = self::redact_string( $value );
 				} else {
-					$redacted[ $key ] = self::redact_sensitive_data( $value, $depth + 1 );
+					$redacted[ $key ] = self::redact_data( $value, $depth + 1 );
 					// Scope these names to card data so unrelated numeric diagnostics remain useful.
 					if ( is_array( $redacted[ $key ] ) && is_string( $field ) && preg_match( '/(?:^card|\[card\])$/', $field ) ) {
 						foreach ( $redacted[ $key ] as $card_key => $card_value ) {
@@ -386,7 +397,7 @@ class WC_Stripe_Logger {
 	 * @param string $string The string to redact.
 	 * @return string
 	 */
-	public static function redact_string( $string ) {
+	private static function redact_string( $string ) {
 		$len = strlen( $string );
 		if ( $len > 15 ) {
 			return substr( $string, 0, 8 ) . '...' . substr( $string, -6 );
