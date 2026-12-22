@@ -73,8 +73,8 @@ class WC_Stripe_Fraud_Risk_Result {
 		$result                    = new self();
 		$result->charge_id         = (string) ( $charge->id ?? '' );
 		$result->event_api_version = $event_api_version;
-		$result->fraud_details     = is_object( $fraud_details ) ? $fraud_details : null;
-		$result->review            = ( is_string( $review ) || is_object( $review ) ) ? $review : null;
+		$result->fraud_details     = is_object( $fraud_details ) ? $fraud_details : null; // @phpstan-ignore assign.propertyType (Stripe JSON fraud details decode as stdClass.)
+		$result->review            = ( is_string( $review ) || is_object( $review ) ) ? $review : null; // @phpstan-ignore assign.propertyType (Expanded Stripe JSON reviews decode as stdClass.)
 
 		$outcome = $charge->outcome ?? null;
 		if ( is_object( $outcome ) ) {
