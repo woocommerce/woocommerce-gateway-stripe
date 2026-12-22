@@ -172,7 +172,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 * Constructor.
 	 *
 	 * @since 4.0.0
-	 * @since x.x.x Added the $event_reconciler parameter.
+	 * @since 11.3.0 Added the $event_reconciler parameter.
 	 * @version 5.0.0
 	 *
 	 * @param WC_Stripe_Event_Reconciler|null $event_reconciler Event reconciler. Defaults to a new instance.
@@ -253,6 +253,13 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 				]
 			);
 
+			// Both modes share this URL, but inactive-mode events must not affect the active connection's health.
+			$is_inactive_mode_event = is_bool( $event->livemode ?? null ) && WC_Stripe_Mode::is_live() !== $event->livemode;
+			if ( $is_inactive_mode_event ) {
+				status_header( 204 );
+				exit;
+			}
+
 			WC_Stripe_Webhook_State::set_last_webhook_failure_at( time() );
 
 			if ( WC_Stripe_Webhook_State::VALIDATION_FAILED_SIGNATURE_MISMATCH === $validation_result && $this->has_duplicate_webhooks_setup() ) {
@@ -266,10 +273,8 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 
 			WC_Stripe_Webhook_State::set_last_error_reason( $validation_result );
 
-			// A webhook endpoint must return a 2xx HTTP status code to prevent future webhook
-			// delivery failures.
-			// @see https://docs.stripe.com/webhooks#acknowledge-events-immediately
-			status_header( 204 );
+			// A successful response would stop Stripe from retrying a rejected event.
+			status_header( 400 );
 			exit;
 		}
 
@@ -476,7 +481,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 *
 	 * @see https://docs.stripe.com/webhooks?verify=verify-manually#verify-manually
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @param mixed $signature_header The raw header value.
 	 * @return array{timestamp: int, signatures: string[]}|null Null when the header has no usable timestamp or no `v1` signature.
 	 */
@@ -728,7 +733,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 		/**
 		 * Decide whether to send a failed order email when a dispute is received.
 		 *
-		 * @since x.x.x
+		 * @since 11.3.0
 		 *
 		 * @param bool $should_send_email Whether we should send the failed order email. Default is false.
 		 * @param int  $order_id          The order ID.
@@ -1271,9 +1276,21 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 						$status_before_refund = apply_filters( 'woocommerce_payment_complete_order_status', $default_status, $order->get_id(), $order );
 					}
 
-					// If the order has the same status before refund, just add a note.
-					if ( $order->has_status( $status_before_refund ) ) {
+					$is_lost_dispute = $order_helper->is_stripe_status_final( $order ) && $order->has_status( OrderStatus::FAILED );
+					if ( $is_lost_dispute || $order->has_status( $status_before_refund ) ) {
+						// A lost dispute already returned the funds, so the failed refund must not make the order paid again.
 						$order->add_order_note( $note );
+						$order->save();
+					} elseif ( $order->has_status( OrderStatus::ON_HOLD ) ) {
+						// An on-hold order is waiting on something this refund doesn't settle (an open dispute or
+						// review, or a merchant's own hold), so the hold stays. If the hold was placed on a refunded
+						// order, releasing it would restore "refunded" for a refund that no longer exists, so point
+						// it at the pre-refund status instead.
+						if ( OrderStatus::REFUNDED === $this->get_stripe_order_status_before_hold( $order ) ) {
+							$this->set_stripe_order_status_before_hold( $order, $status_before_refund );
+						}
+						$order->add_order_note( $note );
+						$order->save();
 					} else {
 						$order->update_status( $status_before_refund, $note );
 					}
@@ -1484,10 +1501,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 		}
 
 		// Defer before the status guard and inline wallet branch so the job can refund or void it.
-		if (
-			$order->has_status( OrderStatus::CANCELLED )
-			&& in_array( $notification->type, [ 'payment_intent.succeeded', 'payment_intent.amount_capturable_updated' ], true )
-		) {
+		if ( $this->is_payment_for_cancelled_order( $order, $notification->type ) ) {
 			$this->resolved_order = $order;
 			$this->defer_webhook_processing(
 				$notification,
@@ -1499,14 +1513,13 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 			return true;
 		}
 
-		if ( ! $order->has_status(
-			/** This filter is documented in includes/class-wc-stripe-webhook-handler.php. */
-			apply_filters(
-				'wc_stripe_allowed_payment_processing_statuses',
-				[ OrderStatus::PENDING, OrderStatus::FAILED ],
-				$order
-			)
-		) ) {
+		/** This filter is documented in includes/class-wc-stripe-webhook-handler.php. */
+		$allowed_statuses = apply_filters(
+			'wc_stripe_allowed_payment_processing_statuses',
+			[ OrderStatus::PENDING, OrderStatus::FAILED ],
+			$order
+		);
+		if ( ! $order->has_status( $allowed_statuses ) ) {
 			return false;
 		}
 
@@ -1530,160 +1543,202 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 			return true;
 		}
 
-		$order_id           = $order->get_id();
-		$payment_type_meta  = $order_helper->get_stripe_upe_payment_type( $order );
-		$is_voucher_payment = in_array( $payment_type_meta, WC_Stripe_Payment_Methods::VOUCHER_PAYMENT_METHODS, true );
-		$is_wallet_payment  = in_array( $payment_type_meta, WC_Stripe_Payment_Methods::WALLET_PAYMENT_METHODS, true );
-		$is_blik_payment    = WC_Stripe_Payment_Methods::BLIK === $payment_type_meta;
+		// A throw (a refunded charge, a Stripe error) must still release the lock, or every later event
+		// for this order is deferred until the lock expires.
+		try {
+			// The status check above ran before the lock, so another request may have settled the
+			// order and released the lock in between. A late payment_failed must not fail a paid order.
+			// The order helper's reload also clears the raw HPOS row cache, which would still say pending.
+			$locked_order = $order_helper->get_uncached_order( $order );
+			if ( ! $locked_order ) {
+				return false;
+			}
 
-		switch ( $notification->type ) {
-			// Asynchronous payment methods such as bank debits will only provide a charge ID at `payment_intent.processing`, once the required actions are taken by the customer.
-			// We need to update the order transaction ID, so that the `payment_intent.succeeded` webhook is able to process the order.
-			case 'payment_intent.processing':
-				if ( ! $order_helper->validate_successful_intent_or_hold_order( $order, $intent ) ) {
-					break;
-				}
+			// Work on, and unlock with, the copy read under the lock: on HPOS unlocking can save the
+			// order, and saving the copy loaded before the lock would hand save callbacks a stale status.
+			$order                = $locked_order;
+			$this->resolved_order = $order;
 
-				$charge = $this->get_latest_charge_from_intent( $intent );
-				if ( $charge ) {
-					$order->set_transaction_id( $charge->id );
+			// Cancelled in between: hand it to the deferred job, which refunds or voids the payment,
+			// the same as for an order that was already cancelled when the event arrived.
+			if ( $this->is_payment_for_cancelled_order( $order, $notification->type ) ) {
+				$this->defer_webhook_processing(
+					$notification,
+					[
+						'order_id'  => $order->get_id(),
+						'intent_id' => $intent->id,
+					]
+				);
+				return true;
+			}
 
-					// Record the captured flag while the charge is in hand; for async-confirmed
-					// orders this webhook delivers the first charge that ever exists for them
-					// (see sync_stripe_charge_captured()'s docblock).
-					$order_helper->sync_stripe_charge_captured( $order, $charge );
+			// Callbacks can decide by the order's data, such as its payment type, which the other
+			// request may have changed as well.
+			/** This filter is documented in includes/class-wc-stripe-webhook-handler.php. */
+			$allowed_statuses = apply_filters(
+				'wc_stripe_allowed_payment_processing_statuses',
+				[ OrderStatus::PENDING, OrderStatus::FAILED ],
+				$order
+			);
+			if ( ! $order->has_status( $allowed_statuses ) ) {
+				return false;
+			}
 
-					/* translators: transaction id */
-					$order->update_status( OrderStatus::ON_HOLD, sprintf( __( 'Stripe charge awaiting payment: %s.', 'woocommerce-gateway-stripe' ), $charge->id ) );
-				}
-				break;
-			case 'payment_intent.requires_action':
-				/**
-				 * Fires when a PaymentIntent webhook reports that payment requires action.
-				 *
-				 * @param WC_Order $order  Order associated with the PaymentIntent.
-				 * @param object   $intent Stripe PaymentIntent object.
-				 */
-				do_action( 'wc_gateway_stripe_process_payment_intent_requires_action', $order, $notification->data->object );
+			$order_id           = $order->get_id();
+			$payment_type_meta  = $order_helper->get_stripe_upe_payment_type( $order );
+			$is_voucher_payment = in_array( $payment_type_meta, WC_Stripe_Payment_Methods::VOUCHER_PAYMENT_METHODS, true );
+			$is_wallet_payment  = in_array( $payment_type_meta, WC_Stripe_Payment_Methods::WALLET_PAYMENT_METHODS, true );
+			$is_blik_payment    = WC_Stripe_Payment_Methods::BLIK === $payment_type_meta;
 
-				if ( $is_voucher_payment ) {
-					$order->update_status( OrderStatus::ON_HOLD, __( 'Awaiting payment.', 'woocommerce-gateway-stripe' ) );
-					wc_reduce_stock_levels( $order_id );
-				}
-				break;
-			case 'payment_intent.succeeded':
-			case 'payment_intent.amount_capturable_updated':
-				WC_Stripe_Logger::debug( "Stripe PaymentIntent $intent->id succeeded for order $order_id" );
-
-				/**
-				 * Filters whether successful PaymentIntent webhook processing should be deferred.
-				 *
-				 * @param bool     $process_async Whether to process the webhook asynchronously.
-				 * @param WC_Order $order         Order associated with the PaymentIntent.
-				 * @param object   $intent        Stripe PaymentIntent object.
-				 * @param object   $notification  Stripe webhook notification.
-				 */
-				$process_webhook_async = apply_filters( 'wc_stripe_process_payment_intent_webhook_async', true, $order, $intent, $notification );
-				$is_awaiting_action    = $order_helper->get_stripe_upe_waiting_for_redirect( $order ) ?? false;
-
-				// Process the webhook now if it's for a voucher, wallet, or BLIK payment, or if filtered to process immediately and order is not awaiting action.
-				if ( $is_voucher_payment || $is_wallet_payment || $is_blik_payment || ( ! $process_webhook_async && ! $is_awaiting_action ) ) {
+			switch ( $notification->type ) {
+				// Asynchronous payment methods such as bank debits will only provide a charge ID at `payment_intent.processing`, once the required actions are taken by the customer.
+				// We need to update the order transaction ID, so that the `payment_intent.succeeded` webhook is able to process the order.
+				case 'payment_intent.processing':
 					if ( ! $order_helper->validate_successful_intent_or_hold_order( $order, $intent ) ) {
 						break;
 					}
 
 					$charge = $this->get_latest_charge_from_intent( $intent );
+					if ( $charge ) {
+						$order->set_transaction_id( $charge->id );
 
-					// Confirm the intent settled for the order's amount before recording payment.
-					// Checked ahead of the pre-order branch so a charged-upfront pre-order whose
-					// total drifted above the charge is held, not marked paid. The check holds the
-					// order on a mismatch.
-					if ( $this->maybe_hold_order_for_amount_mismatch( $order, $intent ) ) {
-						$this->run_webhook_received_action( (string) $notification->type, $notification );
-						break;
+						// Record the captured flag while the charge is in hand; for async-confirmed
+						// orders this webhook delivers the first charge that ever exists for them
+						// (see sync_stripe_charge_captured()'s docblock).
+						$order_helper->sync_stripe_charge_captured( $order, $charge );
+
+						/* translators: transaction id */
+						$order->update_status( OrderStatus::ON_HOLD, sprintf( __( 'Stripe charge awaiting payment: %s.', 'woocommerce-gateway-stripe' ), $charge->id ) );
 					}
-
-					if ( $this->maybe_mark_order_as_pre_ordered( $order, $charge ) ) {
-						$this->run_webhook_received_action( (string) $notification->type, $notification );
-						break;
-					}
-
-					// Legacy callbacks run before process_response() can reject reversed charges.
-					if ( ! $this->is_charge_refunded_or_disputed( $charge ) ) {
-						/**
-						 * Fires after a webhook charge is processed.
-						 * Deprecated in favor of wc_gateway_stripe_process_payment_charge.
-						 *
-						 * @deprecated 9.7.0
-						 * @param object   $charge The charge object.
-						 * @param WC_Order $order  The order object.
-						 */
-						do_action_deprecated(
-							'wc_gateway_stripe_process_payment',
-							[ $charge, $order ],
-							'9.7.0',
-							'wc_gateway_stripe_process_payment_charge',
-							'The wc_gateway_stripe_process_payment action is deprecated. Use wc_gateway_stripe_process_payment_charge instead.'
-						);
-					}
-
-					$charge->is_webhook_response = true;
-					$this->process_response( $charge, $order );
-
-					$this->run_webhook_received_action( (string) $notification->type, $notification );
-				} else {
-					WC_Stripe_Logger::debug( "Processing $notification->type ($intent->id) asynchronously for order $order_id." );
-
-					// Schedule a job to check on the status of this intent.
-					$this->defer_webhook_processing(
-						$notification,
-						[
-							'order_id'  => $order_id,
-							'intent_id' => $intent->id,
-						]
-					);
-
-					if ( $is_awaiting_action ) {
-						/**
-						 * Fires when PaymentIntent webhook processing is deferred while the order awaits action.
-						 *
-						 * @param WC_Order $order Order associated with the PaymentIntent.
-						 */
-						do_action( 'wc_gateway_stripe_process_payment_intent_incomplete', $order );
-					}
-				}
-				break;
-			default:
-				if ( $is_voucher_payment && 'payment_intent.payment_failed' === $notification->type ) {
-					$order->update_status( OrderStatus::FAILED, __( 'Payment not completed in time', 'woocommerce-gateway-stripe' ) );
-					wc_increase_stock_levels( $order_id );
 					break;
-				}
+				case 'payment_intent.requires_action':
+					/**
+					 * Fires when a PaymentIntent webhook reports that payment requires action.
+					 *
+					 * @param WC_Order $order  Order associated with the PaymentIntent.
+					 * @param object   $intent Stripe PaymentIntent object.
+					 */
+					do_action( 'wc_gateway_stripe_process_payment_intent_requires_action', $order, $notification->data->object );
 
-				$error_message = $intent->last_payment_error->message ?? '';
+					if ( $is_voucher_payment ) {
+						$order->update_status( OrderStatus::ON_HOLD, __( 'Awaiting payment.', 'woocommerce-gateway-stripe' ) );
+						wc_reduce_stock_levels( $order_id );
+					}
+					break;
+				case 'payment_intent.succeeded':
+				case 'payment_intent.amount_capturable_updated':
+					WC_Stripe_Logger::debug( "Stripe PaymentIntent $intent->id succeeded for order $order_id" );
 
-				/* translators: 1) The error message that was received from Stripe. */
-				$message = sprintf( __( 'Stripe SCA authentication failed. Reason: %s', 'woocommerce-gateway-stripe' ), $error_message );
+					/**
+					 * Filters whether successful PaymentIntent webhook processing should be deferred.
+					 *
+					 * @param bool     $process_async Whether to process the webhook asynchronously.
+					 * @param WC_Order $order         Order associated with the PaymentIntent.
+					 * @param object   $intent        Stripe PaymentIntent object.
+					 * @param object   $notification  Stripe webhook notification.
+					 */
+					$process_webhook_async = apply_filters( 'wc_stripe_process_payment_intent_webhook_async', true, $order, $intent, $notification );
+					$is_awaiting_action    = $order_helper->get_stripe_upe_waiting_for_redirect( $order ) ?? false;
 
-				$status_update = [];
-				if ( ! $order_helper->is_stripe_status_final( $order ) ) {
-					$status_update['from'] = $order->get_status();
-					$status_update['to']   = OrderStatus::FAILED;
-					$order->update_status( OrderStatus::FAILED, $message );
-				} else {
-					$order->add_order_note( $message );
-				}
+					// Process the webhook now if it's for a voucher, wallet, or BLIK payment, or if filtered to process immediately and order is not awaiting action.
+					if ( $is_voucher_payment || $is_wallet_payment || $is_blik_payment || ( ! $process_webhook_async && ! $is_awaiting_action ) ) {
+						if ( ! $order_helper->validate_successful_intent_or_hold_order( $order, $intent ) ) {
+							break;
+						}
 
-				/**
-				 * This action is documented in includes/class-wc-stripe-webhook-handler.php.
-				 */
-				do_action( 'wc_gateway_stripe_process_webhook_payment_error', $order, $notification, null );
+						$charge = $this->get_latest_charge_from_intent( $intent );
 
-				$this->send_failed_order_email( $order_id, $status_update );
-				break;
+						// Confirm the intent settled for the order's amount before recording payment.
+						// Checked ahead of the pre-order branch so a charged-upfront pre-order whose
+						// total drifted above the charge is held, not marked paid. The check holds the
+						// order on a mismatch.
+						if ( $this->maybe_hold_order_for_amount_mismatch( $order, $intent ) ) {
+							$this->run_webhook_received_action( (string) $notification->type, $notification );
+							break;
+						}
+
+						if ( $this->maybe_mark_order_as_pre_ordered( $order, $charge ) ) {
+							$this->run_webhook_received_action( (string) $notification->type, $notification );
+							break;
+						}
+
+						// Legacy callbacks run before process_response() can reject reversed charges.
+						if ( ! $this->is_charge_refunded_or_disputed( $charge ) ) {
+							/**
+							 * Fires after a webhook charge is processed.
+							 * Deprecated in favor of wc_gateway_stripe_process_payment_charge.
+							 *
+							 * @deprecated 9.7.0
+							 * @param object   $charge The charge object.
+							 * @param WC_Order $order  The order object.
+							 */
+							do_action_deprecated(
+								'wc_gateway_stripe_process_payment',
+								[ $charge, $order ],
+								'9.7.0',
+								'wc_gateway_stripe_process_payment_charge',
+								'The wc_gateway_stripe_process_payment action is deprecated. Use wc_gateway_stripe_process_payment_charge instead.'
+							);
+						}
+
+						$charge->is_webhook_response = true;
+						$this->process_response( $charge, $order );
+
+						$this->run_webhook_received_action( (string) $notification->type, $notification );
+					} else {
+						WC_Stripe_Logger::debug( "Processing $notification->type ($intent->id) asynchronously for order $order_id." );
+
+						// Schedule a job to check on the status of this intent.
+						$this->defer_webhook_processing(
+							$notification,
+							[
+								'order_id'  => $order_id,
+								'intent_id' => $intent->id,
+							]
+						);
+
+						if ( $is_awaiting_action ) {
+							/**
+							 * Fires when PaymentIntent webhook processing is deferred while the order awaits action.
+							 *
+							 * @param WC_Order $order Order associated with the PaymentIntent.
+							 */
+							do_action( 'wc_gateway_stripe_process_payment_intent_incomplete', $order );
+						}
+					}
+					break;
+				default:
+					if ( $is_voucher_payment && 'payment_intent.payment_failed' === $notification->type ) {
+						$order->update_status( OrderStatus::FAILED, __( 'Payment not completed in time', 'woocommerce-gateway-stripe' ) );
+						wc_increase_stock_levels( $order_id );
+						break;
+					}
+
+					$error_message = $intent->last_payment_error->message ?? '';
+
+					/* translators: 1) The error message that was received from Stripe. */
+					$message = sprintf( __( 'Stripe SCA authentication failed. Reason: %s', 'woocommerce-gateway-stripe' ), $error_message );
+
+					$status_update = [];
+					if ( ! $order_helper->is_stripe_status_final( $order ) ) {
+						$status_update['from'] = $order->get_status();
+						$status_update['to']   = OrderStatus::FAILED;
+						$order->update_status( OrderStatus::FAILED, $message );
+					} else {
+						$order->add_order_note( $message );
+					}
+
+					/**
+					 * This action is documented in includes/class-wc-stripe-webhook-handler.php.
+					 */
+					do_action( 'wc_gateway_stripe_process_webhook_payment_error', $order, $notification, null );
+
+					$this->send_failed_order_email( $order_id, $status_update );
+					break;
+			}
+		} finally {
+			$order_helper->unlock_order_payment( $order );
 		}
-
-		$order_helper->unlock_order_payment( $order );
 
 		return false;
 	}
@@ -1801,6 +1856,20 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 		}
 
 		$order->payment_complete();
+	}
+
+	/**
+	 * Whether a payment event arrived for a cancelled order, which only the deferred job may refund or void.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $order      The order the event is for.
+	 * @param string   $event_type The webhook event type.
+	 * @return bool
+	 */
+	private function is_payment_for_cancelled_order( WC_Order $order, string $event_type ): bool {
+		return $order->has_status( OrderStatus::CANCELLED )
+			&& in_array( $event_type, [ 'payment_intent.succeeded', 'payment_intent.amount_capturable_updated' ], true );
 	}
 
 	/**
@@ -2661,7 +2730,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 		try {
 			// Reconciliation or the order-received redirect can settle the order between the status check
 			// above and taking the lock. Settling that stale pending copy again would repeat notes and actions.
-			$order = $this->get_uncached_order( $order );
+			$order = $order_helper->get_uncached_order( $order );
 			if ( ! $order || ! $order->has_status( $allowed_payment_processing_statuses ) || $session_id !== $order_helper->get_stripe_checkout_session_id( $order ) ) {
 				return false;
 			}
@@ -2715,27 +2784,11 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	}
 
 	/**
-	 * Reads the order again from the database, bypassing the request caches.
-	 *
-	 * @param WC_Order $order The order to read again.
-	 * @return WC_Order|null The current order, or null when it no longer exists.
-	 */
-	private function get_uncached_order( WC_Order $order ): ?WC_Order {
-		clean_post_cache( $order->get_id() );
-		if ( class_exists( \Automattic\WooCommerce\Caches\OrderCache::class ) ) {
-			wc_get_container()->get( \Automattic\WooCommerce\Caches\OrderCache::class )->remove( $order->get_id() );
-		}
-		$fresh_order = wc_get_order( $order->get_id() );
-
-		return $fresh_order instanceof WC_Order ? $fresh_order : null;
-	}
-
-	/**
 	 * Settle an order from its completed Checkout Session.
 	 *
 	 * The caller must hold the order payment lock while this method settles the session.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @internal Shared by the checkout.session.completed webhook and order reconciliation. Not part of
 	 *           the public API; it can change without notice.
 	 *
@@ -2975,7 +3028,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Settle a PaymentIntent found by reconciliation using the same pre-order lifecycle as a webhook.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 * @internal Used by order reconciliation. Not part of the public API; it can change without notice.
 	 *
 	 * Unlike Checkout Sessions, nothing else compares a PaymentIntent payment with the order before settling
@@ -3071,7 +3124,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 * waiting for the PaymentIntent charge), so a meta flag keeps the note from repeating. The
 	 * flag is saved immediately so it stays in step with the note on every early return.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param WC_Order $order               The order the session settled.
 	 * @param mixed    $presentment_details The Checkout Session's presentment_details, if any.

@@ -1,0 +1,3 @@
+# In WP-CLI 3's default admin context, WooCommerce's activation redirect
+# silently ends `wp plugin` and `wp theme` commands.
+context: cli

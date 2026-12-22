@@ -1,0 +1,4 @@
+Significance: patch
+Type: dev
+
+Seed the E2E Stripe settings with the express checkout keys instead of the legacy payment request keys

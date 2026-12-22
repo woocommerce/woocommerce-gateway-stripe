@@ -155,6 +155,11 @@ redirect_output cli wp core update-db --quiet
 echo " - Disabling debug mode"
 redirect_output cli wp config set WP_DEBUG false --raw
 
+# WP-CLI 3 no longer lifts PHP's memory limit, and the 128M default of the
+# wordpress:cli image is too low for commands that load WooCommerce.
+echo " - Raising the memory limit"
+redirect_output cli wp config set WP_MEMORY_LIMIT 256M
+
 echo " - Updating permalink structure"
 redirect_output cli wp rewrite structure '/%postname%/'
 
@@ -243,7 +248,7 @@ PMC_SETTINGS=""
 if [[ "$E2E_PROJECT" == "optimized-checkout-link-off" ]]; then
 	PMC_SETTINGS='"pmc_enabled":"yes",'
 fi
-redirect_output cli wp option update woocommerce_stripe_settings --format=json "{${PMC_SETTINGS}\"enabled\":\"yes\",\"title\":\"Credit Card (Stripe)\",\"description\":\"Pay with your credit card via Stripe.\",\"api_credentials\":\"\",\"testmode\":\"yes\",\"test_publishable_key\":\"${STRIPE_PUB_KEY}\",\"test_secret_key\":\"${STRIPE_SECRET_KEY}\",\"publishable_key\":\"\",\"secret_key\":\"\",\"webhook\":\"\",\"test_webhook_secret\":\"\",\"webhook_secret\":\"\",\"inline_cc_form\":\"no\",\"statement_descriptor\":\"\",\"short_statement_descriptor\":\"\",\"capture\":\"yes\",\"payment_request\":\"yes\",\"payment_request_button_type\":\"buy\",\"payment_request_button_theme\":\"dark\",\"payment_request_button_locations\":[\"product\",\"cart\",\"checkout\"],\"payment_request_button_size\":\"default\",\"saved_cards\":\"yes\",\"logging\":\"no\",\"upe_checkout_experience_enabled\":\"yes\",\"test_connection_type\":\"connect\"}"
+redirect_output cli wp option update woocommerce_stripe_settings --format=json "{${PMC_SETTINGS}\"enabled\":\"yes\",\"title\":\"Credit Card (Stripe)\",\"description\":\"Pay with your credit card via Stripe.\",\"api_credentials\":\"\",\"testmode\":\"yes\",\"test_publishable_key\":\"${STRIPE_PUB_KEY}\",\"test_secret_key\":\"${STRIPE_SECRET_KEY}\",\"publishable_key\":\"\",\"secret_key\":\"\",\"webhook\":\"\",\"test_webhook_secret\":\"\",\"webhook_secret\":\"\",\"inline_cc_form\":\"no\",\"statement_descriptor\":\"\",\"short_statement_descriptor\":\"\",\"capture\":\"yes\",\"express_checkout\":\"yes\",\"express_checkout_button_type\":\"buy\",\"express_checkout_button_theme\":\"dark\",\"express_checkout_button_locations\":[\"product\",\"cart\",\"checkout\"],\"express_checkout_button_size\":\"default\",\"saved_cards\":\"yes\",\"logging\":\"no\",\"upe_checkout_experience_enabled\":\"yes\",\"test_connection_type\":\"connect\"}"
 
 echo " - Enabling the ACH feature flag"
 redirect_output cli wp option update _wcstripe_feature_lpm_ach 'yes'

@@ -180,4 +180,39 @@ class WC_Stripe_Express_Checkout_Add_Change_Payment_Method_Location_Update_Test 
 		);
 		$this->assertFalse( get_option( self::MIGRATION_FLAG_OPTION ) );
 	}
+
+	/** @dataProvider provide_preserved_locations */
+	public function test_preserves_other_settings_and_later_merchant_edits( array $locations, array $expected_locations ): void {
+		$before = [
+			'express_checkout_button_locations' => $locations,
+			'link_button_locations'             => [],
+			'optimized_checkout_element'        => 'no',
+			'pmc_enabled'                       => 'no',
+			'merchant_extension_setting'        => 'keep',
+		];
+		add_option( 'woocommerce_stripe_settings', $before );
+		$this->assertSame( $before, get_option( 'woocommerce_stripe_settings' ) );
+
+		$expected                                      = $before;
+		$expected['express_checkout_button_locations'] = $expected_locations;
+		$migration                                     = $this->build_migration();
+		$migration->maybe_migrate();
+		$this->assertSame( $expected, get_option( 'woocommerce_stripe_settings' ) );
+		$this->assertSame( 'yes', get_option( self::MIGRATION_FLAG_OPTION ) );
+		$migration->maybe_migrate();
+		$this->assertSame( $expected, get_option( 'woocommerce_stripe_settings' ) );
+
+		$expected['express_checkout_button_locations'] = [ 'product' ];
+		update_option( 'woocommerce_stripe_settings', $expected );
+		$migration->maybe_migrate();
+		$this->assertSame( $expected, get_option( 'woocommerce_stripe_settings' ) );
+	}
+
+	public function provide_preserved_locations(): array {
+		return [
+			'all old locations' => [ [ 'product', 'cart', 'checkout' ], [ 'product', 'cart', 'checkout', 'change_payment_method' ] ],
+			'cart only'         => [ [ 'cart' ], [ 'cart' ] ],
+			'none selected'     => [ [], [] ],
+		];
+	}
 }
