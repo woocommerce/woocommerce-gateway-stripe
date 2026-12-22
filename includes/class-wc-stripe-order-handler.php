@@ -1237,6 +1237,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 			return;
 		}
 
+		// @phpstan-ignore argument.type (Expanded Stripe charge objects are decoded as stdClass.)
 		WC_Stripe_Order_Helper::get_instance()->set_order_transaction_fraud_flags( $order, $charge );
 
 		return;
