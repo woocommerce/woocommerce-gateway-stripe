@@ -36,8 +36,7 @@ class WC_Stripe_Fraud_Risk_Result_Test extends WP_UnitTestCase {
 		$this->assertInstanceOf( WC_Stripe_Fraud_Risk_Result::class, $result );
 		$this->assertSame( $charge->id, $result->get_charge_id() );
 		$this->assertSame( '2020-08-27', $result->get_event_api_version() );
-		$this->assertEquals( $charge->outcome, $result->get_outcome() );
-		$this->assertEquals( $charge->fraud_details, $result->get_fraud_details() );
+		$this->assertEquals( $charge->fraud_details->stripe_report, $result->get_stripe_risk_report() );
 		$this->assertSame( $charge->review, $result->get_review() );
 		$this->assertEquals( $charge->payment_method_details->card->checks, $result->get_payment_method_details()->card->checks );
 		$this->assertEquals( $charge->payment_method_details->card->three_d_secure, $result->get_payment_method_details()->card->three_d_secure );
@@ -62,9 +61,8 @@ class WC_Stripe_Fraud_Risk_Result_Test extends WP_UnitTestCase {
 
 		$result = WC_Stripe_Fraud_Risk_Result::create_from_charge( $charge );
 
-		$this->assertSame( 'normal', $result->get_outcome()->risk_level );
-		$this->assertNull( $result->get_outcome()->risk_score );
-		$this->assertObjectNotHasProperty( 'unlisted', $result->get_outcome() );
+		$this->assertSame( 'normal', $result->get_risk_level() );
+		$this->assertNull( $result->get_risk_score() );
 		$this->assertObjectNotHasProperty( 'type', $result->get_payment_method_details() );
 		$this->assertObjectNotHasProperty( 'last4', $result->get_payment_method_details()->card );
 		$this->assertObjectNotHasProperty( 'amount', $result );
@@ -79,8 +77,9 @@ class WC_Stripe_Fraud_Risk_Result_Test extends WP_UnitTestCase {
 
 		$this->assertSame( $charge->id, $result->get_charge_id() );
 		$this->assertNull( $result->get_event_api_version() );
-		$this->assertNull( $result->get_outcome() );
-		$this->assertNull( $result->get_fraud_details() );
+		$this->assertNull( $result->get_outcome_type() );
+		$this->assertNull( $result->get_stripe_risk_report() );
+		$this->assertNull( $result->get_user_risk_report() );
 		$this->assertNull( $result->get_review() );
 		$this->assertNull( $result->get_payment_method_details() );
 	}
@@ -197,7 +196,8 @@ class WC_Stripe_Fraud_Risk_Result_Test extends WP_UnitTestCase {
 
 		$restored = WC_Stripe_Fraud_Risk_Result::unserialize( $json );
 		$this->assertNotNull( $restored );
-		$this->assertNull( $restored->get_fraud_details() );
+		$this->assertNull( $restored->get_stripe_risk_report() );
+		$this->assertNull( $restored->get_user_risk_report() );
 		$this->assertNull( $restored->get_review() );
 		$this->assertSame( 'highest', $restored->get_risk_level() );
 	}
@@ -223,8 +223,9 @@ class WC_Stripe_Fraud_Risk_Result_Test extends WP_UnitTestCase {
 
 		$this->assertSame( 'ch_minimal_result', $result->get_charge_id() );
 		$this->assertFalse( $result->has_event_api_version() );
-		$this->assertFalse( $result->has_outcome() );
-		$this->assertFalse( $result->has_fraud_details() );
+		$this->assertFalse( $result->has_outcome_type() );
+		$this->assertFalse( $result->has_stripe_risk_report() );
+		$this->assertFalse( $result->has_user_risk_report() );
 		$this->assertFalse( $result->has_review() );
 		$this->assertFalse( $result->has_payment_method_details() );
 	}
@@ -387,23 +388,6 @@ class WC_Stripe_Fraud_Risk_Result_Test extends WP_UnitTestCase {
 		return [
 			'charge ID'                      => [ 'charge_id', (object) [ 'id' => 'ch_risk_accessor' ], 'ch_risk_accessor' ],
 			'event API version'              => [ 'event_api_version', (object) [], '2020-08-27', '2020-08-27' ],
-			'outcome'                        => [
-				'outcome',
-				(object) [ 'outcome' => (object) [ 'risk_level' => 'highest' ] ],
-				(object) [
-					'risk_level'           => 'highest',
-					'risk_score'           => null,
-					'type'                 => null,
-					'reason'               => null,
-					'rule'                 => null,
-					'seller_message'       => null,
-					'network_status'       => null,
-					'advice_code'          => null,
-					'network_advice_code'  => null,
-					'network_decline_code' => null,
-				],
-			],
-			'fraud_details'                  => [ 'fraud_details', (object) [ 'fraud_details' => (object) [ 'stripe_report' => 'fraudulent' ] ], (object) [ 'stripe_report' => 'fraudulent' ] ],
 			'review'                         => [ 'review', (object) [ 'review' => 'prv_risk_accessor' ], 'prv_risk_accessor' ],
 			'payment_method_details'         => [
 				'payment_method_details',

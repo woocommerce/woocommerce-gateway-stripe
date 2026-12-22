@@ -1482,12 +1482,24 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	private function assert_fraud_and_risk_fields_preserved( array $fields, WC_Stripe_Fraud_Risk_Result $flags ): void {
 		foreach ( $fields as $field => $expected ) {
 			if ( 'outcome' === $field && is_object( $expected ) ) {
+				$property = new ReflectionProperty( $flags, 'outcome' );
+				$property->setAccessible( true );
+
+				$outcome = $property->getValue( $flags );
 				foreach ( $expected as $outcome_field => $value ) {
-					$this->assertEquals( $value, $flags->get_outcome()->$outcome_field );
+					$this->assertEquals( $value, $outcome->$outcome_field );
 				}
 			} else {
 				$getter = 'get_' . $field;
-				$this->assertEquals( $expected, $flags->$getter() );
+				if ( 'fraud_details' === $field ) {
+					$property = new ReflectionProperty( $flags, 'fraud_details' );
+					$property->setAccessible( true );
+
+					$field_value = $property->getValue( $flags );
+				} else {
+					$field_value = $flags->$getter();
+				}
+				$this->assertEquals( $expected, $field_value );
 			}
 		}
 	}

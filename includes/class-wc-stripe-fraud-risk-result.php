@@ -30,23 +30,23 @@ class WC_Stripe_Fraud_Risk_Result {
 	 * Stripe's payment outcome and risk assessment.
 	 *
 	 * @since x.x.x
-	 * @var object|null
+	 * @var StdClass|null
 	 */
-	protected ?object $outcome = null;
+	protected ?StdClass $outcome = null;
 
 	/**
 	 * Fraud reports associated with the charge.
 	 *
 	 * @since x.x.x
-	 * @var object|null
+	 * @var StdClass|null
 	 */
-	protected ?object $fraud_details = null;
+	protected ?StdClass $fraud_details = null;
 
 	/**
 	 * Radar review ID or expanded review object.
 	 *
 	 * @since x.x.x
-	 * @var string|object|null
+	 * @var string|StdClass|null
 	 */
 	protected $review = null;
 
@@ -54,19 +54,19 @@ class WC_Stripe_Fraud_Risk_Result {
 	 * Card verification checks and 3DS authentication details.
 	 *
 	 * @since x.x.x
-	 * @var object|null
+	 * @var StdClass|null
 	 */
-	protected ?object $payment_method_details = null;
+	protected ?StdClass $payment_method_details = null;
 
 	/**
 	 * Creates a fraud and risk result from a Stripe API charge.
 	 *
 	 * @since x.x.x
-	 * @param object      $charge            The charge returned by Stripe.
+	 * @param StdClass      $charge            The charge returned by Stripe.
 	 * @param string|null $event_api_version API version used to render the source webhook event, if available.
 	 * @return self
 	 */
-	public static function create_from_charge( object $charge, ?string $event_api_version = null ): self {
+	public static function create_from_charge( StdClass $charge, ?string $event_api_version = null ): self {
 		$fraud_details = $charge->fraud_details ?? null;
 		$review        = $charge->review ?? null;
 
@@ -272,54 +272,11 @@ class WC_Stripe_Fraud_Risk_Result {
 		return null !== $this->get_event_api_version();
 	}
 
-
-	/**
-	 * Returns the payment outcome.
-	 *
-	 * @since x.x.x
-	 * @return object|null
-	 */
-	public function get_outcome(): ?object {
-		return $this->outcome;
-	}
-
-	/**
-	 * Whether the payment outcome is available.
-	 *
-	 * @since x.x.x
-	 * @return bool
-	 */
-	public function has_outcome(): bool {
-		return null !== $this->get_outcome();
-	}
-
-
-	/**
-	 * Returns the fraud reports.
-	 *
-	 * @since x.x.x
-	 * @return object|null
-	 */
-	public function get_fraud_details(): ?object {
-		return $this->fraud_details;
-	}
-
-	/**
-	 * Whether the fraud reports is available.
-	 *
-	 * @since x.x.x
-	 * @return bool
-	 */
-	public function has_fraud_details(): bool {
-		return null !== $this->get_fraud_details();
-	}
-
-
 	/**
 	 * Returns the Radar review.
 	 *
 	 * @since x.x.x
-	 * @return string|object|null
+	 * @return string|StdClass|null
 	 */
 	public function get_review() {
 		return $this->review;
@@ -340,7 +297,7 @@ class WC_Stripe_Fraud_Risk_Result {
 	 * Returns the risk-related payment method details.
 	 *
 	 * @since x.x.x
-	 * @return object|null
+	 * @return StdClass|null
 	 */
 	public function get_payment_method_details(): ?object {
 		return $this->payment_method_details;
@@ -445,7 +402,7 @@ class WC_Stripe_Fraud_Risk_Result {
 	 * Returns the matching Radar rule.
 	 *
 	 * @since x.x.x
-	 * @return string|object|null
+	 * @return string|StdClass|null
 	 */
 	public function get_outcome_rule() {
 		return $this->outcome->rule ?? null;
@@ -613,9 +570,9 @@ class WC_Stripe_Fraud_Risk_Result {
 	 * Returns the card verification checks.
 	 *
 	 * @since x.x.x
-	 * @return object|null
+	 * @return StdClass|null
 	 */
-	public function get_card_checks(): ?object {
+	public function get_card_checks(): ?StdClass {
 		return $this->payment_method_details->card->checks ?? null;
 	}
 
@@ -697,9 +654,9 @@ class WC_Stripe_Fraud_Risk_Result {
 	 * Returns the 3DS authentication details.
 	 *
 	 * @since x.x.x
-	 * @return object|null
+	 * @return StdClass|null
 	 */
-	public function get_card_three_d_secure(): ?object {
+	public function get_card_three_d_secure(): ?StdClass {
 		return $this->payment_method_details->card->three_d_secure ?? null;
 	}
 

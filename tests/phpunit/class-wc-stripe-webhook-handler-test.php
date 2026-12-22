@@ -7234,6 +7234,42 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * An unmatched charge warning includes the Stripe IDs needed to trace the notification.
+	 */
+	public function test_process_charge_fraud_and_risk_flags_logs_ids_when_order_is_not_found(): void {
+		$charge_id        = 'ch_test_fraud_log_unmatched';
+		$intent_id        = 'pi_test_fraud_log_unmatched';
+		$event_id         = 'evt_test_fraud_log_unmatched';
+		$notification     = $this->build_charge_notification( 'charge.succeeded', $intent_id, [ 'id' => $charge_id ] );
+		$notification->id = $event_id;
+
+		$logger = $this->createMock( WC_Logger::class );
+		$logger->expects( $this->once() )
+			->method( 'warning' )
+			->with(
+				$this->stringContains( $charge_id ),
+				$this->callback(
+					static function ( array $context ) use ( $charge_id, $intent_id, $event_id ): bool {
+						return ( $context['charge_id'] ?? null ) === $charge_id
+							&& ( $context['payment_intent_id'] ?? null ) === $intent_id
+							&& ( $context['event_id'] ?? null ) === $event_id;
+					}
+				)
+			);
+
+		$original_logger          = WC_Stripe_Logger::$logger;
+		WC_Stripe_Logger::$logger = $logger;
+		add_filter( 'wc_stripe_logger_can_log', '__return_true' );
+
+		try {
+			$this->mock_webhook_handler->process_charge_fraud_and_risk_flags( $notification );
+		} finally {
+			remove_filter( 'wc_stripe_logger_can_log', '__return_true' );
+			WC_Stripe_Logger::$logger = $original_logger;
+		}
+	}
+
+	/**
 	 * Verifies that matching charge metadata does not schedule a fraud and risk update
 	 * when the order already belongs to a different PaymentIntent.
 	 */
