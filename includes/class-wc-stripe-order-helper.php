@@ -2125,7 +2125,7 @@ class WC_Stripe_Order_Helper {
 	 *
 	 * @since x.x.x
 	 * @param WC_Order    $order             The order.
-	 * @param object      $charge            The charge.
+	 * @param StdClass    $charge            The charge.
 	 * @param string|null $event_api_version API version used to render the webhook event, if available.
 	 * @return void
 	 */
