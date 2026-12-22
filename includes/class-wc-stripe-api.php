@@ -877,16 +877,33 @@ class WC_Stripe_API {
 	 * @return void
 	 */
 	private static function log_error_response( $response, string $api, string $method, array $data = [] ): void {
-		// Log the decoded body once; the transport object contains another raw copy.
+		$logged_response = $response;
+		if ( ! is_wp_error( $response ) ) {
+			$raw_body        = wp_remote_retrieve_body( $response );
+			$decoded_body    = json_decode( $raw_body );
+			$invalid_json    = JSON_ERROR_NONE !== json_last_error();
+			$logged_response = [
+				'response' => $response['response'] ?? null,
+				'body'     => $decoded_body,
+			];
+
+			if ( '' !== $raw_body && $invalid_json ) {
+				// Proxy outage pages need diagnostic text, but not an unbounded or invalid UTF-8 body.
+				$body_limit              = 4096;
+				$logged_response['body'] = wp_scrub_utf8( substr( $raw_body, 0, $body_limit ) );
+				if ( strlen( $raw_body ) > $body_limit ) {
+					$logged_response['body_truncated'] = true;
+				}
+			}
+		}
+
+		// The transport object contains another raw copy that would bypass body redaction.
 		$error_message = "Stripe API error: {$method} {$api}";
 		$error_data    = array_merge(
 			$data,
 			[
 				'stripe_request_id' => self::get_stripe_request_id( $response ),
-				'response'          => is_wp_error( $response ) ? $response : [
-					'response' => $response['response'] ?? null,
-					'body'     => json_decode( wp_remote_retrieve_body( $response ) ),
-				],
+				'response'          => $logged_response,
 			]
 		);
 

@@ -1022,6 +1022,160 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * @dataProvider provide_outage_response_bodies
+	 */
+	public function test_outage_logging_preserves_response_body( string $method, string $raw_body, $expected_body, bool $truncated, int $status = 503 ) {
+		$request                = [
+			'email'  => 'jenny@example.com',
+			'amount' => 1000,
+		];
+		$requests_response      = new \WpOrg\Requests\Response();
+		$requests_response->raw = "HTTP/1.1 $status\r\n\r\n$raw_body";
+		$response               = [
+			'headers'       => [ 'request-id' => 'req_outage' ],
+			'response'      => [
+				'code'    => $status,
+				'message' => get_status_header_desc( $status ),
+			],
+			'body'          => $raw_body,
+			'cookies'       => [],
+			'http_response' => new \WP_HTTP_Requests_Response( $requests_response ),
+		];
+		$original_response      = print_r( $response, true );
+		$sent_body              = null;
+		$http_filter            = function ( $preempt, $args ) use ( $response, &$sent_body ) {
+			$sent_body = $args['body'];
+			return $response;
+		};
+		$logged                 = null;
+		$logger                 = $this->createMock( WC_Logger::class );
+		$logger->expects( $this->once() )->method( 'error' )->willReturnCallback(
+			function ( $message, $context ) use ( &$logged ) {
+				$logged = $context;
+			}
+		);
+		WC_Stripe_Logger::$logger = $logger;
+		add_filter( 'pre_http_request', $http_filter, 10, 2 );
+
+		$result    = null;
+		$exception = null;
+		try {
+			$result = 'GET' === $method
+				? WC_Stripe_API::retrieve( 'account' )
+				: WC_Stripe_API::request( $request, 'account' );
+		} catch ( WC_Stripe_Exception $e ) {
+			$exception = $e;
+		} finally {
+			remove_filter( 'pre_http_request', $http_filter );
+			WC_Stripe_Logger::$logger = null;
+		}
+
+		$expected_response = [
+			'response' => $response['response'],
+			'body'     => $expected_body,
+		];
+		if ( $truncated ) {
+			$expected_response['body_truncated'] = true;
+		}
+		$this->assertSame( $expected_response, $logged['response'] );
+		$this->assertSame( 'req_outage', $logged['stripe_request_id'] );
+		$this->assertSame( $original_response, print_r( $response, true ) );
+		$this->assertNotFalse( json_encode( $logged ) );
+
+		if ( 'GET' === $method ) {
+			$this->assertInstanceOf( WP_Error::class, $result );
+			$this->assertSame( 'stripe_api_outage', $result->get_error_code() );
+		} else {
+			$this->assertInstanceOf( WC_Stripe_Exception::class, $exception );
+			$this->assertSame( $original_response, $exception->getMessage() );
+			$this->assertSame( $request, $sent_body );
+			$this->assertSame(
+				[
+					'email'  => '[REDACTED]',
+					'amount' => 1000,
+				],
+				$logged['request']
+			);
+		}
+	}
+
+	public function provide_outage_response_bodies(): array {
+		$html  = '<html><body>Proxy firewall: upstream unavailable</body></html>';
+		$cases = [
+			'HTML outage'                => [ $html, $html, false ],
+			'exact byte limit'           => [ str_repeat( 'x', 4096 ), str_repeat( 'x', 4096 ), false ],
+			'truncated body'             => [ str_repeat( 'x', 4096 ) . 'y', str_repeat( 'x', 4096 ), true ],
+			'truncated personal field'   => [ 'email=' . str_repeat( 'x', 4096 ), 'email=[REDACTED]', true ],
+			'empty body'                 => [ '', null, false ],
+			'JSON null'                  => [ 'null', null, false ],
+			'JSON false'                 => [ 'false', false, false ],
+			'JSON zero'                  => [ '0', 0, false ],
+			'JSON empty string'          => [ '""', '', false ],
+			'JSON object'                => [
+				'{"email":"jenny@example.com","code":"api_error"}',
+				[
+					'email' => '[REDACTED]',
+					'code'  => 'api_error',
+				],
+				false,
+			],
+			'JSON array'                 => [ '[{"email":"jenny@example.com"}]', [ [ 'email' => '[REDACTED]' ] ], false ],
+			'JSON beyond fallback limit' => [ '"' . str_repeat( 'x', 4097 ) . '"', str_repeat( 'x', 4097 ), false ],
+			'internal server error'      => [ $html, $html, false, 500 ],
+			'bad gateway'                => [ $html, $html, false, 502 ],
+			'gateway timeout'            => [ $html, $html, false, 504 ],
+		];
+		$tests = [];
+		foreach ( [ 'GET', 'POST' ] as $method ) {
+			foreach ( $cases as $name => $case ) {
+				$tests[ "$method $name" ] = array_merge( [ $method ], $case );
+			}
+		}
+		return $tests;
+	}
+
+	/**
+	 * @dataProvider provide_non_json_response_encodings
+	 */
+	public function test_outage_logging_scrubs_non_json_response_encoding( string $raw_body, string $expected_prefix, string $charset ) {
+		update_option( 'blog_charset', $charset );
+		$http_filter = function () use ( $raw_body ) {
+			return [
+				'response' => [ 'code' => 503 ],
+				'body'     => $raw_body,
+			];
+		};
+		$logger      = $this->createMock( WC_Logger::class );
+		$logger->expects( $this->once() )->method( 'error' )->with(
+			$this->anything(),
+			$this->callback(
+				function ( $context ) use ( $expected_prefix ) {
+					$this->assertStringStartsWith( $expected_prefix, $context['response']['body'] );
+					$this->assertSame( 1, preg_match( '//u', $context['response']['body'] ) );
+					$this->assertNotFalse( json_encode( $context ) );
+					return true;
+				}
+			)
+		);
+		WC_Stripe_Logger::$logger = $logger;
+		add_filter( 'pre_http_request', $http_filter );
+		try {
+			WC_Stripe_API::retrieve( 'account' );
+		} finally {
+			remove_filter( 'pre_http_request', $http_filter );
+			WC_Stripe_Logger::$logger = null;
+		}
+	}
+
+	public function provide_non_json_response_encodings(): array {
+		return [
+			'split multibyte character' => [ str_repeat( 'x', 4095 ) . '€', str_repeat( 'x', 4095 ), 'UTF-8' ],
+			'invalid UTF-8'             => [ "Proxy error: \xFF", 'Proxy error: ', 'UTF-8' ],
+			'non-UTF-8 site'            => [ "Proxy error: \xFF", 'Proxy error: ', 'ISO-8859-1' ],
+		];
+	}
+
+	/**
 	 * Test WC_Stripe_API::log_error_response() as called from WC_Stripe_API::request() and WC_Stripe_API::retrieve().
 	 *
 	 * @param array|WP_Error $response     The mock response.
