@@ -284,14 +284,16 @@ class WC_Stripe_API {
 
 		$masked_secret_key = self::get_masked_secret_key();
 
-		// Log the request after the filters have been applied.
-		WC_Stripe_Logger::debug(
-			"Stripe API request: {$method} {$api}",
-			[
-				'stripe_api_key' => $masked_secret_key,
-				'request'        => $request,
-			]
-		);
+		// Log the request after the filters have been applied, redacting only when logging is on.
+		if ( WC_Stripe_Logger::can_log( 'debug' ) ) {
+			WC_Stripe_Logger::debug(
+				"Stripe API request: {$method} {$api}",
+				[
+					'stripe_api_key' => $masked_secret_key,
+					'request'        => WC_Stripe_Logger::redact_sensitive_data( $request ),
+				]
+			);
+		}
 
 		// Use wp_remote_post() instead of wp_safe_remote_post() as we have a hard-coded URL
 		// and the safe version fails when there are DNS resolution issues.
@@ -346,7 +348,7 @@ class WC_Stripe_API {
 				[
 					'stripe_api_key'    => $masked_secret_key,
 					'stripe_request_id' => self::get_stripe_request_id( $response ),
-					'response'          => WC_Stripe_Connect::redact_sensitive_data( $response_body ),
+					'response'          => WC_Stripe_Logger::redact_sensitive_data( $response_body ),
 				]
 			);
 		}
@@ -426,7 +428,7 @@ class WC_Stripe_API {
 				[
 					'stripe_api_key'    => $masked_secret_key,
 					'stripe_request_id' => self::get_stripe_request_id( $response ),
-					'response'          => json_decode( $response['body'] ),
+					'response'          => WC_Stripe_Logger::redact_sensitive_data( json_decode( $response['body'] ) ),
 				]
 			);
 
@@ -474,7 +476,7 @@ class WC_Stripe_API {
 				[
 					'stripe_api_key'    => $masked_secret_key,
 					'stripe_request_id' => self::get_stripe_request_id( $response ),
-					'response'          => WC_Stripe_Connect::redact_sensitive_data( $response_body ),
+					'response'          => WC_Stripe_Logger::redact_sensitive_data( $response_body ),
 				]
 			);
 		}
@@ -875,12 +877,33 @@ class WC_Stripe_API {
 	 * @return void
 	 */
 	private static function log_error_response( $response, string $api, string $method, array $data = [] ): void {
+		$logged_response = $response;
+		if ( ! is_wp_error( $response ) ) {
+			$raw_body        = wp_remote_retrieve_body( $response );
+			$decoded_body    = json_decode( $raw_body );
+			$invalid_json    = JSON_ERROR_NONE !== json_last_error();
+			$logged_response = [
+				'response' => $response['response'] ?? null,
+				'body'     => $decoded_body,
+			];
+
+			if ( '' !== $raw_body && $invalid_json ) {
+				// Proxy outage pages need diagnostic text, but not an unbounded or invalid UTF-8 body.
+				$body_limit              = 4096;
+				$logged_response['body'] = wp_scrub_utf8( substr( $raw_body, 0, $body_limit ) );
+				if ( strlen( $raw_body ) > $body_limit ) {
+					$logged_response['body_truncated'] = true;
+				}
+			}
+		}
+
+		// The transport object contains another raw copy that would bypass body redaction.
 		$error_message = "Stripe API error: {$method} {$api}";
 		$error_data    = array_merge(
 			$data,
 			[
 				'stripe_request_id' => self::get_stripe_request_id( $response ),
-				'response'          => $response,
+				'response'          => $logged_response,
 			]
 		);
 
@@ -904,7 +927,7 @@ class WC_Stripe_API {
 			}
 		}
 
-		WC_Stripe_Logger::error( $error_message, $error_data );
+		WC_Stripe_Logger::error( $error_message, WC_Stripe_Logger::redact_sensitive_data( $error_data ) );
 	}
 
 	/**
