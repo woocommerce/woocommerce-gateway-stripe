@@ -5016,8 +5016,8 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	/**
 	 * A failure event that finds the order payment lock taken must be retried, not dropped.
 	 *
-	 * A dropped event leaves an async (SEPA, Boleto) order On hold for good, since WooCommerce only
-	 * cancels unpaid Pending orders. The action is held for the retry that handles the event.
+	 * A dropped event can leave an expired order Pending, and a failed async payment depending on
+	 * `charge.failed` alone. The action is held for the retry that handles the event.
 	 *
 	 * @dataProvider provide_locked_checkout_session_failure_events
 	 *

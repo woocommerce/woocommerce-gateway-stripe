@@ -3256,8 +3256,8 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 
 		$order_helper = WC_Stripe_Order_Helper::get_instance();
 
-		// Dropping the event here could leave an async order On hold for good, since WooCommerce only
-		// cancels unpaid Pending orders, and an expired one Pending until stock holding times out, if ever.
+		// Dropping the event here could leave an expired order Pending until stock holding times out, if ever,
+		// and a failed async payment would depend on `charge.failed` alone to fail the order.
 		// Re-queue it instead; the lock's 5-minute TTL bounds the retries.
 		// The deferred outcome tells callers to skip `wc_stripe_webhook_received`, keeping this signature stable.
 		if ( $order_helper->lock_order_payment( $order ) ) {
