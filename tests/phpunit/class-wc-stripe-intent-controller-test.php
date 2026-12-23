@@ -1513,8 +1513,9 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * The Stripe error message of a failed intent is written to the log.
+	 * The Stripe error message of a failed intent is written to the log, and the shopper gets a notice.
 	 *
+	 * @since x.x.x
 	 * @dataProvider provide_failed_intents_with_error
 	 *
 	 * @param float  $order_total Order total; 0 makes the handler retrieve a setup intent.
@@ -1533,7 +1534,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 		$order->update_meta_data( '_stripe_intent_id', $intent_id );
 		$order->save();
 
-		$intent       = [
+		$intent          = [
 			'id'         => $intent_id,
 			'object'     => $object,
 			'status'     => 'requires_payment_method',
@@ -1542,7 +1543,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 				'message' => 'Your card was declined.',
 			],
 		];
-		$api_response = function ( $preempt, $args, $url ) use ( $intent, $intent_id ) {
+		$api_response    = function ( $preempt, $args, $url ) use ( $intent, $intent_id ) {
 			if ( false === strpos( $url, '/' . $intent_id ) ) {
 				return $preempt;
 			}
@@ -1552,13 +1553,19 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 				'body'     => wp_json_encode( $intent ),
 			];
 		};
-		$logged       = [];
-		$log_listener = function ( $message ) use ( &$logged ) {
+		$logged          = [];
+		$log_listener    = function ( $message ) use ( &$logged ) {
 			$logged[] = $message;
+			return $message;
+		};
+		$notices         = [];
+		$notice_listener = function ( $message ) use ( &$notices ) {
+			$notices[] = $message;
 			return $message;
 		};
 		add_filter( 'pre_http_request', $api_response, 10, 3 );
 		add_filter( 'woocommerce_logger_log_message', $log_listener );
+		add_filter( 'woocommerce_add_error', $notice_listener );
 		$_POST                   = [
 			'order_id'  => $order->get_id(),
 			'intent_id' => $intent_id,
@@ -1572,19 +1579,26 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 			ob_end_clean();
 			remove_filter( 'pre_http_request', $api_response, 10 );
 			remove_filter( 'woocommerce_logger_log_message', $log_listener );
+			remove_filter( 'woocommerce_add_error', $notice_listener );
 			Ajax_Test_Helper::remove_hooks();
 			$_POST    = $original_post;
 			$_REQUEST = $original_request;
 		}
 
 		$this->assertContains( 'Error when processing payment: Your card was declined.', $logged );
+		$this->assertSame( [ "We're not able to process this payment. Please try again later." ], $notices );
 		$this->assertSame( 'failed', wc_get_order( $order->get_id() )->get_status() );
 	}
 
+	/**
+	 * Data provider for {@see test_update_failed_order_logs_the_stripe_error_message()}.
+	 */
 	public function provide_failed_intents_with_error(): array {
 		return [
-			'payment intent' => [ 10.0, 'payment_intent', 'last_payment_error' ],
-			'setup intent'   => [ 0.0, 'setup_intent', 'last_setup_error' ],
+			'payment intent with last_payment_error' => [ 10.0, 'payment_intent', 'last_payment_error' ],
+			'payment intent with error'              => [ 10.0, 'payment_intent', 'error' ],
+			'setup intent with last_setup_error'     => [ 0.0, 'setup_intent', 'last_setup_error' ],
+			'setup intent with error'                => [ 0.0, 'setup_intent', 'error' ],
 		];
 	}
 

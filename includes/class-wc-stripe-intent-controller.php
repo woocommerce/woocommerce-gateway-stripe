@@ -1313,17 +1313,21 @@ class WC_Stripe_Intent_Controller {
 
 			if ( ! empty( $order_id ) && ! empty( $intent_id ) ) {
 				$payment_needed = 0 < $order->get_total();
+				$intent_error   = null;
 				if ( $payment_needed ) {
-					$intent = WC_Stripe_API::retrieve( "payment_intents/$intent_id" );
+					$intent       = WC_Stripe_API::retrieve( "payment_intents/$intent_id" );
+					$intent_error = $intent->last_payment_error ?? $intent->error ?? null;
 				} else {
-					$intent = WC_Stripe_API::retrieve( "setup_intents/$intent_id" );
+					$intent       = WC_Stripe_API::retrieve( "setup_intents/$intent_id" );
+					$intent_error = $intent->last_setup_error ?? $intent->error ?? null;
 				}
-				// Setup intents report a failure in last_setup_error, payment intents in last_payment_error.
-				$error = $intent->last_payment_error ?? $intent->last_setup_error ?? $intent->error ?? null;
 
-				if ( ! empty( $error ) ) {
-					WC_Stripe_Logger::error( 'Error when processing payment: ' . $error->message );
-					throw new WC_Stripe_Exception( __( "We're not able to process this payment. Please try again later.", 'woocommerce-gateway-stripe' ) );
+				if ( ! empty( $intent_error ) ) {
+					WC_Stripe_Logger::error( 'Error when processing payment: ' . $intent_error->message );
+					throw new WC_Stripe_Exception(
+						'The intent reports an error.',
+						__( "We're not able to process this payment. Please try again later.", 'woocommerce-gateway-stripe' ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+					);
 				}
 
 				if ( $payment_needed ) {
