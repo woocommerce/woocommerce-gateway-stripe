@@ -826,12 +826,16 @@ export const getStaleCheckoutTotalMessage = () =>
  * Remove a stale-total notice a prior failed resync left on the classic checkout.
  *
  * WooCommerce's `updated_checkout` refresh doesn't clear notices prepended to the
- * notices wrapper, so a later successful resync must retract it itself. Matched by
- * message text to avoid removing unrelated checkout errors.
+ * notices wrapper, so a later successful resync must retract it itself. The notice
+ * can also sit directly in `form.checkout`, which `showErrorCheckout()` uses when
+ * the notices wrapper is missing. Matched by message text to avoid removing
+ * unrelated checkout errors.
  */
 export const clearStaleCheckoutTotalNotice = () => {
 	const message = getStaleCheckoutTotalMessage();
-	jQuery( '.woocommerce-notices-wrapper .woocommerce-error' )
+	jQuery(
+		'.woocommerce-notices-wrapper .woocommerce-error, form.checkout > .woocommerce-error'
+	)
 		.filter( ( index, element ) => element.textContent.trim() === message )
 		.remove();
 };
