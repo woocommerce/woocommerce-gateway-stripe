@@ -6,6 +6,7 @@ import {
 	getHiddenBillingFields,
 	getUserDataForCheckoutSession,
 	getStripeServerData,
+	showClassicCheckoutError,
 	showErrorCheckout,
 	getExcludedPaymentMethodTypesForBillingCountry,
 	stripeJsSupportsCheckoutSessions,
@@ -872,7 +873,9 @@ describe( 'showErrorCheckout', () => {
 		dispatch.mockReturnValue( { createErrorNotice } );
 		global.wcSettings = { wcBlocksConfig: { foo: true } };
 
-		showErrorCheckout( 'Your card was declined.' );
+		showErrorCheckout( 'Your card was declined.', {
+			isBlocksCheckout: true,
+		} );
 
 		expect( createErrorNotice ).toHaveBeenCalledWith(
 			'Your card was declined.',
@@ -880,6 +883,37 @@ describe( 'showErrorCheckout', () => {
 		);
 		// The classic notice markup must not also be prepended.
 		expect( container.prepend ).not.toHaveBeenCalled();
+	} );
+
+	// Regression: wcBlocksConfig is truthy on a classic checkout too, and anything that loads
+	// wp-notices registers core/notices. Nothing on a classic page renders that store, so an error
+	// written to it is never shown to the shopper.
+	it( 'renders the classic notice on a classic checkout even when core/notices is registered', () => {
+		const createErrorNotice = jest.fn();
+		dispatch.mockReturnValue( { createErrorNotice } );
+		global.wcSettings = { wcBlocksConfig: { foo: true } };
+
+		showErrorCheckout( 'Your card number is incomplete.' );
+
+		expect( createErrorNotice ).not.toHaveBeenCalled();
+		expect( container.prepend ).toHaveBeenCalledWith(
+			expect.stringContaining( 'Your card number is incomplete.' )
+		);
+	} );
+
+	it( 'renders the classic notice when the caller says it is not the Blocks checkout', () => {
+		const createErrorNotice = jest.fn();
+		dispatch.mockReturnValue( { createErrorNotice } );
+		global.wcSettings = { wcBlocksConfig: { foo: true } };
+
+		showErrorCheckout( 'Your card number is incomplete.', {
+			isBlocksCheckout: false,
+		} );
+
+		expect( createErrorNotice ).not.toHaveBeenCalled();
+		expect( container.prepend ).toHaveBeenCalledWith(
+			expect.stringContaining( 'Your card number is incomplete.' )
+		);
 	} );
 
 	// Regression: on a woocommerce/classic-shortcode page wcBlocksConfig is truthy but the
@@ -890,7 +924,9 @@ describe( 'showErrorCheckout', () => {
 		global.wcSettings = { wcBlocksConfig: { foo: true } };
 
 		expect( () =>
-			showErrorCheckout( 'Your card was declined.' )
+			showErrorCheckout( 'Your card was declined.', {
+				isBlocksCheckout: true,
+			} )
 		).not.toThrow();
 
 		expect( container.prepend ).toHaveBeenCalledWith(
@@ -922,6 +958,66 @@ describe( 'showErrorCheckout', () => {
 		expect( global.jQuery.scroll_to_notices ).toHaveBeenCalledWith(
 			checkoutForm
 		);
+	} );
+
+	describe( 'showClassicCheckoutError', () => {
+		it( 'renders the classic notice even when core/notices is registered', () => {
+			const createErrorNotice = jest.fn();
+			dispatch.mockReturnValue( { createErrorNotice } );
+			global.wcSettings = { wcBlocksConfig: { foo: true } };
+
+			showClassicCheckoutError( 'Your card number is incomplete.' );
+
+			expect( createErrorNotice ).not.toHaveBeenCalled();
+			expect( container.prepend ).toHaveBeenCalledWith(
+				'<ul class="woocommerce-error" role="alert"><li>Your card number is incomplete.</li></ul>'
+			);
+			expect( global.jQuery.scroll_to_notices ).toHaveBeenCalledWith(
+				container
+			);
+		} );
+
+		it( 'does not use the Blocks StoreNotice component', () => {
+			dispatch.mockReturnValue( null );
+			global.wcSettings = { wcBlocksConfig: { foo: true } };
+			global.wc = { blocksCheckout: { StoreNotice: jest.fn() } };
+
+			showClassicCheckoutError( 'Your card was declined.' );
+
+			expect( container.prepend ).toHaveBeenCalledWith(
+				expect.stringContaining( 'woocommerce-error' )
+			);
+			expect(
+				global.wc.blocksCheckout.StoreNotice
+			).not.toHaveBeenCalled();
+		} );
+
+		it( 'keeps markup that already has a woocommerce-error list', () => {
+			const html =
+				'<ul class="woocommerce-error" role="alert"><li>One</li><li>Two</li></ul>';
+
+			showClassicCheckoutError( html );
+
+			expect( container.prepend ).toHaveBeenCalledWith( html );
+		} );
+
+		it( 'accepts an error object', () => {
+			showClassicCheckoutError( { message: 'Card declined' } );
+
+			expect( container.prepend ).toHaveBeenCalledWith(
+				expect.stringContaining( 'Card declined' )
+			);
+		} );
+
+		it( 'falls back to the checkout form when the notices wrapper is missing', () => {
+			hasNoticesWrapper = false;
+
+			showClassicCheckoutError( 'Your card was declined.' );
+
+			expect( checkoutForm.prepend ).toHaveBeenCalledWith(
+				expect.stringContaining( 'Your card was declined.' )
+			);
+		} );
 	} );
 
 	describe( 'getExcludedPaymentMethodTypesForBillingCountry', () => {

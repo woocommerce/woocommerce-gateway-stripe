@@ -7,7 +7,7 @@
  */
 const mockProcessPayment = jest.fn();
 const mockResetCheckoutCompletionState = jest.fn();
-const mockShowErrorCheckout = jest.fn();
+const mockShowClassicCheckoutError = jest.fn();
 let mockEmptyWrappers = [];
 let mockUsingSavedMethod = false;
 let mockSelectedMethod = 'card';
@@ -25,7 +25,8 @@ jest.mock( '../../../stripe-utils', () => ( {
 	removeCheckoutSessionIdFromForm: jest.requireActual(
 		'../../../stripe-utils/utils'
 	).removeCheckoutSessionIdFromForm,
-	showErrorCheckout: ( ...args ) => mockShowErrorCheckout( ...args ),
+	showClassicCheckoutError: ( ...args ) =>
+		mockShowClassicCheckoutError( ...args ),
 	togglePaymentMethodForCountry: () => {},
 } ) );
 
@@ -79,7 +80,7 @@ describe( 'classic checkout place-order handler', () => {
 		mockProcessPayment.mockReset();
 		mockProcessPayment.mockReturnValue( false );
 		mockResetCheckoutCompletionState.mockReset();
-		mockShowErrorCheckout.mockReset();
+		mockShowClassicCheckoutError.mockReset();
 
 		document.body.innerHTML = '<form class="checkout"></form>';
 
@@ -101,8 +102,8 @@ describe( 'classic checkout place-order handler', () => {
 		expect( placeOrder() ).toBe( false );
 		expect( mockProcessPayment ).not.toHaveBeenCalled();
 		expect( mockResetCheckoutCompletionState ).toHaveBeenCalledTimes( 1 );
-		expect( mockShowErrorCheckout ).toHaveBeenCalledTimes( 1 );
-		expect( mockShowErrorCheckout.mock.calls[ 0 ][ 0 ] ).toContain(
+		expect( mockShowClassicCheckoutError ).toHaveBeenCalledTimes( 1 );
+		expect( mockShowClassicCheckoutError.mock.calls[ 0 ][ 0 ] ).toContain(
 			'First name is a required field.'
 		);
 	} );
@@ -117,12 +118,12 @@ describe( 'classic checkout place-order handler', () => {
 		mockEmptyWrappers = [ wrapper ];
 
 		expect( placeOrder() ).toBe( false );
-		expect( mockShowErrorCheckout.mock.calls[ 0 ][ 0 ] ).toContain(
+		expect( mockShowClassicCheckoutError.mock.calls[ 0 ][ 0 ] ).toContain(
 			'First name is a required field.'
 		);
-		expect( mockShowErrorCheckout.mock.calls[ 0 ][ 0 ] ).not.toContain(
-			'First name *'
-		);
+		expect(
+			mockShowClassicCheckoutError.mock.calls[ 0 ][ 0 ]
+		).not.toContain( 'First name *' );
 	} );
 
 	it( 'shows a notice for each empty required field', () => {
@@ -132,8 +133,8 @@ describe( 'classic checkout place-order handler', () => {
 		];
 
 		expect( placeOrder() ).toBe( false );
-		expect( mockShowErrorCheckout ).toHaveBeenCalledTimes( 1 );
-		const html = mockShowErrorCheckout.mock.calls[ 0 ][ 0 ];
+		expect( mockShowClassicCheckoutError ).toHaveBeenCalledTimes( 1 );
+		const html = mockShowClassicCheckoutError.mock.calls[ 0 ][ 0 ];
 		expect( html ).toContain( 'First name is a required field.' );
 		expect( html ).toContain( 'Last name is a required field.' );
 		expect( ( html.match( /<li>/g ) || [] ).length ).toBe( 2 );
@@ -148,7 +149,7 @@ describe( 'classic checkout place-order handler', () => {
 		mockEmptyWrappers = [ wrapper ];
 
 		expect( placeOrder() ).toBe( false );
-		expect( mockShowErrorCheckout.mock.calls[ 0 ][ 0 ] ).toContain(
+		expect( mockShowClassicCheckoutError.mock.calls[ 0 ][ 0 ] ).toContain(
 			'<a href="#billing_first_name">First name</a> is a required field.'
 		);
 	} );
@@ -161,8 +162,8 @@ describe( 'classic checkout place-order handler', () => {
 		mockEmptyWrappers = [ wrapper ];
 
 		expect( placeOrder() ).toBe( false );
-		expect( mockShowErrorCheckout ).toHaveBeenCalledTimes( 1 );
-		expect( mockShowErrorCheckout.mock.calls[ 0 ][ 0 ] ).toContain(
+		expect( mockShowClassicCheckoutError ).toHaveBeenCalledTimes( 1 );
+		expect( mockShowClassicCheckoutError.mock.calls[ 0 ][ 0 ] ).toContain(
 			'Please fill in all required fields.'
 		);
 	} );
@@ -172,7 +173,7 @@ describe( 'classic checkout place-order handler', () => {
 
 		expect( mockProcessPayment ).toHaveBeenCalled();
 		expect( mockResetCheckoutCompletionState ).not.toHaveBeenCalled();
-		expect( mockShowErrorCheckout ).not.toHaveBeenCalled();
+		expect( mockShowClassicCheckoutError ).not.toHaveBeenCalled();
 	} );
 
 	it( 'blocks a saved-token checkout and shows a per-field notice when a required field is empty', () => {
@@ -182,7 +183,7 @@ describe( 'classic checkout place-order handler', () => {
 		expect( placeOrder() ).toBe( false );
 		expect( mockProcessPayment ).not.toHaveBeenCalled();
 		expect( mockResetCheckoutCompletionState ).toHaveBeenCalledTimes( 1 );
-		expect( mockShowErrorCheckout ).toHaveBeenCalledTimes( 1 );
+		expect( mockShowClassicCheckoutError ).toHaveBeenCalledTimes( 1 );
 	} );
 
 	it( 'lets core submit a saved token when required fields are filled', () => {
@@ -191,7 +192,7 @@ describe( 'classic checkout place-order handler', () => {
 		expect( placeOrder() ).toBeUndefined();
 		expect( mockProcessPayment ).not.toHaveBeenCalled();
 		expect( mockResetCheckoutCompletionState ).not.toHaveBeenCalled();
-		expect( mockShowErrorCheckout ).not.toHaveBeenCalled();
+		expect( mockShowClassicCheckoutError ).not.toHaveBeenCalled();
 	} );
 
 	// A saved token bypasses Checkout Session confirmation, so a stale Session id
@@ -259,7 +260,7 @@ describe.each( [
 		mockStripeServerData = serverData;
 		mockProcessPayment.mockReset();
 		mockProcessPayment.mockReturnValue( false );
-		mockShowErrorCheckout.mockReset();
+		mockShowClassicCheckoutError.mockReset();
 
 		document.body.innerHTML = formMarkup;
 
@@ -280,7 +281,7 @@ describe.each( [
 
 		expect( submit() ).toBeUndefined();
 		expect( mockProcessPayment ).not.toHaveBeenCalled();
-		expect( mockShowErrorCheckout ).not.toHaveBeenCalled();
+		expect( mockShowClassicCheckoutError ).not.toHaveBeenCalled();
 	} );
 
 	it( 'delegates to processPayment when a Stripe method is selected', () => {

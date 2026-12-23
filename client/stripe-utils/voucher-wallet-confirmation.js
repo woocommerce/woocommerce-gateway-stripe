@@ -72,6 +72,10 @@ const resolvePostPaymentUrl = ( encodedReturnUrl, orderId ) => {
  * @param {Object} jQueryForm The jQuery object for the form being submitted.
  */
 export const confirmVoucherPayment = async ( api, jQueryForm ) => {
+	// The form is found as form.checkout, or #order_review on order pay. Neither exists on the
+	// Blocks checkout, and this module is shared by the classic and Blocks scripts, which can
+	// both load on the same page, so the form is the reliable signal of which checkout this is.
+	const isBlocksCheckout = ! jQueryForm?.length;
 	const stripeServerData = getStripeServerData();
 	const isOrderPay = stripeServerData?.isOrderPay;
 
@@ -132,7 +136,7 @@ export const confirmVoucherPayment = async ( api, jQueryForm ) => {
 		}
 	} catch ( error ) {
 		unblockCheckoutForm( jQueryForm );
-		showErrorCheckout( error.message );
+		showErrorCheckout( error.message, { isBlocksCheckout } );
 		return;
 	}
 
@@ -142,7 +146,8 @@ export const confirmVoucherPayment = async ( api, jQueryForm ) => {
 			__(
 				'There was a problem processing the payment. Please refresh the page to try again.',
 				'woocommerce-gateway-stripe'
-			)
+			),
+			{ isBlocksCheckout }
 		);
 		return;
 	}
@@ -164,6 +169,8 @@ export const confirmVoucherPayment = async ( api, jQueryForm ) => {
  * @param {Object} jQueryForm The jQuery object for the form being submitted.
  */
 export const confirmWalletPayment = async ( api, jQueryForm ) => {
+	// See confirmVoucherPayment() for why the form tells us which checkout this is.
+	const isBlocksCheckout = ! jQueryForm?.length;
 	const isOrderPay = getStripeServerData()?.isOrderPay;
 	const isChangingPayment = getStripeServerData()?.isChangingPayment;
 
@@ -210,7 +217,8 @@ export const confirmWalletPayment = async ( api, jQueryForm ) => {
 			__(
 				'There was a problem processing the payment. Please refresh the page to try again.',
 				'woocommerce-gateway-stripe'
-			)
+			),
+			{ isBlocksCheckout }
 		);
 		unblockBlockCheckout();
 		resetBlockCheckoutPaymentState();
@@ -292,7 +300,7 @@ export const confirmWalletPayment = async ( api, jQueryForm ) => {
 			}
 		}
 	} catch ( error ) {
-		showErrorCheckout( error.message );
+		showErrorCheckout( error.message, { isBlocksCheckout } );
 	} finally {
 		unblockCheckoutForm( jQueryForm );
 		unblockBlockCheckout();
