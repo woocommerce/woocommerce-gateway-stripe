@@ -265,7 +265,14 @@ if ( ! class_exists( 'WC_Stripe_Connect_API' ) ) {
 			}
 
 			$http_timeout = 60; // 1 minute
-			wc_set_time_limit( $http_timeout + 10 );
+			// The limit applies to the whole PHP process, which can be a long-running import or queue
+			// runner, so never lower it. Zero means there is no limit.
+			$minimum_time_limit = $http_timeout + 10; // 70 seconds
+			$current_time_limit = (int) ini_get( 'max_execution_time' );
+			if ( $current_time_limit > 0 && $current_time_limit < $minimum_time_limit ) {
+				wc_set_time_limit( $minimum_time_limit );
+			}
+
 			$args = [
 				'headers'     => $headers,
 				'method'      => $method,

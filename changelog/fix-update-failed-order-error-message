@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Log the Stripe error message when a failed payment or setup intent is reported from checkout.
