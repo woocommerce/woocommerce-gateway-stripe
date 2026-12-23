@@ -77,11 +77,11 @@ export const openLinkPopup = async (
 					popupPage
 						? popupPage.waitForEvent( 'close', {
 								timeout: 90 * 1000,
-						  } )
+							} )
 						: modal.waitFor( {
 								state: 'hidden',
 								timeout: 90 * 1000,
-						  } );
+							} );
 				return {
 					content,
 					waitForClose,

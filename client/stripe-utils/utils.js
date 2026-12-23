@@ -490,8 +490,8 @@ const isDeferredPaymentFlow = () => {
 	const stripeServerData = getStripeServerData();
 	return Boolean(
 		stripeServerData?.isOrderPay ||
-			stripeServerData?.isChangingPayment ||
-			stripeServerData?.isAddPaymentMethod
+		stripeServerData?.isChangingPayment ||
+		stripeServerData?.isAddPaymentMethod
 	);
 };
 

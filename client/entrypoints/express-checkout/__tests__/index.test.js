@@ -214,7 +214,6 @@ describe( 'Express Checkout cart/checkout bootstrap', () => {
 
 		// A live cart mutation re-runs init(); the consume-once flag now routes it
 		// through the AJAX path instead of reusing the stale snapshot.
-		// eslint-disable-next-line global-require
 		require( 'jquery' )( document.body ).trigger( 'updated_cart_totals' );
 
 		expect( mockGetCartDetails ).toHaveBeenCalledTimes( 1 );
@@ -291,7 +290,6 @@ describe( 'Express Checkout product page variation breakdown', () => {
 		].forEach( ( m ) => m.mockReset() );
 
 		// The BlockUI plugin (`.block()`/`.unblock()`) isn't loaded in jsdom.
-		// eslint-disable-next-line global-require
 		const jq = require( 'jquery' );
 		jq.fn.block = function () {
 			return this;
@@ -339,7 +337,6 @@ describe( 'Express Checkout product page variation breakdown', () => {
 
 		loadEntrypoint();
 
-		// eslint-disable-next-line global-require
 		require( 'jquery' )( document.body ).trigger(
 			'woocommerce_variation_has_changed'
 		);
@@ -374,7 +371,6 @@ describe( 'Express Checkout product page variation breakdown', () => {
 
 		loadEntrypoint();
 
-		// eslint-disable-next-line global-require
 		const jq = require( 'jquery' );
 		const qtyInput = document.querySelector( '.qty' );
 		qtyInput.value = '2';
@@ -416,7 +412,6 @@ describe( 'Express Checkout product page variation breakdown', () => {
 		// Apple Pay and Google Pay each mount their own Elements group.
 		expect( elementsList.length ).toBeGreaterThan( 1 );
 
-		// eslint-disable-next-line global-require
 		require( 'jquery' )( document.body ).trigger(
 			'woocommerce_variation_has_changed'
 		);
@@ -579,12 +574,10 @@ describe( 'Express Checkout order failures', () => {
 
 			// Resolve the mocks from the same module registry the entrypoint loaded from;
 			// `jest.resetModules()` hands each test its own copy.
-			// eslint-disable-next-line global-require
 			const jq = require( 'jquery' );
 			const {
 				onAbortPaymentHandler,
 				onConfirmHandler,
-				// eslint-disable-next-line global-require
 			} = require( 'wcstripe/express-checkout/event-handler' );
 
 			jq( document.body ).trigger( 'updated_checkout' );

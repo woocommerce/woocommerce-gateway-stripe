@@ -11,7 +11,7 @@ const PaymentMethodUnavailableDueTaxSetupPill = ( { label } ) => {
 			) }
 		>
 			{ sprintf(
-				/* translators: $1: a payment method name */
+				/* translators: %1$s: a payment method name */
 				__(
 					"%1$s is unavailable due to the store tax setup being based on the customer's billing address.",
 					'woocommerce-gateway-stripe'

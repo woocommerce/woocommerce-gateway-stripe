@@ -117,11 +117,11 @@ const AgenticCommerceSection = () => {
 								'woocommerce-gateway-stripe'
 							),
 							err.message
-					  )
+						)
 					: __(
 							'Could not load Agentic Commerce settings.',
 							'woocommerce-gateway-stripe'
-					  )
+						)
 			);
 		} finally {
 			setIsLoadingSettings( false );
@@ -283,11 +283,11 @@ const AgenticCommerceSection = () => {
 								? __(
 										'Add-on / configurator products are excluded from the feed above, so this redirect option does not apply to the excluded products.',
 										'woocommerce-gateway-stripe'
-								  )
+									)
 								: __(
 										'For included add-on / configurator products, ensure that Stripe redirects shoppers to your store to configure the products and make purchases.',
 										'woocommerce-gateway-stripe'
-								  )
+									)
 						}
 						checked={ autoRedirectCheckoutAddons }
 						disabled={ autoExcludeAddons }
@@ -356,7 +356,7 @@ const AgenticCommerceSection = () => {
 													/>
 												),
 											},
-									  } )
+										} )
 									: interpolateComponents( {
 											mixedString: __(
 												'Set up webhooks in {{strong}}Account details{{/strong}} on the Settings tab, then set endpoint URL to your webhook URL',
@@ -365,7 +365,7 @@ const AgenticCommerceSection = () => {
 											components: {
 												strong: <strong />,
 											},
-									  } ) }
+										} ) }
 							</li>
 							<li>
 								{ interpolateComponents( {

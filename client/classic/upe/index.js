@@ -13,7 +13,6 @@ import './style.scss';
 // Read once for the dependency list below; the readiness gate re-checks the
 // live global instead, since an optimizer can reorder the inline settings
 // script to run after this bundle.
-// eslint-disable-next-line camelcase
 const bootstrapParams =
 	// eslint-disable-next-line camelcase
 	typeof wc_stripe_upe_params !== 'undefined' ? wc_stripe_upe_params : null;

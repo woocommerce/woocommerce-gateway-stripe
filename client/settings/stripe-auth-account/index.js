@@ -23,11 +23,11 @@ const getHelpText = ( testMode ) => {
 			? __(
 					'By clicking "Connect a test account", you agree to the {{tosLink}}Terms of service.{{/tosLink}}',
 					'woocommerce-gateway-stripe'
-			  )
+				)
 			: __(
 					'By clicking "Connect an account", you agree to the {{tosLink}}Terms of service.{{/tosLink}}',
 					'woocommerce-gateway-stripe'
-			  ),
+				),
 		components: {
 			tosLink: (
 				// eslint-disable-next-line jsx-a11y/anchor-has-content
@@ -54,7 +54,7 @@ const getHeading = ( testMode ) => {
 		: __(
 				'Connect with Stripe in live mode',
 				'woocommerce-gateway-stripe'
-		  );
+			);
 };
 
 /**

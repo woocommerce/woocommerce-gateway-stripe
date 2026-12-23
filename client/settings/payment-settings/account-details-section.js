@@ -183,7 +183,7 @@ const AccountDetailsSection = ( { setModalType, setKeepModalContent } ) => {
 							: __(
 									'Account status',
 									'woocommerce-gateway-stripe'
-							  ) }
+								) }
 					</h4>
 
 					{ isTestMode && (

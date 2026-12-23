@@ -44,7 +44,7 @@ const getTabs = ( isAgenticCommerceEnabled ) => [
 						'woocommerce-gateway-stripe'
 					),
 				},
-		  ]
+			]
 		: [] ),
 ];
 

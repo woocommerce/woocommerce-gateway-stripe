@@ -27,7 +27,6 @@ export const legacyHashchangeHandler = ( api, showError ) => {
 
 	// Cleanup the URL.
 	// https://stackoverflow.com/a/5298684
-	// eslint-disable-next-line no-undef
 	history.replaceState(
 		'',
 		document.title,
