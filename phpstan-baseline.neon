@@ -1831,12 +1831,6 @@ parameters:
 			path: includes/class-wc-stripe-intent-controller.php
 
 		-
-			message: '#^Cannot access property \$message on true\.$#'
-			identifier: property.nonObject
-			count: 1
-			path: includes/class-wc-stripe-intent-controller.php
-
-		-
 			message: '#^Cannot access property \$metadata on object\|false\.$#'
 			identifier: property.nonObject
 			count: 1
