@@ -59,6 +59,13 @@ class WC_Subscription extends WC_Order {
 	private $captured_notes = [];
 
 	/**
+	 * Order returned by get_last_order().
+	 *
+	 * @var WC_Order|null
+	 */
+	private $last_order = null;
+
+	/**
 	 * Initializes a specific subscription if the ID is passed, otherwise a new and empty instance of a subscription.
 	 *
 	 * This class should NOT be instantiated, instead the functions wcs_create_subscription() and wcs_get_subscription()
@@ -198,6 +205,32 @@ class WC_Subscription extends WC_Order {
 	 */
 	public function set_mock_date( $date_type, $timestamp ) {
 		$this->dates[ $date_type ] = (int) $timestamp;
+	}
+
+	/**
+	 * Mock for WC_Subscription::get_last_order(). Returns the order seeded with set_mock_last_order(), whatever the arguments.
+	 *
+	 * @param string       $return_fields    'ids' or 'all'.
+	 * @param string|array $order_types      Order types to consider.
+	 * @param array        $exclude_statuses Statuses to exclude.
+	 * @return WC_Order|int|false
+	 */
+	public function get_last_order( $return_fields = 'ids', $order_types = [ 'parent', 'renewal' ], $exclude_statuses = [] ) {
+		if ( ! $this->last_order instanceof WC_Order ) {
+			return false;
+		}
+
+		return 'ids' === $return_fields ? $this->last_order->get_id() : $this->last_order;
+	}
+
+	/**
+	 * Test-only helper to seed the order get_last_order() returns. Not part of the real WC_Subscription interface.
+	 *
+	 * @param WC_Order|null $order The order, or null for none.
+	 * @return void
+	 */
+	public function set_mock_last_order( $order ) {
+		$this->last_order = $order;
 	}
 
 	/**

@@ -53,6 +53,18 @@ if ( ! class_exists( 'WC_Subscription' ) ) {
 		public function get_time( $date_type, $timezone = 'gmt', $exclude_statuses = array() ) {
 			return time();
 		}
+
+		/**
+		 * Get the latest order related to the subscription.
+		 *
+		 * @param string       $return_fields    'ids' for the order ID, 'all' for the order object.
+		 * @param string|array $order_types      Order types to consider: 'parent', 'renewal', 'switch', or 'any'.
+		 * @param array        $exclude_statuses Order statuses to exclude.
+		 * @return WC_Order|int|false The latest order or its ID, or false when there is none.
+		 */
+		public function get_last_order( $return_fields = 'ids', $order_types = array( 'parent', 'renewal' ), $exclude_statuses = array() ) {
+			return false;
+		}
 	}
 }
 

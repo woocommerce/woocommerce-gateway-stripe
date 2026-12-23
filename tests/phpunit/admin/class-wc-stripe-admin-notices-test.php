@@ -2352,4 +2352,86 @@ class WC_Stripe_Admin_Notices_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 			'manual secret test' => [ 'get_webhook_manual_secret_notice_option', 'webhook_manual_secret_', 'test', 'live' ],
 		];
 	}
+
+	/**
+	 * @dataProvider provide_radar_blocked_renewals_notice_screens
+	 *
+	 * @param string $screen_id     The current admin screen.
+	 * @param bool   $expect_notice Whether the notice is shown.
+	 */
+	public function test_radar_blocked_renewals_notice_is_shown_on_woocommerce_screens( string $screen_id, bool $expect_notice ): void {
+		global $wc_order_types;
+
+		$original_order_types = $wc_order_types;
+		$original_screen      = $GLOBALS['current_screen'] ?? null;
+		wc_register_order_type( 'shop_subscription', [ 'class_name' => 'WC_Subscription' ] );
+		set_current_screen( $screen_id );
+		update_option( 'wc_stripe_radar_blocked_renewals_scan_complete', 'yes' );
+
+		try {
+			$this->create_on_hold_subscription_flagged_for_radar_block();
+			$this->create_on_hold_subscription_flagged_for_radar_block();
+
+			$notices = new WC_Stripe_Admin_Notices();
+			$notices->check_radar_blocked_renewals();
+
+			if ( ! $expect_notice ) {
+				$this->assertArrayNotHasKey( 'radar_blocked_renewals', $notices->notices );
+				return;
+			}
+
+			$notice = $notices->notices['radar_blocked_renewals'];
+			$this->assertStringContainsString( '2 subscriptions are on hold because Stripe Radar blocked their renewal payment, and no further payment was attempted.', $notice['message'] );
+			$this->assertStringContainsString( 'copy the &quot;Customer payment page&quot; link', $notice['message'] );
+			$this->assertTrue( $notice['dismissible'] );
+			$this->assertStringContainsString( esc_url( WC_Stripe_Radar_Blocked_Renewals::get_list_table_url() ), $notice['actions'][0] );
+		} finally {
+			delete_option( 'wc_stripe_radar_blocked_renewals_scan_complete' );
+			delete_option( 'wc_stripe_radar_blocked_renewals_notice_dismissed' );
+			unregister_post_type( 'shop_subscription' );
+			$wc_order_types            = $original_order_types;
+			$GLOBALS['current_screen'] = $original_screen; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+		}
+	}
+
+	public function provide_radar_blocked_renewals_notice_screens(): array {
+		return [
+			'WooCommerce settings' => [ 'woocommerce_page_wc-settings', true ],
+			'dashboard'            => [ 'dashboard', false ],
+		];
+	}
+
+	public function test_radar_blocked_renewals_notice_can_be_dismissed(): void {
+		wp_set_current_user( $this->factory->user->create( [ 'role' => 'administrator' ] ) );
+		$_GET['wc-stripe-hide-notice']   = 'radar_blocked_renewals';
+		$_GET['_wc_stripe_notice_nonce'] = wp_create_nonce( 'wc_stripe_hide_notices_nonce' );
+
+		try {
+			( new WC_Stripe_Admin_Notices() )->hide_notices();
+
+			$this->assertSame( 'yes', get_option( 'wc_stripe_radar_blocked_renewals_notice_dismissed' ) );
+		} finally {
+			unset( $_GET['wc-stripe-hide-notice'], $_GET['_wc_stripe_notice_nonce'] );
+			delete_option( 'wc_stripe_radar_blocked_renewals_notice_dismissed' );
+		}
+	}
+
+	/**
+	 * Stores a flagged subscription on hold. The test double keeps its status in memory, so the stored status is written directly.
+	 *
+	 * @return void
+	 */
+	private function create_on_hold_subscription_flagged_for_radar_block(): void {
+		global $wpdb;
+
+		$subscription = new WC_Subscription();
+		$subscription->update_meta_data( WC_Stripe_Radar_Blocked_Renewals::RENEWAL_ORDER_META_KEY, 1 );
+		$subscription->save();
+
+		if ( WC_Stripe_Woo_Compat_Utils::is_custom_orders_table_enabled() ) {
+			$wpdb->update( $wpdb->prefix . 'wc_orders', [ 'status' => 'wc-on-hold' ], [ 'id' => $subscription->get_id() ] );
+		} else {
+			$wpdb->update( $wpdb->posts, [ 'post_status' => 'wc-on-hold' ], [ 'ID' => $subscription->get_id() ] );
+		}
+	}
 }
