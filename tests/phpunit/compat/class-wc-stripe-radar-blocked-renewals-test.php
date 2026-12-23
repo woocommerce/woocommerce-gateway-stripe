@@ -295,6 +295,34 @@ class WC_Stripe_Radar_Blocked_Renewals_Test extends WP_UnitTestCase {
 	 *
 	 * @param bool $use_hpos Whether HPOS is authoritative.
 	 */
+	public function test_count_subscriptions_for_notice_keeps_notice_after_database_error( bool $use_hpos ): void {
+		global $wpdb;
+
+		$this->configure_storage( $use_hpos );
+		update_option( 'wc_stripe_radar_blocked_renewals_scan_complete', 'yes' );
+		$this->create_stored_subscription( 'wc-on-hold', true );
+
+		$break_count_query = static function ( $query ) {
+			return is_string( $query ) && false !== strpos( $query, WC_Stripe_Radar_Blocked_Renewals::RENEWAL_ORDER_META_KEY ) ? 'SELECT missing_column FROM missing_table' : $query;
+		};
+		add_filter( 'query', $break_count_query );
+		$suppress_errors = $wpdb->suppress_errors();
+		try {
+			$this->assertSame( 0, WC_Stripe_Radar_Blocked_Renewals::count_subscriptions_for_notice() );
+		} finally {
+			$wpdb->suppress_errors( $suppress_errors );
+			remove_filter( 'query', $break_count_query );
+		}
+
+		$this->assertFalse( get_option( 'wc_stripe_radar_blocked_renewals_notice_dismissed' ) );
+		$this->assertSame( 1, WC_Stripe_Radar_Blocked_Renewals::count_subscriptions_for_notice() );
+	}
+
+	/**
+	 * @dataProvider storage_provider
+	 *
+	 * @param bool $use_hpos Whether HPOS is authoritative.
+	 */
 	public function test_get_list_table_url( bool $use_hpos ): void {
 		$this->configure_storage( $use_hpos );
 

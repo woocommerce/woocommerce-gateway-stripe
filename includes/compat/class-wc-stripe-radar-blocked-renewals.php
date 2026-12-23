@@ -128,9 +128,14 @@ final class WC_Stripe_Radar_Blocked_Renewals {
 	/**
 	 * Counts the flagged subscriptions that are still on hold.
 	 *
-	 * @return int
+	 * @return int|null Null on a database error.
 	 */
-	public static function count_flagged_subscriptions(): int {
+	public static function count_flagged_subscriptions(): ?int {
+		global $wpdb;
+
+		// Both queries below report a failed query as no results, so only the error tells it apart from a real zero.
+		$wpdb->last_error = '';
+
 		// The posts-storage order query ignores meta_query, so it would count every subscription on hold.
 		if ( ! WC_Stripe_Woo_Compat_Utils::is_custom_orders_table_enabled() ) {
 			$query = new WP_Query(
@@ -139,25 +144,27 @@ final class WC_Stripe_Radar_Blocked_Renewals {
 					'post_status'    => 'wc-on-hold',
 					'fields'         => 'ids',
 					'posts_per_page' => 1,
+					// WP_Query would cache a failed query's empty result, and a later request would read it as a real zero.
+					'cache_results'  => false,
 					'meta_query'     => [ self::get_flag_meta_query() ], // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
 				]
 			);
-
-			return absint( $query->found_posts );
+			$count = absint( $query->found_posts );
+		} else {
+			$result = wc_get_orders(
+				[
+					'type'       => 'shop_subscription',
+					'status'     => [ 'wc-on-hold' ],
+					'return'     => 'ids',
+					'limit'      => 1,
+					'paginate'   => true,
+					'meta_query' => [ self::get_flag_meta_query() ], // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+				]
+			);
+			$count  = is_object( $result ) && isset( $result->total ) ? absint( $result->total ) : null;
 		}
 
-		$result = wc_get_orders(
-			[
-				'type'       => 'shop_subscription',
-				'status'     => [ 'wc-on-hold' ],
-				'return'     => 'ids',
-				'limit'      => 1,
-				'paginate'   => true,
-				'meta_query' => [ self::get_flag_meta_query() ], // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
-			]
-		);
-
-		return is_object( $result ) && isset( $result->total ) ? absint( $result->total ) : 0;
+		return empty( $wpdb->last_error ) ? $count : null;
 	}
 
 	/**
@@ -171,6 +178,10 @@ final class WC_Stripe_Radar_Blocked_Renewals {
 		}
 
 		$count = self::count_flagged_subscriptions();
+		// Dismissing on a failed count would hide the notice for good, while flagged subscriptions remain.
+		if ( null === $count ) {
+			return 0;
+		}
 
 		// The scan runs once, so no subscription is flagged after this point: stop querying for good.
 		if ( 0 === $count ) {
