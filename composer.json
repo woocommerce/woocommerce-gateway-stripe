@@ -76,6 +76,7 @@
         "includes/migrations/class-wc-stripe-ocs-ap-default-on-update.php",
         "includes/migrations/class-wc-stripe-restore-adaptive-pricing-after-amount-mismatch-update.php",
         "includes/migrations/class-wc-stripe-remove-duplicate-webhook-keys.php",
+        "includes/migrations/class-wc-stripe-resolve-adaptive-pricing-currency-guards.php",
         "includes/notes/class-wc-stripe-whats-new-note.php",
         "includes/payment-methods/class-wc-stripe-express-checkout-custom-fields.php",
         "includes/payment-methods/class-wc-stripe-ocs-payment-gateway.php",
