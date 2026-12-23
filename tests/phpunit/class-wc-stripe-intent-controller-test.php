@@ -1592,6 +1592,8 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 	/**
 	 * Data provider for {@see test_update_failed_order_logs_the_stripe_error_message()}.
+	 *
+	 * @since x.x.x
 	 */
 	public function provide_failed_intents_with_error(): array {
 		return [
