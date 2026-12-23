@@ -112,6 +112,26 @@ class WC_Stripe_Database_Cache {
 	}
 
 	/**
+	 * Discard runtime snapshots so a later validation can observe another request's writes.
+	 * Stored values and their expiry must survive this refresh.
+	 *
+	 * @since x.x.x
+	 * @param string $key Cache key in the active mode.
+	 * @return void
+	 */
+	public static function invalidate_runtime_cache( string $key ): void {
+		$prefixed_key = self::add_key_prefix( $key );
+		unset( self::$in_memory_cache[ $prefixed_key ] );
+		wp_cache_delete( $prefixed_key, 'options' );
+
+		$notoptions = wp_cache_get( 'notoptions', 'options' );
+		if ( is_array( $notoptions ) && isset( $notoptions[ $prefixed_key ] ) ) {
+			unset( $notoptions[ $prefixed_key ] );
+			wp_cache_set( 'notoptions', $notoptions, 'options' );
+		}
+	}
+
+	/**
 	 * Gets a value from the cache for the specified mode.
 	 *
 	 * The key is automatically prefixed with "wcstripe_cache_[mode]_".
