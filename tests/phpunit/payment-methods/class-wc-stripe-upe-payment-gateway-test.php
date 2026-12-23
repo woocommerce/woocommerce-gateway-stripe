@@ -3007,6 +3007,160 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
+	 * A step after the charge can throw before the order is marked paid. When Stripe already took
+	 * the money, the redirect handler must keep the shopper on the order-received page and leave the
+	 * order unfailed, even when an earlier attempt on the same order had failed it. Otherwise it fails
+	 * the order and sends the shopper back to pay again. A refunded or disputed charge means the money
+	 * went back, so that order fails as usual.
+	 *
+	 * Uses the real payment lock: it must stay held while Stripe is asked and while the order is
+	 * written, or a webhook could pay the order in between and have that overwritten.
+	 *
+	 * @dataProvider provider_process_upe_redirect_payment_post_charge_failure
+	 *
+	 * @param string     $intent_status    The payment intent status Stripe reports.
+	 * @param bool       $is_pay_for_order Whether the redirect comes from the pay-for-order page.
+	 * @param bool       $payment_taken    Whether the order should be treated as paid.
+	 * @param string     $initial_status   The order status before the redirect is processed.
+	 * @param array|null $charge_response  What Stripe returns for the latest charge, or null when the intent has none.
+	 */
+	public function test_process_upe_redirect_payment_post_charge_failure( string $intent_status, bool $is_pay_for_order, bool $payment_taken, string $initial_status = OrderStatus::PENDING, ?array $charge_response = null ) {
+		WC_Stripe_Order_Helper::set_instance( null );
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+
+		$intent_id = 'pi_post_charge_failure';
+		$charge_id = 'ch_post_charge_failure';
+		$order     = WC_Helper_Order::create_order();
+		$order->set_status( $initial_status );
+		$order->save();
+		$order_id = $order->get_id();
+
+		$gateway = $this->getMockBuilder( WC_Stripe_UPE_Payment_Gateway::class )
+			->setConstructorArgs( [] )
+			->onlyMethods( [ 'process_order_for_confirmed_intent' ] )
+			->getMock();
+		$gateway->expects( $this->once() )
+			->method( 'process_order_for_confirmed_intent' )
+			->willThrowException( new WC_Stripe_Exception( 'save_pm_failed', 'Could not save the payment method.' ) );
+
+		$lock_during_lookup = '';
+		$stripe_response    = function ( $preempt, $parsed_args, $url ) use ( $intent_id, $intent_status, $charge_id, $charge_response, $order_id, $order_helper, &$lock_during_lookup ) {
+			if ( false !== strpos( $url, 'charges/' . $charge_id ) ) {
+				$is_error = isset( $charge_response['error'] );
+				return [
+					'response' => [ 'code' => $is_error ? 404 : 200 ],
+					'headers'  => [ 'Content-Type' => 'application/json' ],
+					'body'     => wp_json_encode(
+						$is_error ? $charge_response : array_merge(
+							[
+								'id'     => $charge_id,
+								'object' => 'charge',
+							],
+							$charge_response
+						)
+					),
+				];
+			}
+
+			if ( false === strpos( $url, 'payment_intents/' . $intent_id ) ) {
+				return $preempt;
+			}
+
+			$lock_during_lookup = $order_helper->get_order_existing_payment_lock( wc_get_order( $order_id ) );
+
+			$intent = [
+				'id'     => $intent_id,
+				'object' => 'payment_intent',
+				'status' => $intent_status,
+			];
+			if ( null !== $charge_response ) {
+				$intent['latest_charge'] = $charge_id;
+			}
+
+			return [
+				'response' => 200,
+				'headers'  => [ 'Content-Type' => 'application/json' ],
+				'body'     => wp_json_encode( $intent ),
+			];
+		};
+		add_filter( 'pre_http_request', $stripe_response, 10, 3 );
+
+		// The order note is written together with the recovery status, so record the lock at that point.
+		$lock_during_write = '';
+		$record_lock       = function ( $note_data ) use ( $order_id, $order_helper, &$lock_during_write ) {
+			$lock_during_write = $order_helper->get_order_existing_payment_lock( wc_get_order( $order_id ) );
+			return $note_data;
+		};
+		add_filter( 'woocommerce_new_order_note_data', $record_lock );
+
+		// Intercept wp_safe_redirect so that exit() is never reached.
+		$redirect_url = null;
+		add_filter(
+			'wp_redirect',
+			function ( $location ) use ( &$redirect_url ) {
+				$redirect_url = $location;
+				throw new \RuntimeException( 'redirect_intercepted' );
+			}
+		);
+
+		try {
+			$gateway->process_upe_redirect_payment( $order_id, $intent_id, false, $is_pay_for_order );
+		} catch ( \RuntimeException $e ) {
+			$this->assertSame( 'redirect_intercepted', $e->getMessage() );
+		} finally {
+			remove_filter( 'pre_http_request', $stripe_response, 10 );
+			remove_filter( 'woocommerce_new_order_note_data', $record_lock );
+			remove_all_filters( 'wp_redirect' );
+		}
+
+		$final_order = wc_get_order( $order_id );
+		$this->assertNotEmpty( $lock_during_lookup, 'The payment lock must be held while Stripe is asked.' );
+		$this->assertSame( '', $order_helper->get_order_existing_payment_lock( $final_order ), 'The payment lock must be released afterwards.' );
+
+		$notes      = wc_get_order_notes( [ 'order_id' => $order_id ] );
+		$paid_notes = array_filter(
+			$notes,
+			function ( $note ) {
+				return false !== strpos( $note->content, 'a step after the charge failed' );
+			}
+		);
+
+		if ( $payment_taken ) {
+			$this->assertNull( $redirect_url );
+			$this->assertSame( OrderStatus::PENDING, $final_order->get_status() );
+			$this->assertNotEmpty( $paid_notes );
+			$this->assertNotEmpty( $lock_during_write, 'The payment lock must be held while the order is written.' );
+
+			// The error message goes to the log only, never into an order note.
+			foreach ( $notes as $note ) {
+				$this->assertStringNotContainsString( 'Could not save the payment method', $note->content );
+			}
+		} else {
+			$expected_url = $is_pay_for_order ? $final_order->get_checkout_payment_url() : wc_get_checkout_url();
+			$this->assertSame( $expected_url, $redirect_url );
+			$this->assertSame( OrderStatus::FAILED, $final_order->get_status() );
+			$this->assertEmpty( $paid_notes );
+		}
+	}
+
+	public function provider_process_upe_redirect_payment_post_charge_failure() {
+		return [
+			'succeeded'                               => [ WC_Stripe_Intent_Status::SUCCEEDED, false, true ],
+			'requires_capture'                        => [ WC_Stripe_Intent_Status::REQUIRES_CAPTURE, false, true ],
+			'succeeded, pay for order'                => [ WC_Stripe_Intent_Status::SUCCEEDED, true, true ],
+			'processing'                              => [ WC_Stripe_Intent_Status::PROCESSING, false, false ],
+			'requires_payment_method'                 => [ WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD, false, false ],
+			'requires_payment_method, pay for order'  => [ WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD, true, false ],
+			'succeeded, order failed earlier'         => [ WC_Stripe_Intent_Status::SUCCEEDED, false, true, OrderStatus::FAILED ],
+			'requires_payment_method, failed earlier' => [ WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD, false, false, OrderStatus::FAILED ],
+			'succeeded, charge refunded'              => [ WC_Stripe_Intent_Status::SUCCEEDED, false, false, OrderStatus::PENDING, [ 'refunded' => true ] ],
+			'succeeded, charge disputed'              => [ WC_Stripe_Intent_Status::SUCCEEDED, false, false, OrderStatus::PENDING, [ 'disputed' => true ] ],
+			// Stripe did take the money, so a failed charge lookup must not fail the order.
+			'succeeded, charge lookup fails'          => [ WC_Stripe_Intent_Status::SUCCEEDED, false, true, OrderStatus::PENDING, [ 'error' => [ 'message' => 'No such charge' ] ] ],
+		];
+	}
+
+	/**
 	 * Helper: build an order linked to a Checkout Session and return the order plus the
 	 * `checkout/sessions/{id}?expand[]=payment_intent` Stripe URL we expect the handler
 	 * to fetch.
