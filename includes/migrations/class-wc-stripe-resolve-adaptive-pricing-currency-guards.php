@@ -34,6 +34,8 @@ class WC_Stripe_Resolve_Adaptive_Pricing_Currency_Guards {
 
 			$stripe_settings['adaptive_pricing'] = 'no';
 			$wc_stripe->update_settings( $stripe_settings );
+
+			WC_Stripe_Logger::error( 'Adaptive Pricing has been disabled as the plugin no longer applies a currency check that kept it inactive in previous versions.' );
 		}
 
 		update_option( self::MIGRATION_OPTION, 'yes' );
