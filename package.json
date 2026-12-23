@@ -53,7 +53,7 @@
     "@wordpress/url": "^3.2.1",
     "allure-playwright": "3.7.1",
     "archiver": "^5.0.0",
-    "axios": "^1.20.0",
+    "axios": "^1.23.0",
     "clean-css-cli": "^4.1.10",
     "clsx": "2.1.1",
     "colors": "^1.4.0",
@@ -228,7 +228,7 @@
     "markdown-it": "^14.3.3",
     "minimatch@3": "^3.1.5",
     "minimatch@9": "^9.0.9",
-    "serialize-javascript": "^7.0.5",
+    "serialize-javascript": "^7.1.5",
     "webpack-dev-server": "^5.2.1",
     "websocket-driver": "^0.8.3"
   }

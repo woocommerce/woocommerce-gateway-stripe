@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Prevent a retried payment from leaving an earlier payment awaiting authentication or confirmation active
