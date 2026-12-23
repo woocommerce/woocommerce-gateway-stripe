@@ -11,6 +11,8 @@ if ( ! defined( 'ABSPATH' ) ) {
  * WC_Stripe_Order_Helper class.
  */
 class WC_Stripe_Order_Helper {
+	public const STRIPE_CHARGE_FRAUD_FLAGS_META_NAME = 'stripe_charge_fraud_and_risk_flags';
+
 	/**
 	 * Meta key for Stripe currency.
 	 *
@@ -2175,5 +2177,125 @@ class WC_Stripe_Order_Helper {
 		}
 
 		$order->add_meta_data( $key, $value, false );
+	}
+
+	/**
+	 * Sets an order fraud and risk meta from a charge object.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order    $order             The order.
+	 * @param StdClass    $charge            The charge.
+	 * @param string|null $event_api_version API version used to render the webhook event, if available.
+	 * @return void
+	 */
+	public function set_order_transaction_fraud_flags( $order, $charge, ?string $event_api_version = null ): void {
+		$result           = WC_Stripe_Fraud_Risk_Result::create_from_charge( $charge, '' === $event_api_version ? null : $event_api_version );
+		$fraud_flags_json = WC_Stripe_Fraud_Risk_Result::serialize( $result );
+		if ( null === $fraud_flags_json ) {
+			return;
+		}
+
+		$order->update_meta_data( self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME . '_' . $result->get_charge_id(), $fraud_flags_json );
+		$order->save();
+	}
+
+	/**
+	 * Return an order fraud and risk flags.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order $order The order.
+	 * @param string $charge_id Charge id.
+	 * @return WC_Stripe_Fraud_Risk_Result|null
+	 */
+	public function get_order_transaction_fraud_and_risk_flags( $order, $charge_id = null ): ?WC_Stripe_Fraud_Risk_Result {
+		if ( is_null( $charge_id ) ) {
+			$fraud_flags_history = $this->get_order_transaction_fraud_and_risk_flags_history( $order );
+			$fraud_flags         = count( $fraud_flags_history ) > 0 ? $fraud_flags_history[0] : null;
+		} else {
+			if ( ! $order->meta_exists( self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME . '_' . $charge_id ) ) {
+				return null;
+			}
+			$fraud_flags_as_json = $order->get_meta( self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME . '_' . $charge_id, true );
+
+			if ( ! is_string( $fraud_flags_as_json ) ) {
+				return null;
+			}
+
+			$fraud_flags = WC_Stripe_Fraud_Risk_Result::unserialize( $fraud_flags_as_json );
+			if ( null === $fraud_flags ) {
+				return null;
+			}
+		}
+
+		return $fraud_flags;
+	}
+
+	/**
+	 * Returns deserialized fraud and risk results from the order metadata.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order $order The order.
+	 * @return WC_Stripe_Fraud_Risk_Result[] Valid results, including the unsuffixed key.
+	 */
+	public function get_order_transaction_fraud_and_risk_flags_history( $order ): array {
+		$history = [];
+
+		foreach ( $order->get_meta_data() as $meta ) {
+			$key = $meta->key;
+			if ( ! is_string( $key ) || 0 !== strpos( $key, self::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME ) ) {
+				continue;
+			}
+
+			$value = $meta->value;
+			if ( ! is_string( $value ) ) {
+				continue;
+			}
+
+			$fraud_flags = WC_Stripe_Fraud_Risk_Result::unserialize( $value );
+			if ( null === $fraud_flags ) {
+				continue;
+			}
+			$history[] = $fraud_flags;
+		}
+
+		// Sort fraud and risk flags list by
+		// - payment intent match current order payment intent
+		// - charge created timestamp descendant
+
+		if ( count( $history ) > 1 ) {
+			$current_payment_intent_id = $this->get_stripe_intent_id( $order );
+
+			usort(
+				$history,
+				function ( $charge1, $charge2 ) use ( $current_payment_intent_id ) {
+					$payment_intent_id1 = $charge1->get_payment_intent_id();
+					$payment_intent_id2 = $charge2->get_payment_intent_id();
+
+					if ( $payment_intent_id1 !== $payment_intent_id2 ) {
+						if ( $payment_intent_id1 === $current_payment_intent_id ) {
+							return -1;
+						}
+
+						if ( $payment_intent_id2 === $current_payment_intent_id ) {
+							return 1;
+						}
+					}
+
+					$charge_created1 = $charge1->get_charge_created();
+					$charge_created2 = $charge2->get_charge_created();
+
+					if ( $charge_created1 < $charge_created2 ) {
+						return 1;
+					}
+					if ( $charge_created1 > $charge_created2 ) {
+						return -1;
+					}
+
+					return 0;
+				}
+			);
+		}
+
+		return $history;
 	}
 }

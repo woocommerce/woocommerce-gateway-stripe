@@ -3483,6 +3483,11 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 				break;
 		}
 
+		// Process fraud and risk flags for all notifications containing charge objects
+		if ( 'charge' === ( $notification->data->object->object ?? null ) ) {
+			$this->process_charge_fraud_and_risk_flags( $notification );
+		}
+
 		// payment_intent.succeeded and payment_intent.amount_capturable_updated are always deferred via
 		// process_payment_intent(). checkout.session.* events may be handled inline or deferred depending
 		// on whether the order exists at webhook arrival time. Only skip the action when actually deferred.
@@ -3501,6 +3506,69 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 		$this->run_webhook_received_action( $notification->type, $notification );
 	}
 
+	/**
+	 * Process webhook charge fraud and risk flags.
+	 *
+	 * @since x.x.x
+	 * @version x.x.x
+	 * @param object $notification
+	 *
+	 * @return void
+	 */
+	public function process_charge_fraud_and_risk_flags( $notification ) {
+		$charge = $notification->data->object ?? null;
+
+		if ( is_null( $charge ) ) {
+			return;
+		}
+
+		$charge_id = $charge->id ?? null;
+		$intent_id = $charge->payment_intent ?? null;
+		if ( ! is_string( $charge_id ) || '' === $charge_id ) {
+			return;
+		}
+
+		// Find the order by its transaction/charge id
+		$order = WC_Stripe_Helper::get_order_by_charge_id( $charge_id );
+		if ( ! $order && is_string( $intent_id ) && '' !== $intent_id ) {
+			// Find the order by its payment intent id
+			$order = WC_Stripe_Helper::get_order_by_intent_id( $intent_id );
+
+			if ( ! $order ) {
+				if ( get_site_url() === ( $charge->metadata->site_url ?? null ) ) {
+					// Find the order by charge meta data order id if present
+					$metadata_order_id = $charge->metadata->order_id ?? null;
+
+					if ( ! is_null( $metadata_order_id ) ) {
+						$order = wc_get_order( $metadata_order_id );
+
+						if ( $order && $order instanceof WC_Order ) {
+							$existing_intent_id = WC_Stripe_Order_Helper::get_instance()->get_stripe_intent_id( $order );
+
+							if ( $existing_intent_id && $existing_intent_id !== $intent_id ) {
+								// The order has already an intent id set, which is different than current charge intent id
+								$order = false;
+							}
+						}
+					}
+				}
+			}
+		}
+
+		if ( ! $order ) {
+			WC_Stripe_Logger::warning(
+				'Could not find order via charge or PaymentIntent ID: ' . $charge_id,
+				[
+					'charge_id'         => $charge_id,
+					'payment_intent_id' => is_string( $intent_id ) ? $intent_id : null,
+					'event_id'          => is_string( $notification->id ?? null ) ? $notification->id : null,
+				]
+			);
+			return;
+		}
+
+		WC_Stripe_Order_Handler::get_instance()->schedule_order_fraud_and_risk_flags_update( $order );
+	}
 	/**
 	 * Helper function to run the `wc_stripe_webhook_received` action consistently.
 	 *

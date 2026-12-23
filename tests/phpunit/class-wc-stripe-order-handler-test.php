@@ -27,8 +27,129 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 		$this->order_handler = $this->createPartialMock( WC_Stripe_Order_Handler::class, [ 'get_intent_from_order', 'get_stored_intent' ] );
 	}
 
+	public function test_fraud_and_risk_meta_box_handlers() {
+		$handler = WC_Stripe_Order_Handler::get_instance();
+		$this->assertSame( 10, has_action( 'add_meta_boxes', [ $handler, 'add_fraud_and_risk_meta_box' ] ) );
+		$this->assertSame( 10, has_action( 'is_protected_meta', [ $handler, 'hide_fraud_and_risk_meta_field' ] ) );
+	}
+
+	/**
+	 * The classic order editor passes a post, while HPOS passes a WC_Order.
+	 * Both hook payloads must resolve to an order before the fraud helper reads its transaction ID.
+	 *
+	 * @param string $screen_id The post type or screen ID passed by the editor.
+	 * @dataProvider provide_fraud_and_risk_meta_box_order_inputs
+	 */
+	public function test_add_fraud_and_risk_meta_box_resolves_order_input( string $screen_id ) {
+		$use_hpos        = 'shop_order' !== $screen_id;
+		$alternate_hpos  = 'admin_page_wc-orders' === $screen_id;
+		$box_id          = 'wc-stripe-fraud-and-risk';
+		$previous_hpos   = get_option( 'woocommerce_custom_orders_table_enabled', 'no' );
+		$previous_user   = get_current_user_id();
+		$previous_screen = get_current_screen();
+
+		if ( $alternate_hpos && version_compare( WC_VERSION, '10.3.0', '<' ) ) {
+			$this->markTestSkipped( 'This WooCommerce version does not support the alternate HPOS screen.' );
+		}
+
+		try {
+			// Keep legacy and HPOS coverage independent of the default storage and sync state.
+			add_filter( 'wc_allow_changing_orders_storage_while_sync_is_pending', '__return_true' );
+			update_option( 'woocommerce_custom_orders_table_enabled', $use_hpos ? 'yes' : 'no' );
+
+			$user = self::factory()->user->create_and_get( [ 'role' => 'administrator' ] );
+			if ( $alternate_hpos ) {
+				$user->add_cap( 'edit_others_shop_orders', false );
+			}
+			wp_set_current_user( $user->ID );
+
+			$order     = WC_Helper_Order::create_order();
+			$charge_id = 'ch_test_fraud_flags';
+			$order->set_transaction_id( $charge_id );
+			$order->update_meta_data(
+				WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME,
+				wp_json_encode( [ 'fraud_details' => [ 'stripe_report' => 'fraudulent' ] ] )
+			);
+			$order->save();
+
+			$hook_order = $use_hpos ? $order : get_post( $order->get_id() );
+			$this->assertInstanceOf( $use_hpos ? WC_Order::class : WP_Post::class, $hook_order );
+			set_current_screen( $screen_id );
+			$this->order_handler->add_fraud_and_risk_meta_box( $screen_id, $hook_order );
+
+			$this->assertArrayHasKey( $box_id, $GLOBALS['wp_meta_boxes'][ $screen_id ]['normal']['high'] ?? [] );
+		} finally {
+			unset( $GLOBALS['wp_meta_boxes'][ $screen_id ]['normal']['high'][ $box_id ] );
+			remove_all_filters( 'postbox_classes_' . $screen_id . '_' . $box_id );
+			wp_set_current_user( $previous_user );
+			update_option( 'woocommerce_custom_orders_table_enabled', $previous_hpos );
+			remove_filter( 'wc_allow_changing_orders_storage_while_sync_is_pending', '__return_true' );
+			if ( null === $previous_screen ) {
+				unset( $GLOBALS['current_screen'] );
+			} else {
+				$GLOBALS['current_screen'] = $previous_screen;
+			}
+		}
+	}
+
+	public function test_display_fraud_and_risk_meta_box_reads_result_accessors(): void {
+		$order  = WC_Helper_Order::create_order();
+		$charge = (object) [
+			'id'                     => 'ch_display_fraud_risk_result',
+			'outcome'                => (object) [ 'risk_level' => 'highest' ],
+			'fraud_details'          => (object) [
+				'stripe_report' => 'fraudulent',
+				'user_report'   => 'safe',
+			],
+			'payment_method_details' => (object) [
+				'card' => (object) [
+					'checks'         => (object) [
+						'cvc_check'                 => 'fail',
+						'address_line1_check'       => 'pass',
+						'address_postal_code_check' => 'unavailable',
+					],
+					'three_d_secure' => (object) [ 'result' => 'failed' ],
+				],
+			],
+		];
+		$order->set_transaction_id( $charge->id );
+		WC_Stripe_Order_Helper::get_instance()->set_order_transaction_fraud_flags( $order, $charge );
+
+		ob_start();
+		try {
+			$this->order_handler->display_fraud_and_risk_meta_box( $order );
+			$output = (string) ob_get_contents();
+		} finally {
+			ob_end_clean();
+		}
+
+		foreach ( [
+			'Outcome risk level: highest',
+			'Fraud flags Stripe report: fraudulent',
+			'Fraud flags user report: safe',
+			'Payment method details card CVC check: fail',
+			'Payment method details card address line1 check: pass',
+			'Payment method details card address postal code check: unavailable',
+			'Payment method details card 3D secure check: failed',
+		] as $expected ) {
+			$this->assertStringContainsString( $expected, $output );
+		}
+	}
+
+	/**
+	 * @return array<string, array{string}>
+	 */
+	public function provide_fraud_and_risk_meta_box_order_inputs(): array {
+		return [
+			'classic editor WP_Post'        => [ 'shop_order' ],
+			'HPOS with WooCommerce menu'    => [ 'woocommerce_page_wc-orders' ],
+			'HPOS without WooCommerce menu' => [ 'admin_page_wc-orders' ],
+		];
+	}
+
 	public function test_prevent_cancelling_orders_awaiting_action() {
 		$order = WC_Helper_Order::create_order();
+
 		WC_Stripe_Order_Helper::get_instance()->set_payment_awaiting_action( $order );
 
 		// Read in a fresh order object with meta like `date_modified` set.

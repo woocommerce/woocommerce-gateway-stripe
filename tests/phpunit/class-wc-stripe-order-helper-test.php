@@ -11,6 +11,13 @@ use Automattic\WooCommerce\Checkout\Helpers\ReserveStockException;
  */
 class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	/**
+	 * The Stripe HTTP mock installed by the test.
+	 *
+	 * @var callable|null
+	 */
+	private $stripe_request_mock;
+
+	/**
 	 * Order helper instance.
 	 *
 	 * @var WC_Stripe_Order_Helper
@@ -971,5 +978,698 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		);
 
 		return null === $minutes ? null : (int) $minutes;
+	}
+
+	public function test_get_raw_order_transaction_fraud_flags_keeps_flags_without_transaction_id(): void {
+		$charge_id = 'ch_failed_charge';
+		$order     = WC_Helper_Order::create_order();
+		$order->update_meta_data(
+			WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME,
+			wp_json_encode(
+				[
+					'charge_id'     => $charge_id,
+					'fraud_details' => [ 'stripe_report' => 'fraudulent' ],
+				]
+			)
+		);
+		$order->save();
+
+		$flags = $this->helper->get_order_transaction_fraud_and_risk_flags( $order );
+		$this->assertSame( $charge_id, $flags->get_charge_id() );
+		$this->assertSame( 'fraudulent', $flags->get_stripe_risk_report() );
+	}
+
+	/**
+	 * @dataProvider provide_additional_fraud_and_risk_fields
+	 * @param array $fields Additional charge fields received from Stripe.
+	 */
+	public function test_set_order_transaction_fraud_flags_preserves_additional_fields( array $fields ): void {
+		$order     = WC_Helper_Order::create_order();
+		$charge_id = 'ch_additional_risk_fields';
+		$charge    = (object) array_merge( [ 'id' => $charge_id ], $fields );
+		$order->set_transaction_id( $charge_id );
+
+		$this->helper->set_order_transaction_fraud_flags( $order, $charge );
+
+		$flags = $this->helper->get_order_transaction_fraud_and_risk_flags( wc_get_order( $order->get_id() ), $charge_id );
+		$this->assertInstanceOf( WC_Stripe_Fraud_Risk_Result::class, $flags );
+		$this->assertSame( $charge_id, $flags->get_charge_id() );
+		$this->assertNull( $flags->get_event_api_version() );
+		$this->assert_fraud_and_risk_fields_preserved( $fields, $flags );
+		$this->assertFalse( $flags->has_adverse_fraud_and_risk_flags() );
+	}
+
+	public function provide_additional_fraud_and_risk_fields(): array {
+		return [
+			'outcome details and review ID' => [
+				[
+					'outcome' => (object) [
+						'risk_level'           => 'normal',
+						'risk_score'           => 32,
+						'type'                 => 'issuer_declined',
+						'reason'               => 'generic_decline',
+						'rule'                 => 'rule_test',
+						'seller_message'       => 'The bank declined the payment.',
+						'network_status'       => 'declined_by_network',
+						'advice_code'          => 'do_not_try_again',
+						'network_advice_code'  => '03',
+						'network_decline_code' => '05',
+					],
+					'review'  => 'prv_test',
+				],
+			],
+			'expanded rule and review'      => [
+				[
+					'outcome' => (object) [
+						'rule' => (object) [
+							'id'        => 'rule_test',
+							'action'    => 'allow',
+							'predicate' => ':risk_level: = \'normal\'',
+						],
+					],
+					'review'  => (object) [
+						'id'   => 'prv_test',
+						'open' => false,
+					],
+				],
+			],
+			'nullable fields'               => [
+				[
+					'outcome' => (object) [
+						'rule'                 => null,
+						'seller_message'       => null,
+						'network_status'       => null,
+						'advice_code'          => null,
+						'network_advice_code'  => null,
+						'network_decline_code' => null,
+					],
+					'review'  => null,
+				],
+			],
+			'optional fields absent'        => [ [] ],
+		];
+	}
+
+	/**
+	 * @dataProvider provide_charge_fraud_and_risk_fields
+	 * @param array $fields Charge fields from the fraud and risk webhook payloads.
+	 * @param bool  $has_risk Whether the snapshot contains a risk indicator.
+	 */
+	public function test_set_order_transaction_fraud_flags_preserves_webhook_fields( array $fields, bool $has_risk ): void {
+		$order  = WC_Helper_Order::create_order();
+		$charge = (object) array_merge( [ 'id' => 'ch_webhook_risk_fields' ], $fields );
+		$order->set_transaction_id( $charge->id );
+
+		$this->helper->set_order_transaction_fraud_flags( $order, $charge );
+
+		$order = wc_get_order( $order->get_id() );
+		$flags = $this->helper->get_order_transaction_fraud_and_risk_flags( $order );
+		$this->assertInstanceOf( WC_Stripe_Fraud_Risk_Result::class, $flags );
+		$this->assertSame( $charge->id, $flags->get_charge_id() );
+		$this->assertNull( $flags->get_event_api_version() );
+		$this->assert_fraud_and_risk_fields_preserved( $fields, $flags );
+		$this->assertEquals( $has_risk, $flags->has_adverse_fraud_and_risk_flags() );
+	}
+
+	public function provide_charge_fraud_and_risk_fields(): array {
+		return [
+			'highest risk, score 79'  => [
+				[
+					'outcome'                => (object) [
+						'advice_code'          => null,
+						'network_advice_code'  => null,
+						'network_decline_code' => null,
+						'network_status'       => 'not_sent_to_network',
+						'reason'               => 'highest_risk_level',
+						'risk_level'           => 'highest',
+						'risk_score'           => 79,
+						'rule'                 => 'block_if_high_risk',
+						'seller_message'       => 'Stripe blocked this payment as too risky.',
+						'type'                 => 'blocked',
+					],
+					'fraud_details'          => (object) [
+						'stripe_report' => 'fraudulent',
+					],
+					'review'                 => null,
+					'payment_method_details' => (object) [
+						'card' => (object) [
+							'checks'         => (object) [
+								'address_line1_check'       => 'unavailable',
+								'address_postal_code_check' => 'unavailable',
+								'cvc_check'                 => 'unavailable',
+							],
+							'three_d_secure' => null,
+						],
+					],
+				],
+				true,
+			],
+			'highest risk, score 82'  => [
+				[
+					'outcome'                => (object) [
+						'advice_code'          => null,
+						'network_advice_code'  => null,
+						'network_decline_code' => null,
+						'network_status'       => 'not_sent_to_network',
+						'reason'               => 'highest_risk_level',
+						'risk_level'           => 'highest',
+						'risk_score'           => 82,
+						'rule'                 => 'block_if_high_risk',
+						'seller_message'       => 'Stripe blocked this payment as too risky.',
+						'type'                 => 'blocked',
+					],
+					'fraud_details'          => (object) [
+						'stripe_report' => 'fraudulent',
+					],
+					'review'                 => null,
+					'payment_method_details' => (object) [
+						'card' => (object) [
+							'checks'         => (object) [
+								'address_line1_check'       => 'unavailable',
+								'address_postal_code_check' => 'unavailable',
+								'cvc_check'                 => 'unavailable',
+							],
+							'three_d_secure' => null,
+						],
+					],
+				],
+				true,
+			],
+			'highest risk, score 90'  => [
+				[
+					'outcome'                => (object) [
+						'advice_code'          => null,
+						'network_advice_code'  => null,
+						'network_decline_code' => null,
+						'network_status'       => 'not_sent_to_network',
+						'reason'               => 'highest_risk_level',
+						'risk_level'           => 'highest',
+						'risk_score'           => 90,
+						'rule'                 => 'block_if_high_risk',
+						'seller_message'       => 'Stripe blocked this payment as too risky.',
+						'type'                 => 'blocked',
+					],
+					'fraud_details'          => (object) [
+						'stripe_report' => 'fraudulent',
+					],
+					'review'                 => null,
+					'payment_method_details' => (object) [
+						'card' => (object) [
+							'checks'         => (object) [
+								'address_line1_check'       => 'unavailable',
+								'address_postal_code_check' => 'unavailable',
+								'cvc_check'                 => 'unavailable',
+							],
+							'three_d_secure' => null,
+						],
+					],
+				],
+				true,
+			],
+			'elevated risk, score 68' => [
+				[
+					'outcome'                => (object) [
+						'advice_code'          => null,
+						'network_advice_code'  => null,
+						'network_decline_code' => null,
+						'network_status'       => 'approved_by_network',
+						'reason'               => null,
+						'risk_level'           => 'elevated',
+						'risk_score'           => 68,
+						'seller_message'       => 'Payment complete.',
+						'type'                 => 'authorized',
+					],
+					'fraud_details'          => (object) [],
+					'review'                 => null,
+					'payment_method_details' => (object) [
+						'card' => (object) [
+							'checks'         => (object) [
+								'address_line1_check'       => 'pass',
+								'address_postal_code_check' => 'pass',
+								'cvc_check'                 => 'fail',
+							],
+							'three_d_secure' => null,
+						],
+					],
+				],
+				true,
+			],
+			'elevated risk, score 69' => [
+				[
+					'outcome'                => (object) [
+						'advice_code'          => null,
+						'network_advice_code'  => null,
+						'network_decline_code' => null,
+						'network_status'       => 'approved_by_network',
+						'reason'               => null,
+						'risk_level'           => 'elevated',
+						'risk_score'           => 69,
+						'seller_message'       => 'Payment complete.',
+						'type'                 => 'authorized',
+					],
+					'fraud_details'          => (object) [],
+					'review'                 => null,
+					'payment_method_details' => (object) [
+						'card' => (object) [
+							'checks'         => (object) [
+								'address_line1_check'       => 'pass',
+								'address_postal_code_check' => 'fail',
+								'cvc_check'                 => 'pass',
+							],
+							'three_d_secure' => null,
+						],
+					],
+				],
+				true,
+			],
+			'elevated risk, score 70' => [
+				[
+					'outcome'                => (object) [
+						'advice_code'          => null,
+						'network_advice_code'  => null,
+						'network_decline_code' => null,
+						'network_status'       => 'approved_by_network',
+						'reason'               => null,
+						'risk_level'           => 'elevated',
+						'risk_score'           => 70,
+						'seller_message'       => 'Payment complete.',
+						'type'                 => 'authorized',
+					],
+					'fraud_details'          => (object) [],
+					'review'                 => null,
+					'payment_method_details' => (object) [
+						'card' => (object) [
+							'checks'         => (object) [
+								'address_line1_check'       => 'pass',
+								'address_postal_code_check' => 'pass',
+								'cvc_check'                 => 'pass',
+							],
+							'three_d_secure' => null,
+						],
+					],
+				],
+				true,
+			],
+			'normal risk, score 11'   => [
+				[
+					'outcome'                => (object) [
+						'advice_code'          => null,
+						'network_advice_code'  => null,
+						'network_decline_code' => null,
+						'network_status'       => 'approved_by_network',
+						'reason'               => null,
+						'risk_level'           => 'normal',
+						'risk_score'           => 11,
+						'seller_message'       => 'Payment complete.',
+						'type'                 => 'authorized',
+					],
+					'fraud_details'          => (object) [],
+					'review'                 => null,
+					'payment_method_details' => (object) [
+						'card' => (object) [
+							'checks'         => (object) [
+								'address_line1_check'       => 'unavailable',
+								'address_postal_code_check' => 'unavailable',
+								'cvc_check'                 => 'pass',
+							],
+							'three_d_secure' => null,
+						],
+					],
+				],
+				false,
+			],
+			'normal risk, score 16'   => [
+				[
+					'outcome'                => (object) [
+						'advice_code'          => null,
+						'network_advice_code'  => null,
+						'network_decline_code' => null,
+						'network_status'       => 'approved_by_network',
+						'reason'               => null,
+						'risk_level'           => 'normal',
+						'risk_score'           => 16,
+						'seller_message'       => 'Payment complete.',
+						'type'                 => 'authorized',
+					],
+					'fraud_details'          => (object) [],
+					'review'                 => null,
+					'payment_method_details' => (object) [
+						'card' => (object) [
+							'checks'         => (object) [
+								'address_line1_check'       => 'fail',
+								'address_postal_code_check' => 'fail',
+								'cvc_check'                 => 'pass',
+							],
+							'three_d_secure' => null,
+						],
+					],
+				],
+				true,
+			],
+			'normal risk, score 23'   => [
+				[
+					'outcome'                => (object) [
+						'advice_code'          => null,
+						'network_advice_code'  => null,
+						'network_decline_code' => null,
+						'network_status'       => 'approved_by_network',
+						'reason'               => null,
+						'risk_level'           => 'normal',
+						'risk_score'           => 23,
+						'seller_message'       => 'Payment complete.',
+						'type'                 => 'authorized',
+					],
+					'fraud_details'          => (object) [],
+					'review'                 => null,
+					'payment_method_details' => (object) [
+						'card' => (object) [
+							'checks'         => (object) [
+								'address_line1_check'       => 'pass',
+								'address_postal_code_check' => 'pass',
+								'cvc_check'                 => 'pass',
+							],
+							'three_d_secure' => null,
+						],
+					],
+				],
+				false,
+			],
+			'normal risk, score 26'   => [
+				[
+					'outcome'                => (object) [
+						'advice_code'          => null,
+						'network_advice_code'  => null,
+						'network_decline_code' => null,
+						'network_status'       => 'approved_by_network',
+						'reason'               => null,
+						'risk_level'           => 'normal',
+						'risk_score'           => 26,
+						'seller_message'       => 'Payment complete.',
+						'type'                 => 'authorized',
+					],
+					'fraud_details'          => (object) [],
+					'review'                 => null,
+					'payment_method_details' => (object) [
+						'card' => (object) [
+							'checks'         => (object) [
+								'address_line1_check'       => 'pass',
+								'address_postal_code_check' => 'pass',
+								'cvc_check'                 => 'pass',
+							],
+							'three_d_secure' => (object) [
+								'authentication_flow'           => 'challenge',
+								'electronic_commerce_indicator' => '05',
+								'exemption_indicator'           => null,
+								'result'                        => 'authenticated',
+								'result_reason'                 => null,
+								'transaction_id'                => 'f46269a3-13c7-4378-96f9-473fba3a4435',
+								'version'                       => '2.1.0',
+							],
+						],
+					],
+				],
+				false,
+			],
+			'normal risk, score 39'   => [
+				[
+					'outcome'                => (object) [
+						'advice_code'          => null,
+						'network_advice_code'  => null,
+						'network_decline_code' => null,
+						'network_status'       => 'approved_by_network',
+						'reason'               => null,
+						'risk_level'           => 'normal',
+						'risk_score'           => 39,
+						'seller_message'       => 'Payment complete.',
+						'type'                 => 'authorized',
+					],
+					'fraud_details'          => (object) [],
+					'review'                 => null,
+					'payment_method_details' => (object) [
+						'card' => (object) [
+							'checks'         => (object) [
+								'address_line1_check'       => 'pass',
+								'address_postal_code_check' => 'pass',
+								'cvc_check'                 => 'pass',
+							],
+							'three_d_secure' => null,
+						],
+					],
+				],
+				false,
+			],
+			'normal risk, score 44'   => [
+				[
+					'outcome'                => (object) [
+						'advice_code'          => null,
+						'network_advice_code'  => null,
+						'network_decline_code' => null,
+						'network_status'       => 'approved_by_network',
+						'reason'               => null,
+						'risk_level'           => 'normal',
+						'risk_score'           => 44,
+						'seller_message'       => 'Payment complete.',
+						'type'                 => 'authorized',
+					],
+					'fraud_details'          => (object) [],
+					'review'                 => null,
+					'payment_method_details' => (object) [
+						'card' => (object) [
+							'checks'         => (object) [
+								'address_line1_check'       => 'pass',
+								'address_postal_code_check' => 'fail',
+								'cvc_check'                 => 'pass',
+							],
+							'three_d_secure' => null,
+						],
+					],
+				],
+				true,
+			],
+			'normal risk, score 46'   => [
+				[
+					'outcome'                => (object) [
+						'advice_code'          => null,
+						'network_advice_code'  => null,
+						'network_decline_code' => null,
+						'network_status'       => 'approved_by_network',
+						'reason'               => null,
+						'risk_level'           => 'normal',
+						'risk_score'           => 46,
+						'seller_message'       => 'Payment complete.',
+						'type'                 => 'authorized',
+					],
+					'fraud_details'          => (object) [],
+					'review'                 => null,
+					'payment_method_details' => (object) [
+						'card' => (object) [
+							'checks'         => (object) [
+								'address_line1_check'       => 'pass',
+								'address_postal_code_check' => 'pass',
+								'cvc_check'                 => 'pass',
+							],
+							'three_d_secure' => null,
+						],
+					],
+				],
+				false,
+			],
+			'normal risk, score 54'   => [
+				[
+					'outcome'                => (object) [
+						'advice_code'          => null,
+						'network_advice_code'  => null,
+						'network_decline_code' => null,
+						'network_status'       => 'approved_by_network',
+						'reason'               => null,
+						'risk_level'           => 'normal',
+						'risk_score'           => 54,
+						'seller_message'       => 'Payment complete.',
+						'type'                 => 'authorized',
+					],
+					'fraud_details'          => (object) [],
+					'review'                 => null,
+					'payment_method_details' => (object) [
+						'card' => (object) [
+							'checks'         => (object) [
+								'address_line1_check'       => 'pass',
+								'address_postal_code_check' => 'pass',
+								'cvc_check'                 => 'fail',
+							],
+							'three_d_secure' => null,
+						],
+					],
+				],
+				true,
+			],
+			'normal risk, score 62'   => [
+				[
+					'outcome'                => (object) [
+						'advice_code'          => null,
+						'network_advice_code'  => null,
+						'network_decline_code' => null,
+						'network_status'       => 'approved_by_network',
+						'reason'               => null,
+						'risk_level'           => 'normal',
+						'risk_score'           => 62,
+						'seller_message'       => 'Payment complete.',
+						'type'                 => 'authorized',
+					],
+					'fraud_details'          => (object) [],
+					'review'                 => null,
+					'payment_method_details' => (object) [
+						'card' => (object) [
+							'checks'         => (object) [
+								'address_line1_check'       => 'pass',
+								'address_postal_code_check' => 'pass',
+								'cvc_check'                 => 'pass',
+							],
+							'three_d_secure' => null,
+						],
+					],
+				],
+				false,
+			],
+		];
+	}
+
+	private function assert_fraud_and_risk_fields_preserved( array $fields, WC_Stripe_Fraud_Risk_Result $flags ): void {
+		foreach ( $fields as $field => $expected ) {
+			if ( 'outcome' === $field && is_object( $expected ) ) {
+				$property = new ReflectionProperty( $flags, 'outcome' );
+				$property->setAccessible( true );
+
+				$outcome = $property->getValue( $flags );
+				foreach ( $expected as $outcome_field => $value ) {
+					$this->assertEquals( $value, $outcome->$outcome_field );
+				}
+			} else {
+				$getter = 'get_' . $field;
+				if ( 'fraud_details' === $field ) {
+					$property = new ReflectionProperty( $flags, 'fraud_details' );
+					$property->setAccessible( true );
+
+					$field_value = $property->getValue( $flags );
+				} else {
+					$field_value = $flags->$getter();
+				}
+				$this->assertEquals( $expected, $field_value );
+			}
+		}
+	}
+
+	public function test_set_order_transaction_fraud_flags_preserves_metadata_when_serialization_fails(): void {
+		$order     = WC_Helper_Order::create_order();
+		$charge_id = 'ch_serialization_failure';
+		$order->set_transaction_id( $charge_id );
+
+		$charge = (object) [
+			'id'      => $charge_id,
+			'outcome' => (object) [ 'risk_level' => 'highest' ],
+		];
+		$this->helper->set_order_transaction_fraud_flags( $order, $charge, '2020-08-27' );
+		$previous_meta = $order->get_meta( WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME, true );
+
+		$charge->fraud_details         = new stdClass();
+		$charge->fraud_details->report = $charge->fraud_details;
+		$this->helper->set_order_transaction_fraud_flags( $order, $charge );
+
+		$this->assertSame( $previous_meta, $order->get_meta( WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME, true ) );
+		$this->assertSame( $previous_meta, wc_get_order( $order->get_id() )->get_meta( WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME, true ) );
+	}
+
+	public function test_get_order_transaction_fraud_and_risk_flags_restores_legacy_metadata_without_charge_id(): void {
+		$order     = WC_Helper_Order::create_order();
+		$charge_id = 'ch_legacy_fraud_flags';
+		$order->set_transaction_id( $charge_id );
+		$metadata = '{"fraud_details":{"stripe_report":"fraudulent"}}';
+		$order->update_meta_data( WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME, $metadata );
+		$order->save();
+
+		$flags = $this->helper->get_order_transaction_fraud_and_risk_flags( $order );
+
+		$this->assertInstanceOf( WC_Stripe_Fraud_Risk_Result::class, $flags );
+		$this->assertFalse( $flags->has_charge_id() );
+		$this->assertFalse( $flags->has_event_api_version() );
+		$this->assertSame( 'fraudulent', $flags->get_stripe_risk_report() );
+		$this->assertEquals( true, $flags->has_adverse_fraud_and_risk_flags() );
+		$this->assertSame( $metadata, $order->get_meta( WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME, true ) );
+	}
+
+	public function test_get_order_transaction_fraud_and_risk_flags_history_returns_valid_results(): void {
+		$order  = WC_Helper_Order::create_order();
+		$prefix = WC_Stripe_Order_Helper::STRIPE_CHARGE_FRAUD_FLAGS_META_NAME;
+		$key    = $prefix . '_ch_previous';
+
+		$order->add_meta_data( 'unrelated_' . $prefix, 'ignore' );
+		$this->assertSame( [], $this->helper->get_order_transaction_fraud_and_risk_flags_history( $order ) );
+
+		$order->add_meta_data( $prefix, '{"charge_id":"ch_current"}' );
+		$order->add_meta_data( $key, 'invalid JSON' );
+		$order->add_meta_data( $key, '{"charge_id":"ch_previous","outcome":{"risk_level":"highest"}}' );
+		$order->add_meta_data( $key, [ 'charge_id' => 'ch_not_json' ] );
+		$order->add_meta_data( $key, '{"charge_id":"ch_previous","review":"prv_123"}' );
+		$order->save();
+
+		$history = $this->helper->get_order_transaction_fraud_and_risk_flags_history( wc_get_order( $order->get_id() ) );
+
+		$this->assertCount( 3, $history );
+		$this->assertInstanceOf( WC_Stripe_Fraud_Risk_Result::class, $history[0] );
+		$this->assertSame( 'ch_current', $history[0]->get_charge_id() );
+		$this->assertSame( 'highest', $history[1]->get_risk_level() );
+		$this->assertSame( 'prv_123', $history[2]->get_review() );
+	}
+
+	public function test_get_order_transaction_fraud_and_risk_flags_history() {
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$order        = WC_Helper_Order::create_order();
+		$pi_id_1      = 'pi_test_1';
+		$pi_id_2      = 'pi_test_2';
+
+		$charge1_1 = (object) [
+			'id'             => 'ch_test_1_1',
+			'created'        => 1679090539,
+			'payment_intent' => $pi_id_1,
+		];
+
+		$charge1_2 = (object) [
+			'id'             => 'ch_test_1_2',
+			'created'        => 1679090540,
+			'payment_intent' => $pi_id_1,
+		];
+
+		$charge2_1 = (object) [
+			'id'             => 'ch_test_2_1',
+			'created'        => 1679090541,
+			'payment_intent' => $pi_id_2,
+		];
+
+		$charge2_2 = (object) [
+			'id'             => 'ch_test_2_2',
+			'created'        => 1679090542,
+			'payment_intent' => $pi_id_2,
+		];
+
+		$order_helper->update_stripe_intent_id( $order, $pi_id_1 );
+		$order->set_transaction_id( $charge1_1 );
+		$order_helper->set_order_transaction_fraud_flags( $order, $charge1_1 );
+		$order->set_transaction_id( $charge1_2 );
+		$order_helper->set_order_transaction_fraud_flags( $order, $charge1_2 );
+
+		$order_helper->update_stripe_intent_id( $order, $pi_id_2 );
+		$order->set_transaction_id( $charge2_1 );
+		$order_helper->set_order_transaction_fraud_flags( $order, $charge2_1 );
+		$order->set_transaction_id( $charge2_2 );
+		$order_helper->set_order_transaction_fraud_flags( $order, $charge2_2 );
+
+		$history = $order_helper->get_order_transaction_fraud_and_risk_flags_history( $order );
+
+		$this->assertEquals( 4, count( $history ) );
+
+		$this->assertEquals( 'ch_test_2_2', $history[0]->get_charge_id() );
+		$this->assertEquals( 'ch_test_2_1', $history[1]->get_charge_id() );
+		$this->assertEquals( 'ch_test_1_2', $history[2]->get_charge_id() );
+		$this->assertEquals( 'ch_test_1_1', $history[3]->get_charge_id() );
+		$var = 'break';
 	}
 }
