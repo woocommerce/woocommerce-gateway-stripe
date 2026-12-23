@@ -1,0 +1,4 @@
+Significance: patch
+Type: update
+
+Prefix Stripe log messages with a request ID and entry number, and add request and referrer URLs to the log context

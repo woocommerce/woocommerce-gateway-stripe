@@ -5000,6 +5000,141 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Provider for checkout session failure events arriving inline or as a deferred retry.
+	 *
+	 * @return array
+	 */
+	public function provide_locked_checkout_session_failure_events(): array {
+		return [
+			'expired, inline'                => [ 'checkout.session.expired', false, OrderStatus::CANCELLED ],
+			'expired, deferred'              => [ 'checkout.session.expired', true, OrderStatus::CANCELLED ],
+			'async payment failed, inline'   => [ 'checkout.session.async_payment_failed', false, OrderStatus::FAILED ],
+			'async payment failed, deferred' => [ 'checkout.session.async_payment_failed', true, OrderStatus::FAILED ],
+		];
+	}
+
+	/**
+	 * A failure event that finds the order payment lock taken must be retried, not dropped.
+	 *
+	 * A dropped event can leave an expired order Pending, and a failed async payment depending on
+	 * `charge.failed` alone. The action is held for the retry that handles the event, so it fires once.
+	 *
+	 * @dataProvider provide_locked_checkout_session_failure_events
+	 *
+	 * @param string $event_type      Checkout session failure event type.
+	 * @param bool   $deferred        Whether the event runs as a deferred retry instead of inline.
+	 * @param string $expected_status Order status after the retry.
+	 * @return void
+	 */
+	public function test_checkout_session_failure_requeues_while_order_payment_locked( string $event_type, bool $deferred, string $expected_status ): void {
+		$session_id = 'cs_test_locked_failure';
+		$order      = $this->create_checkout_session_order( $session_id, OrderStatus::ON_HOLD );
+
+		// A real helper, so the handler's own lock_order_payment() call reports the order as locked.
+		$order_helper = new WC_Stripe_Order_Helper();
+		WC_Stripe_Order_Helper::set_instance( $order_helper );
+		$this->assertFalse( $order_helper->lock_order_payment( $order ) );
+
+		$notification = $this->build_checkout_session_notification( $event_type, $session_id );
+		$handler      = new WC_Stripe_Webhook_Handler();
+		$retry_args   = [
+			'type'         => $event_type,
+			'data'         => [ 'session_id' => $session_id ],
+			'notification' => $notification,
+		];
+
+		$fired    = 0;
+		$listener = function () use ( &$fired ) {
+			++$fired;
+		};
+		add_action( 'wc_stripe_webhook_received', $listener );
+
+		$start = time();
+		try {
+			if ( $deferred ) {
+				$handler->process_deferred_webhook( $event_type, [ 'session_id' => $session_id ], $notification );
+			} else {
+				$handler->process_webhook( wp_json_encode( $notification ) );
+			}
+			$retry_at = as_next_scheduled_action( 'wc_stripe_deferred_webhook', $retry_args, WC_Stripe_Action_Scheduler_Service::GROUP_ID );
+
+			// The lock is released within seconds, so the retry must not wait for the 2-minute deferred delay.
+			$this->assertIsInt( $retry_at );
+			$this->assertGreaterThanOrEqual( $start + 10, $retry_at );
+			$this->assertLessThan( $start + MINUTE_IN_SECONDS, $retry_at );
+			$this->assertSame( OrderStatus::ON_HOLD, wc_get_order( $order->get_id() )->get_status() );
+			$this->assertSame( 0, $fired, 'wc_stripe_webhook_received must wait for the retry that handles the event.' );
+
+			$order_helper->unlock_order_payment( $order );
+			$handler->process_deferred_webhook( $retry_args['type'], $retry_args['data'], $retry_args['notification'] );
+
+			$this->assertSame( $expected_status, wc_get_order( $order->get_id() )->get_status() );
+			$this->assertSame( 1, $fired, 'wc_stripe_webhook_received must fire once, from the retry.' );
+		} finally {
+			remove_action( 'wc_stripe_webhook_received', $listener );
+			as_unschedule_all_actions( 'wc_stripe_deferred_webhook', $retry_args, WC_Stripe_Action_Scheduler_Service::GROUP_ID );
+			$order_helper->unlock_order_payment( $order );
+		}
+	}
+
+	/**
+	 * Provider for order changes made by another request just before the failure handler gets the lock.
+	 *
+	 * @return array
+	 */
+	public function provide_order_changes_before_checkout_session_failure_lock(): array {
+		return [
+			'order paid'       => [ 'checkout.session.async_payment_failed', 'paid', OrderStatus::PROCESSING ],
+			'session unlinked' => [ 'checkout.session.expired', 'unlinked', OrderStatus::PENDING ],
+		];
+	}
+
+	/**
+	 * A failure event must not cancel or fail an order that was paid, or moved on to another payment
+	 * attempt, between the order lookup and the lock.
+	 *
+	 * @dataProvider provide_order_changes_before_checkout_session_failure_lock
+	 *
+	 * @param string $event_type      Checkout session failure event type.
+	 * @param string $change          What the other request does: 'paid' or 'unlinked'.
+	 * @param string $expected_status Order status after the event.
+	 * @return void
+	 */
+	public function test_checkout_session_failure_skips_an_order_changed_before_the_lock( string $event_type, string $change, string $expected_status ): void {
+		$session_id = 'cs_test_changed_before_lock';
+		$order_id   = $this->create_checkout_session_order( $session_id )->get_id();
+
+		$order_helper = new WC_Stripe_Order_Helper();
+		WC_Stripe_Order_Helper::set_instance( $order_helper );
+
+		// Taking the lock inserts its row, so the other request's change lands right before that query.
+		$changed      = false;
+		$change_order = function ( $query ) use ( &$changed, $order_id, $order_helper, $change ) {
+			if ( ! $changed && str_starts_with( $query, 'INSERT IGNORE' ) && str_contains( $query, 'wc_stripe_order_payment_lock_' . $order_id ) ) {
+				$changed = true;
+				$order   = $order_helper->get_uncached_order( wc_get_order( $order_id ) );
+				if ( 'paid' === $change ) {
+					$order->payment_complete( 'ch_test_changed_before_lock' );
+				} else {
+					$order_helper->delete_stripe_checkout_session_id( $order );
+					$order->save();
+				}
+			}
+			return $query;
+		};
+		add_filter( 'query', $change_order );
+		try {
+			( new WC_Stripe_Webhook_Handler() )->process_checkout_session_failure( $this->build_checkout_session_notification( $event_type, $session_id ) );
+		} finally {
+			remove_filter( 'query', $change_order );
+		}
+
+		$this->assertTrue( $changed, 'The order must change before the lock is taken.' );
+		$this->assertSame( $expected_status, $order_helper->get_uncached_order( wc_get_order( $order_id ) )->get_status() );
+		$this->assertFalse( get_option( 'wc_stripe_order_payment_lock_' . $order_id ), 'The lock must be released.' );
+	}
+
+	/**
 	 * Provider for cancelled order email expectations on expired checkout sessions.
 	 *
 	 * @return array
@@ -6298,7 +6433,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 
 		$status = $this->dispatch_unsigned_webhook( $this->build_webhook_event_body( [ 'pending_webhooks' => $pending_webhooks_value ] ) );
 
-		$this->assertSame( 204, $status, 'An unsigned webhook should be rejected with a 204.' );
+		$this->assertSame( 400, $status, 'An unsigned webhook should be rejected with a 400.' );
 		$pending_webhooks_option_name = 'test' === $mode ? WC_Stripe_Webhook_State::OPTION_TEST_PENDING_WEBHOOKS : WC_Stripe_Webhook_State::OPTION_LIVE_PENDING_WEBHOOKS;
 		$this->assertNull(
 			WC_Stripe_Option_Inspector::read_option_as_string( $pending_webhooks_option_name ),
@@ -6528,7 +6663,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		);
 		$end_time = time();
 
-		$this->assertSame( 204, $status, 'A request that fails validation should be rejected with a 204.' );
+		$this->assertSame( 400, $status, 'A request that fails validation should be rejected with a 400.' );
 
 		$after = $this->snapshot_webhook_state_options();
 
@@ -6607,6 +6742,58 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 			'empty headers'                 => [ 'empty_headers' ],
 			'empty body'                    => [ 'empty_body' ],
 		];
+	}
+
+	/**
+	 * Inactive-mode deliveries share the endpoint URL but cannot validate against the active secret.
+	 *
+	 * @param string $mode            Store mode.
+	 * @param mixed  $livemode        Event mode flag.
+	 * @param int    $expected_status Expected HTTP response.
+	 * @dataProvider provide_failed_webhook_modes
+	 */
+	public function test_check_for_webhook_acknowledges_only_explicit_inactive_mode_on_validation_failure( string $mode, $livemode, int $expected_status ): void {
+		$this->configure_webhook_secrets( 'test' === $mode ? 'yes' : 'no' );
+		WC_Stripe_Webhook_State_Fixtures::delete_all_options();
+
+		$status = $this->dispatch_unsigned_webhook( $this->build_webhook_event_body( [ 'livemode' => $livemode ] ) );
+
+		$this->assertSame( $expected_status, $status );
+		$this->assertSame( 0, WC_Stripe_Webhook_State::get_last_webhook_success_at() );
+	}
+
+	/**
+	 * @return array
+	 */
+	public function provide_failed_webhook_modes(): array {
+		return [
+			'live store, live event' => [ 'live', true, 400 ],
+			'live store, test event' => [ 'live', false, 204 ],
+			'test store, test event' => [ 'test', false, 400 ],
+			'test store, live event' => [ 'test', true, 204 ],
+		];
+	}
+
+	/**
+	 * Inactive-mode events must not report failures or duplicates for the active connection.
+	 *
+	 * @param string $mode Store mode.
+	 * @dataProvider provide_live_and_test_modes
+	 */
+	public function test_check_for_webhook_preserves_state_for_inactive_mode_with_duplicate_endpoints( string $mode ): void {
+		$this->configure_webhook_secrets( 'test' === $mode ? 'yes' : 'no' );
+		WC_Stripe_Webhook_State_Fixtures::delete_all_options();
+		$this->seed_webhook_state_options();
+		$before = $this->snapshot_webhook_state_options();
+
+		$status = $this->with_duplicate_webhook_endpoints(
+			function () use ( $mode ) {
+				return $this->dispatch_unsigned_webhook( $this->build_webhook_event_body( [ 'livemode' => 'test' === $mode ] ) );
+			}
+		);
+
+		$this->assertSame( 204, $status );
+		$this->assertSame( $before, $this->snapshot_webhook_state_options() );
 	}
 
 	/**
@@ -6716,8 +6903,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * A delivery whose signature header carries Stripe's debug entries is processed, not answered
-	 * with the 204 that makes Stripe consider the event delivered.
+	 * Stripe's debug entries in the signature header must not cause a valid delivery to be rejected.
 	 */
 	public function test_check_for_webhook_processes_delivery_with_debug_entries_in_signature_header(): void {
 		$this->configure_webhook_secrets();

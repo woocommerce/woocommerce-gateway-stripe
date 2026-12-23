@@ -1345,7 +1345,7 @@ class WC_Stripe_Checkout_Session_Manager_Test extends WP_UnitTestCase {
 		$mock_logger->expects( $this->once() )
 			->method( 'error' )
 			->with(
-				'Native classic checkout session synchronization failed.',
+				$this->matchesRegularExpression( '/\A[a-f0-9-]+-\d{4,} Native classic checkout session synchronization failed\.\z/' ),
 				$this->callback(
 					static function ( $context ): bool {
 						return 'Checkout Session creation was declined.' === ( $context['error_message'] ?? '' );
@@ -1649,7 +1649,7 @@ class WC_Stripe_Checkout_Session_Manager_Test extends WP_UnitTestCase {
 		$mock_logger->expects( $this->once() )
 			->method( 'error' )
 			->with(
-				'Native Store API checkout session synchronization failed.',
+				$this->matchesRegularExpression( '/\A[a-f0-9-]+-\d{4,} Native Store API checkout session synchronization failed\.\z/' ),
 				$this->callback(
 					static function ( $context ): bool {
 						return 'Checkout Session creation was rejected.' === ( $context['error_message'] ?? '' );
@@ -1716,7 +1716,7 @@ class WC_Stripe_Checkout_Session_Manager_Test extends WP_UnitTestCase {
 		$mock_logger->expects( $this->once() )
 			->method( 'error' )
 			->with(
-				$expected_log_message,
+				$this->matchesRegularExpression( '/\A[a-f0-9-]+-\d{4,} ' . preg_quote( $expected_log_message, '/' ) . '\z/' ),
 				$this->callback(
 					static function ( $context ) use ( $error ): bool {
 						return $error->getMessage() === ( $context['error_message'] ?? '' );
