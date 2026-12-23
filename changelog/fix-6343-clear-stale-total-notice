@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Remove the stale order total warning on the classic checkout after a successful resync when the notices wrapper is missing
