@@ -253,6 +253,13 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 				]
 			);
 
+			// Both modes share this URL, but inactive-mode events must not affect the active connection's health.
+			$is_inactive_mode_event = is_bool( $event->livemode ?? null ) && WC_Stripe_Mode::is_live() !== $event->livemode;
+			if ( $is_inactive_mode_event ) {
+				status_header( 204 );
+				exit;
+			}
+
 			WC_Stripe_Webhook_State::set_last_webhook_failure_at( time() );
 
 			if ( WC_Stripe_Webhook_State::VALIDATION_FAILED_SIGNATURE_MISMATCH === $validation_result && $this->has_duplicate_webhooks_setup() ) {
@@ -266,10 +273,8 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 
 			WC_Stripe_Webhook_State::set_last_error_reason( $validation_result );
 
-			// A webhook endpoint must return a 2xx HTTP status code to prevent future webhook
-			// delivery failures.
-			// @see https://docs.stripe.com/webhooks#acknowledge-events-immediately
-			status_header( 204 );
+			// A successful response would stop Stripe from retrying a rejected event.
+			status_header( 400 );
 			exit;
 		}
 
@@ -2043,6 +2048,10 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 				case 'checkout.session.expired':
 				case 'checkout.session.async_payment_failed':
 					$this->handle_checkout_session_failure( $notification );
+					// Re-queued while the order is locked: the retry that handles it fires the action.
+					if ( WC_Stripe_Event_Reconciler::OUTCOME_DEFERRED === $this->get_event_outcome() ) {
+						return;
+					}
 					break;
 				case 'payment_intent.processing':
 				case 'payment_intent.requires_action':
@@ -3222,9 +3231,9 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 			return true;
 		}
 
-		// If order exists, process the webhook immediately.
+		// If order exists, process the webhook immediately, unless the order is locked and it re-queues itself.
 		$this->handle_checkout_session_failure( $notification );
-		return false;
+		return WC_Stripe_Event_Reconciler::OUTCOME_DEFERRED === $this->get_event_outcome();
 	}
 
 	/**
@@ -3247,13 +3256,32 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 
 		$order_helper = WC_Stripe_Order_Helper::get_instance();
 
+		// Dropping the event here could leave an expired order Pending until stock holding times out, if ever,
+		// and a failed async payment would depend on `charge.failed` alone to fail the order.
+		// Re-queue it instead; the lock's 5-minute TTL bounds the retries.
+		// The deferred outcome tells callers to skip `wc_stripe_webhook_received`, keeping this signature stable.
 		if ( $order_helper->lock_order_payment( $order ) ) {
+			$this->defer_webhook_processing(
+				$notification,
+				[
+					'session_id' => $checkout_session->id,
+				],
+				$this->locked_order_retry_delay
+			);
 			return;
 		}
 
 		$is_expired = 'checkout.session.expired' === $notification->type;
 
 		try {
+			// Another request can pay the order, or unlink this session for a new payment attempt, between the
+			// lookup above and taking the lock. The checks below would miss that on the copy read before the lock.
+			$order                = $order_helper->get_uncached_order( $order );
+			$this->resolved_order = $order;
+			if ( ! $order || $checkout_session->id !== $order_helper->get_stripe_checkout_session_id( $order ) ) {
+				return;
+			}
+
 			if ( ! $this->order_uses_stripe_gateway( $order ) ) {
 				return;
 			}
@@ -3292,7 +3320,10 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 				$this->send_failed_order_email( $order->get_id(), $status_update );
 			}
 		} finally {
-			$order_helper->unlock_order_payment( $order );
+			// Nothing else competes for a deleted order, so its lock can be left to expire.
+			if ( $order ) {
+				$order_helper->unlock_order_payment( $order );
+			}
 		}
 	}
 

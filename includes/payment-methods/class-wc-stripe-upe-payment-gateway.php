@@ -1785,7 +1785,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			return '';
 		}
 
-		return $cart_key;
+		return WC_Stripe_Duplicate_Payment_Prevention::prepare_cart_key( $order, $cart );
 	}
 
 	/**
@@ -1869,7 +1869,8 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 
 		// Expiring the session makes Stripe send `checkout.session.expired`, often before it answers. Until the
 		// session is unlinked below, that webhook still finds this order through it and would cancel the order
-		// this attempt is paying for. It skips a locked order, and once the lock is released the session is gone.
+		// this attempt is paying for. While the order is locked, the webhook is only re-queued, and by the time
+		// it runs again the session is no longer linked to the order.
 		if ( $order_helper->lock_order_payment( $order ) ) {
 			return false;
 		}
