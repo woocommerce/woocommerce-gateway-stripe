@@ -243,6 +243,8 @@ class WC_Stripe_Admin_Notices {
 	 *
 	 * Shown on WooCommerce screens only, until dismissed or until no affected subscription is left.
 	 *
+	 * @since x.x.x
+	 *
 	 * @return void
 	 */
 	public function check_radar_blocked_renewals(): void {
