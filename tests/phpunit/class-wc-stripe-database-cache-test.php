@@ -36,6 +36,83 @@ class WC_Stripe_Database_Cache_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * @dataProvider provide_runtime_cache_changes
+	 * @param string $change Persisted change made by another request.
+	 */
+	public function test_runtime_cache_refresh_preserves_storage( string $change ): void {
+		global $wpdb;
+		$key        = 'runtime_refresh_' . $change;
+		$mode       = WC_Stripe_Mode::is_test() ? 'test' : 'live';
+		$other_mode = 'test' === $mode ? 'live' : 'test';
+		$option     = WC_Stripe_Database_Cache::CACHE_KEY_PREFIX . $mode . '_' . $key;
+		$other      = WC_Stripe_Database_Cache::CACHE_KEY_PREFIX . $other_mode . '_' . $key;
+		$unrelated  = $option . '_unrelated';
+
+		WC_Stripe_Database_Cache::set( $key . '_unrelated', 'untouched' );
+		WC_Stripe_Database_Cache::set_with_mode( $key, 'other mode', HOUR_IN_SECONDS, $other_mode );
+		get_option( $unrelated );
+		get_option( $other );
+		$unrelated_cached = wp_cache_get( $unrelated, 'options' );
+		$other_cached     = wp_cache_get( $other, 'options' );
+		get_option( $unrelated . '_missing' );
+
+		if ( 'created' !== $change ) {
+			WC_Stripe_Database_Cache::set( $key, 'old' );
+		}
+		$this->assertSame( 'created' === $change ? null : 'old', WC_Stripe_Database_Cache::get( $key ) );
+		get_option( $option );
+
+		$stored = [
+			'data'    => 'fresh',
+			'ttl'     => HOUR_IN_SECONDS,
+			'updated' => time() - 10,
+		];
+		if ( 'expired' === $change ) {
+			$stored['updated'] -= HOUR_IN_SECONDS;
+		}
+		// Direct writes leave both layers of this request's positive/negative cache stale.
+		if ( 'deleted' === $change ) {
+			$wpdb->delete( $wpdb->options, [ 'option_name' => $option ] );
+		} elseif ( 'created' === $change ) {
+			$wpdb->insert(
+				$wpdb->options,
+				[
+					'option_name'  => $option,
+					'option_value' => maybe_serialize( $stored ),
+					'autoload'     => 'no',
+				]
+			);
+		} else {
+			$wpdb->update( $wpdb->options, [ 'option_value' => maybe_serialize( $stored ) ], [ 'option_name' => $option ] );
+		}
+		$this->assertSame( 'created' === $change ? null : 'old', WC_Stripe_Database_Cache::get( $key ) );
+
+		WC_Stripe_Database_Cache::invalidate_runtime_cache( $key );
+		$this->assertFalse( wp_cache_get( $option, 'options' ) );
+		$this->assertSame( $unrelated_cached, wp_cache_get( $unrelated, 'options' ) );
+		$this->assertSame( $other_cached, wp_cache_get( $other, 'options' ) );
+		$notoptions = wp_cache_get( 'notoptions', 'options' );
+		$this->assertArrayNotHasKey( $option, $notoptions );
+		$this->assertArrayHasKey( $unrelated . '_missing', $notoptions );
+		$this->assertSame( in_array( $change, [ 'deleted', 'expired' ], true ) ? null : 'fresh', WC_Stripe_Database_Cache::get( $key ) );
+		$this->assertSame( 'untouched', WC_Stripe_Database_Cache::get( $key . '_unrelated' ) );
+		$this->assertSame( 'other mode', WC_Stripe_Database_Cache::get_with_mode( $key, $other_mode ) );
+		$this->assertSame(
+			'deleted' === $change ? null : maybe_serialize( $stored ),
+			$wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $option ) )
+		);
+	}
+
+	public function provide_runtime_cache_changes(): array {
+		return [
+			'updated value'                 => [ 'updated' ],
+			'created after negative lookup' => [ 'created' ],
+			'deleted value'                 => [ 'deleted' ],
+			'expired value'                 => [ 'expired' ],
+		];
+	}
+
+	/**
 	 * Test cache expiration.
 	 */
 	public function test_cache_expiration() {
