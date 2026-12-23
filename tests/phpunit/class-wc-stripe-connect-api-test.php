@@ -187,7 +187,7 @@ class WC_Stripe_Connect_API_Test extends WP_UnitTestCase {
 		return [
 			'unlimited stays unlimited'        => [ 0, 0 ],
 			'longer limit is kept'             => [ 300, 300 ],
-			'shorter limit covers the request' => [ 30, 70 ],
+			'shorter limit is increased' => [ 30, 70 ],
 		];
 	}
 
