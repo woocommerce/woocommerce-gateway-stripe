@@ -5006,10 +5006,10 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	 */
 	public function provide_locked_checkout_session_failure_events(): array {
 		return [
-			'expired, inline'                => [ 'checkout.session.expired', false ],
-			'expired, deferred'              => [ 'checkout.session.expired', true ],
-			'async payment failed, inline'   => [ 'checkout.session.async_payment_failed', false ],
-			'async payment failed, deferred' => [ 'checkout.session.async_payment_failed', true ],
+			'expired, inline'                => [ 'checkout.session.expired', false, OrderStatus::CANCELLED ],
+			'expired, deferred'              => [ 'checkout.session.expired', true, OrderStatus::CANCELLED ],
+			'async payment failed, inline'   => [ 'checkout.session.async_payment_failed', false, OrderStatus::FAILED ],
+			'async payment failed, deferred' => [ 'checkout.session.async_payment_failed', true, OrderStatus::FAILED ],
 		];
 	}
 
@@ -5017,15 +5017,16 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	 * A failure event that finds the order payment lock taken must be retried, not dropped.
 	 *
 	 * A dropped event can leave an expired order Pending, and a failed async payment depending on
-	 * `charge.failed` alone. The action is held for the retry that handles the event.
+	 * `charge.failed` alone. The action is held for the retry that handles the event, so it fires once.
 	 *
 	 * @dataProvider provide_locked_checkout_session_failure_events
 	 *
-	 * @param string $event_type Checkout session failure event type.
-	 * @param bool   $deferred   Whether the event runs as a deferred retry instead of inline.
+	 * @param string $event_type      Checkout session failure event type.
+	 * @param bool   $deferred        Whether the event runs as a deferred retry instead of inline.
+	 * @param string $expected_status Order status after the retry.
 	 * @return void
 	 */
-	public function test_checkout_session_failure_requeues_while_order_payment_locked( string $event_type, bool $deferred ): void {
+	public function test_checkout_session_failure_requeues_while_order_payment_locked( string $event_type, bool $deferred, string $expected_status ): void {
 		$session_id = 'cs_test_locked_failure';
 		$order      = $this->create_checkout_session_order( $session_id, OrderStatus::ON_HOLD );
 
@@ -5056,18 +5057,24 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 				$handler->process_webhook( wp_json_encode( $notification ) );
 			}
 			$retry_at = as_next_scheduled_action( 'wc_stripe_deferred_webhook', $retry_args, WC_Stripe_Action_Scheduler_Service::GROUP_ID );
+
+			// The lock is released within seconds, so the retry must not wait for the 2-minute deferred delay.
+			$this->assertIsInt( $retry_at );
+			$this->assertGreaterThanOrEqual( $start + 10, $retry_at );
+			$this->assertLessThan( $start + MINUTE_IN_SECONDS, $retry_at );
+			$this->assertSame( OrderStatus::ON_HOLD, wc_get_order( $order->get_id() )->get_status() );
+			$this->assertSame( 0, $fired, 'wc_stripe_webhook_received must wait for the retry that handles the event.' );
+
+			$order_helper->unlock_order_payment( $order );
+			$handler->process_deferred_webhook( $retry_args['type'], $retry_args['data'], $retry_args['notification'] );
+
+			$this->assertSame( $expected_status, wc_get_order( $order->get_id() )->get_status() );
+			$this->assertSame( 1, $fired, 'wc_stripe_webhook_received must fire once, from the retry.' );
 		} finally {
 			remove_action( 'wc_stripe_webhook_received', $listener );
 			as_unschedule_all_actions( 'wc_stripe_deferred_webhook', $retry_args, WC_Stripe_Action_Scheduler_Service::GROUP_ID );
 			$order_helper->unlock_order_payment( $order );
 		}
-
-		// The lock is released within seconds, so the retry must not wait for the 2-minute deferred delay.
-		$this->assertIsInt( $retry_at );
-		$this->assertGreaterThanOrEqual( $start + 10, $retry_at );
-		$this->assertLessThan( $start + MINUTE_IN_SECONDS, $retry_at );
-		$this->assertSame( OrderStatus::ON_HOLD, wc_get_order( $order->get_id() )->get_status() );
-		$this->assertSame( 0, $fired, 'wc_stripe_webhook_received must wait for the retry that handles the event.' );
 	}
 
 	/**
