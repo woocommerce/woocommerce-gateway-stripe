@@ -342,7 +342,7 @@ class WC_Stripe_OCS_AP_Default_On_Update_Test extends WP_UnitTestCase {
 				'previous_version'       => '10.7.0',
 				'oc_pre'                 => 'no',
 				'ap_pre'                 => 'no',
-				'ap_unavailable_reason'  => 'store-currency-not-settlement-currency',
+				'ap_unavailable_reason'  => null,
 				'account_created'        => $old_ts,
 				'pmc_enabled'            => 'yes',
 				'has_account_data'       => true,

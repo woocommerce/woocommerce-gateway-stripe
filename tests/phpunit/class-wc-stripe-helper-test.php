@@ -2737,7 +2737,7 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 				'store_currency' => 'USD',
 				'expected'       => 'no-settlement-currencies',
 			],
-			'Live mode, store currency not in settlement → store-currency-not-settlement-currency' => [
+			'Live mode, store currency not in settlement → null'                            => [
 				'account_data'   => [
 					'country'           => 'US',
 					'external_accounts' => [
@@ -2748,7 +2748,7 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 				],
 				'test_mode'      => false,
 				'store_currency' => 'USD',
-				'expected'       => 'store-currency-not-settlement-currency',
+				'expected'       => null,
 			],
 			'Live mode, store currency in settlement → null'                                => [
 				'account_data'   => [
