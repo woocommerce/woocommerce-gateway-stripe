@@ -17,7 +17,20 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ steps.detect.outputs.code }}
+      secrets-available: ${{ steps.secrets.outputs.available }}
     steps:
+      # Every e2e job needs these secrets, and some PRs (such as those from forks) don't
+      # receive them. Job-level conditions can't read secrets, so expose the result as an output.
+      - name: Check for e2e secrets
+        id: secrets
+        env:
+          HAS_SECRETS: ${{ secrets.E2E_GH_TOKEN != '' && secrets.E2E_STRIPE_PUBLISHABLE_KEY != '' && secrets.E2E_STRIPE_SECRET_KEY != '' }}
+        run: |
+          echo "available=$HAS_SECRETS" >> "$GITHUB_OUTPUT"
+          if [ "$HAS_SECRETS" != "true" ]; then
+            echo "::warning title=E2E tests skipped::The E2E tests did not run because this workflow run does not have access to the required secrets."
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: detect
         uses: ./.github/actions/detect-code-changes
@@ -26,7 +39,7 @@ jobs:
   build:
     name: Build plugin
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.secrets-available == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -97,7 +110,7 @@ jobs:
 
   test:
     needs: [changes, build]
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.secrets-available == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
