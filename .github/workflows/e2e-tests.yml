@@ -24,10 +24,10 @@ jobs:
       - name: Check for e2e secrets
         id: secrets
         env:
-          HAS_SECRETS: ${{ secrets.E2E_GH_TOKEN != '' && secrets.E2E_STRIPE_PUBLISHABLE_KEY != '' && secrets.E2E_STRIPE_SECRET_KEY != '' }}
+          HAS_E2E_SECRETS: ${{ secrets.E2E_GH_TOKEN != '' && secrets.E2E_STRIPE_PUBLISHABLE_KEY != '' && secrets.E2E_STRIPE_SECRET_KEY != '' }}
         run: |
-          echo "available=$HAS_SECRETS" >> "$GITHUB_OUTPUT"
-          if [ "$HAS_SECRETS" != "true" ]; then
+          echo "available=$HAS_E2E_SECRETS" >> "$GITHUB_OUTPUT"
+          if [ "$HAS_E2E_SECRETS" != "true" ]; then
             echo "::warning title=E2E tests skipped::The E2E tests did not run because this workflow run does not have access to the required secrets."
           fi
 
