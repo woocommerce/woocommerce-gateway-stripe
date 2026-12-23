@@ -1268,7 +1268,7 @@ class WC_Stripe_Intent_Controller {
 				}
 
 				if ( ! empty( $intent_error ) ) {
-					WC_Stripe_Logger::error( 'Error when processing payment: ' . $intent_error->message );
+					WC_Stripe_Logger::error( 'Error when processing payment: ' . ( $intent_error->message ?? $intent_error->code ?? 'no message' ) );
 					throw new WC_Stripe_Exception(
 						'The intent reports an error.',
 						__( "We're not able to process this payment. Please try again later.", 'woocommerce-gateway-stripe' ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
