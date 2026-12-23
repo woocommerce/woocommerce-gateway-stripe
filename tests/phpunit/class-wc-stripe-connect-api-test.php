@@ -159,6 +159,38 @@ class WC_Stripe_Connect_API_Test extends WP_UnitTestCase {
 		}
 	}
 
+	/**
+	 * @dataProvider provide_time_limits
+	 * @param int $initial_limit  The time limit in place before the request.
+	 * @param int $expected_limit The time limit expected during the request.
+	 */
+	public function test_request_never_lowers_the_time_limit( $initial_limit, $expected_limit ) {
+		$original_limit = (int) ini_get( 'max_execution_time' );
+		$request_limit  = null;
+		$mock           = function () use ( &$request_limit ) {
+			$request_limit = (int) ini_get( 'max_execution_time' );
+			return $this->http_response( 200, [ 'accessToken' => 'sk_live_example' ] );
+		};
+		add_filter( 'pre_http_request', $mock );
+
+		try {
+			set_time_limit( $initial_limit );
+			( new WC_Stripe_Connect_API() )->refresh_stripe_app_oauth_keys( 'rt_example' );
+			$this->assertSame( $expected_limit, $request_limit );
+		} finally {
+			set_time_limit( $original_limit );
+			remove_filter( 'pre_http_request', $mock );
+		}
+	}
+
+	public function provide_time_limits() {
+		return [
+			'unlimited stays unlimited'        => [ 0, 0 ],
+			'longer limit is kept'             => [ 300, 300 ],
+			'shorter limit covers the request' => [ 30, 70 ],
+		];
+	}
+
 	private function http_response( $status, $body, $headers = [] ) {
 		return [
 			'headers'  => array_merge( [ 'content-type' => 'application/json' ], $headers ),
