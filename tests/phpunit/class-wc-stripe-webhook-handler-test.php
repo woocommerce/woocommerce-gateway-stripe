@@ -1923,6 +1923,60 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * When Stripe can't tell whether the charge was refunded, settling the order would stick, since
+	 * a redelivered event skips the check once the order is paid. The delivery must fail with a
+	 * plain 500 instead, so Stripe retries it, and leave the order unpaid.
+	 */
+	public function test_check_for_webhook_fails_capture_when_refund_check_is_unavailable() {
+		$this->configure_webhook_secrets();
+		$order = $this->create_authorized_order( 'ch_refund_check_down' );
+
+		$this->mock_webhook_handler->process_webhook_refund(
+			$this->build_capture_notification(
+				'charge.refunded',
+				'ch_refund_check_down',
+				[
+					'amount_captured' => 1500,
+					'amount_refunded' => 1500,
+					'refunded'        => true,
+					'refunds'         => (object) [
+						'data' => [
+							(object) [
+								'id'     => 're_captured_money',
+								'amount' => 1500,
+							],
+						],
+					],
+				]
+			)
+		);
+
+		$capture_event = $this->build_capture_notification( 'charge.captured', 'ch_refund_check_down', [ 'amount_captured' => 1500 ] );
+		$event_body    = $this->build_webhook_event_body(
+			[
+				'id'   => 'evt_capture_refund_check_down',
+				'type' => $capture_event->type,
+				'data' => $capture_event->data,
+			]
+		);
+
+		// Runs after dispatch_webhook()'s filter, which blocks every other outgoing request.
+		$stub_charge_retrieval = $this->stub_charge_retrieval( 'ch_refund_check_down', null );
+		add_filter( 'pre_http_request', $stub_charge_retrieval, 20, 3 );
+		try {
+			$status = $this->dispatch_signed_webhook( $event_body );
+		} finally {
+			remove_filter( 'pre_http_request', $stub_charge_retrieval, 20 );
+		}
+
+		$this->assertSame( 500, $status );
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( OrderStatus::ON_HOLD, $order->get_status() );
+		$this->assertNull( $order->get_date_paid() );
+	}
+
+	/**
 	 * Captured amounts of a $20 authorization: a refund larger than the $5 release, and one smaller
 	 * than the $15 release, which the order alone can't tell apart from the release itself.
 	 */
@@ -1937,14 +1991,35 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	 * Fakes Stripe's response for retrieving a charge, the call the capture event makes to check
 	 * whether the charge was refunded since the event was created.
 	 *
-	 * @param string $charge_id The charge ID.
-	 * @param bool   $refunded  Whether Stripe reports the charge as refunded in full.
+	 * @param string    $charge_id The charge ID.
+	 * @param bool|null $refunded  Whether Stripe reports the charge as refunded in full, or null for a rate limit error.
 	 * @return callable The pre_http_request filter.
 	 */
-	private function stub_charge_retrieval( string $charge_id, bool $refunded ): callable {
+	private function stub_charge_retrieval( string $charge_id, ?bool $refunded ): callable {
 		return static function ( $return_value, $parsed_args, $url ) use ( $charge_id, $refunded ) {
 			if ( WC_Stripe_API::ENDPOINT . 'charges/' . $charge_id !== $url ) {
 				return $return_value;
+			}
+
+			if ( null === $refunded ) {
+				return [
+					'headers'  => [],
+					'body'     => wp_json_encode(
+						[
+							'error' => [
+								'type'    => 'invalid_request_error',
+								'code'    => 'rate_limit',
+								'message' => 'Too many requests hit the API too quickly.',
+							],
+						]
+					),
+					'response' => [
+						'code'    => 429,
+						'message' => 'Too Many Requests',
+					],
+					'cookies'  => [],
+					'filename' => null,
+				];
 			}
 
 			return [

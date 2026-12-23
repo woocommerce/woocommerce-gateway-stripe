@@ -319,14 +319,32 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 			exit;
 		}
 
+		$is_retryable_failure = false;
 		try {
 			if ( WC_Stripe_Event_Reconciler::CLAIM_ACQUIRED === $claim ) {
 				$this->process_webhook( $request_body );
 			} else {
 				WC_Stripe_Logger::debug( 'Webhook skipped: the event was already processed (' . $event_type . ')', [ 'event_id' => $event->id ?? null ] );
 			}
+		} catch ( WC_Stripe_Exception $e ) {
+			// Left uncaught, the exception would still fail the delivery, but as a PHP fatal that shows
+			// WordPress's critical error page and can email the admin about a broken plugin.
+			WC_Stripe_Logger::error(
+				'Webhook failed, leaving it for Stripe to retry (' . $event_type . ')',
+				[
+					'event_id'      => $event->id ?? null,
+					'error_message' => $e->getMessage(),
+				]
+			);
+			$is_retryable_failure = true;
 		} finally {
 			$this->get_event_reconciler()->release( $event );
+		}
+
+		// Sent after the finally block, since exit would skip it and keep the event locked.
+		if ( $is_retryable_failure ) {
+			status_header( 500 );
+			exit;
 		}
 
 		WC_Stripe_Webhook_State::set_last_webhook_success_at( $event->created );
@@ -899,26 +917,28 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	/**
 	 * Whether Stripe currently reports the charge as refunded in full, so it kept none of the money.
 	 *
-	 * When the charge can't be fetched, it answers no: marking an order paid that turns out to be
-	 * refunded is easier for the merchant to spot than captured money on an unpaid order.
+	 * When the charge can't be fetched, it throws instead of guessing. Settling the order would be
+	 * final, since a redelivered event skips the check once the order is paid, while the exception
+	 * fails the event so that Stripe or the reconciler retries it.
 	 *
 	 * @since x.x.x
 	 * @param string   $charge_id The charge ID.
 	 * @param WC_Order $order     The order paid by the charge, for the log.
 	 * @return bool
+	 * @throws WC_Stripe_Exception When the charge could not be retrieved.
 	 */
 	private function is_charge_refunded_in_full( string $charge_id, WC_Order $order ): bool {
 		$charge = WC_Stripe_API::retrieve( 'charges/' . $charge_id );
 
 		if ( ! is_object( $charge ) || ! empty( $charge->error ) || ! isset( $charge->refunded ) ) {
 			WC_Stripe_Logger::warning(
-				'Capture: could not check whether the charge was refunded, settling the order.',
+				'Capture: could not check whether the charge was refunded, leaving the event for a retry.',
 				[
 					'order_id'  => $order->get_id(),
 					'charge_id' => $charge_id,
 				]
 			);
-			return false;
+			throw new WC_Stripe_Exception( "Could not retrieve charge {$charge_id} from Stripe." ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 		}
 
 		if ( true !== $charge->refunded ) {
