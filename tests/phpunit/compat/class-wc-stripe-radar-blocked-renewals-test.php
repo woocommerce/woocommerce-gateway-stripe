@@ -42,7 +42,6 @@ class WC_Stripe_Radar_Blocked_Renewals_Test extends WP_UnitTestCase {
 		wc_register_order_type( 'shop_subscription', [ 'class_name' => 'WC_Subscription' ] );
 
 		WCS_Retry_Manager::mock_reset();
-		WC_Subscriptions_Helpers::$wcs_get_subscriptions_for_renewal_order = null;
 		delete_option( 'wc_stripe_radar_blocked_renewals_notice_dismissed' );
 		delete_option( 'wc_stripe_radar_blocked_renewals_scan_complete' );
 	}
@@ -52,7 +51,6 @@ class WC_Stripe_Radar_Blocked_Renewals_Test extends WP_UnitTestCase {
 
 		unset( $_GET[ WC_Stripe_Radar_Blocked_Renewals::LIST_TABLE_QUERY_VAR ] );
 		WCS_Retry_Manager::mock_reset();
-		WC_Subscriptions_Helpers::$wcs_get_subscriptions_for_renewal_order = null;
 		delete_option( 'wc_stripe_radar_blocked_renewals_notice_dismissed' );
 		delete_option( 'wc_stripe_radar_blocked_renewals_scan_complete' );
 
@@ -142,40 +140,6 @@ class WC_Stripe_Radar_Blocked_Renewals_Test extends WP_UnitTestCase {
 
 		$this->assertTrue( ( new WC_Stripe_Radar_Blocked_Renewals() )->maybe_flag_subscription( $subscription ) );
 		$this->assertSame( $renewal_order->get_id(), absint( wc_get_order( $subscription->get_id() )->get_meta( WC_Stripe_Radar_Blocked_Renewals::RENEWAL_ORDER_META_KEY ) ) );
-	}
-
-	/**
-	 * @dataProvider payment_link_email_provider
-	 *
-	 * @param bool   $sent             Whether the email was sent.
-	 * @param string $email_id         The email ID.
-	 * @param bool   $for_flagged      Whether the email is for the flagged renewal order.
-	 * @param bool   $expected_cleared Whether the flag is cleared.
-	 */
-	public function test_clear_flag_after_payment_link_email( bool $sent, string $email_id, bool $for_flagged, bool $expected_cleared ): void {
-		$renewal_order = $this->create_renewal_order( OrderStatus::FAILED, [ self::RADAR_NOTE ] );
-		$subscription  = $this->create_subscription( 'on-hold', 'stripe', $renewal_order );
-		$subscription->update_meta_data( WC_Stripe_Radar_Blocked_Renewals::RENEWAL_ORDER_META_KEY, $renewal_order->get_id() );
-		$subscription->save_meta_data();
-		WC_Subscriptions_Helpers::$wcs_get_subscriptions_for_renewal_order = [ $subscription ];
-
-		$email         = new stdClass();
-		$email->object = $for_flagged ? $renewal_order : $this->create_renewal_order( OrderStatus::FAILED, [] );
-
-		( new WC_Stripe_Radar_Blocked_Renewals() )->clear_flag_after_payment_link_email( $sent, $email_id, $email );
-
-		$flag = wc_get_order( $subscription->get_id() )->get_meta( WC_Stripe_Radar_Blocked_Renewals::RENEWAL_ORDER_META_KEY );
-		$this->assertSame( $expected_cleared, '' === $flag );
-	}
-
-	public function payment_link_email_provider(): array {
-		return [
-			'order details email'          => [ true, 'customer_invoice', true, true ],
-			'customer renewal invoice'     => [ true, 'customer_renewal_invoice', true, true ],
-			'email failed to send'         => [ false, 'customer_invoice', true, false ],
-			'email without a payment link' => [ true, 'customer_payment_retry', true, false ],
-			'email for another order'      => [ true, 'customer_invoice', false, false ],
-		];
 	}
 
 	/**

@@ -22,7 +22,7 @@ defined( 'ABSPATH' ) || exit;
 final class WC_Stripe_Radar_Blocked_Renewals {
 
 	/**
-	 * Subscription meta holding the ID of the renewal order whose customer still needs a link to pay.
+	 * Subscription meta holding the ID of the Radar-blocked renewal order that left the subscription on hold.
 	 *
 	 * @var string
 	 */
@@ -43,17 +43,6 @@ final class WC_Stripe_Radar_Blocked_Renewals {
 	private const NOTICE_DISMISSED_OPTION = 'wc_stripe_radar_blocked_renewals_notice_dismissed';
 
 	/**
-	 * Emails that give the customer a link to pay a renewal order: the automatic Customer Renewal Invoice, and the
-	 * "Order details" email that is the only one a merchant can send from a renewal order.
-	 *
-	 * The Customer Payment Retry email is left out on purpose: it has a pay link too, but it tells the customer an
-	 * automatic retry is coming, so a customer who got it before a later retry was blocked still needs a follow-up.
-	 *
-	 * @var string[]
-	 */
-	private const PAYMENT_LINK_EMAIL_IDS = [ 'customer_renewal_invoice', 'customer_invoice' ];
-
-	/**
 	 * Note fragments that identify an affected renewal order, built once per instance.
 	 *
 	 * @var array{retry_cancelled: string[][], payment_link_sent: string[][]}|null
@@ -66,7 +55,6 @@ final class WC_Stripe_Radar_Blocked_Renewals {
 	 * @return void
 	 */
 	public function register_hooks(): void {
-		add_action( 'woocommerce_email_sent', [ $this, 'clear_flag_after_payment_link_email' ], 10, 3 );
 		add_action( 'woocommerce_subscription_status_updated', [ $this, 'clear_flag_when_no_longer_on_hold' ], 10, 2 );
 		add_filter( 'woocommerce_shop_subscription_list_table_prepare_items_query_args', [ $this, 'filter_list_table_query_args' ] );
 		add_filter( 'request', [ $this, 'filter_legacy_list_table_request' ] );
@@ -212,31 +200,6 @@ final class WC_Stripe_Radar_Blocked_Renewals {
 			: admin_url( 'edit.php?post_type=shop_subscription' );
 
 		return add_query_arg( self::LIST_TABLE_QUERY_VAR, '1', $base_url );
-	}
-
-	/**
-	 * Clears the flag once a payment link email is sent for the flagged renewal order, however it was sent.
-	 *
-	 * @param mixed $sent     Whether the email was sent.
-	 * @param mixed $email_id The email ID.
-	 * @param mixed $email    The email object.
-	 * @return void
-	 */
-	public function clear_flag_after_payment_link_email( $sent, $email_id, $email ): void {
-		if ( ! $sent || ! in_array( $email_id, self::PAYMENT_LINK_EMAIL_IDS, true ) || ! function_exists( 'wcs_get_subscriptions_for_renewal_order' ) ) {
-			return;
-		}
-
-		$order = is_object( $email ) && isset( $email->object ) ? $email->object : null;
-		if ( ! $order instanceof WC_Order ) {
-			return;
-		}
-
-		foreach ( wcs_get_subscriptions_for_renewal_order( $order ) as $subscription ) {
-			if ( $subscription instanceof WC_Subscription && absint( $subscription->get_meta( self::RENEWAL_ORDER_META_KEY ) ) === $order->get_id() ) {
-				self::clear_flag( $subscription );
-			}
-		}
 	}
 
 	/**
