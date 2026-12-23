@@ -1988,6 +1988,75 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 	}
 
 	/**
+	 * Usable PMC returned with pmc_enabled empty: migration runs and ends 'yes'.
+	 */
+	public function test_refresh_pmc_availability_runs_migration_when_flag_empty() {
+		update_option( WC_Stripe_Feature_Flags::PMC_SYNC_CONFIRMATION_FEATURE_FLAG_NAME, 'no' );
+		$initial_settings = WC_Stripe_Helper::get_stripe_settings();
+		WC_Stripe_Helper::update_main_stripe_settings( $this->build_connected_test_mode_settings( null ) );
+
+		$instance_property = $this->mock_get_payment_method_configurations_response(
+			(object) [ 'data' => [ (object) self::MOCK_CHILD_TEST_PMC ] ]
+		);
+
+		WC_Stripe_Payment_Method_Configurations::refresh_pmc_availability();
+
+		$updated_settings = WC_Stripe_Helper::get_stripe_settings();
+
+		$instance_property->setValue( null, null );
+		WC_Stripe_Helper::update_main_stripe_settings( $initial_settings );
+
+		$this->assertEquals( 'yes', $updated_settings['pmc_enabled'] );
+	}
+
+	/**
+	 * Recovery saves the PMC selections used by checkout, including after a rejected update.
+	 *
+	 * @dataProvider recovery_selections_provider
+	 */
+	public function test_refresh_pmc_availability_recovers_from_no_state( array $local_methods, array $expected_methods, bool $update_fails ): void {
+		update_option( WC_Stripe_Feature_Flags::PMC_SYNC_CONFIRMATION_FEATURE_FLAG_NAME, 'no' );
+		$settings = $this->build_connected_test_mode_settings( 'no' );
+		$settings['upe_checkout_experience_accepted_payments'] = $local_methods;
+		$settings['express_checkout']                          = 'no';
+		WC_Stripe_Helper::update_main_stripe_settings( $settings );
+		$this->reset_payment_method_configuration_state();
+
+		$api = $this->createMock( WC_Stripe_API::class );
+		$api->expects( $this->once() )
+			->method( 'get_payment_method_configurations' )
+			->willReturn( (object) [ 'data' => [ $this->mirrored_configuration( [ 'klarna', 'apple_pay' ] ) ] ] );
+		$api->expects( $local_methods ? $this->once() : $this->never() )
+			->method( 'update_payment_method_configurations' )
+			->willReturn(
+				$update_fails
+					? (object) [ 'error' => (object) [ 'message' => 'Update rejected' ] ]
+					: $this->mirrored_configuration( [ 'card', 'klarna', 'apple_pay' ] )
+			);
+		WC_Stripe_API::set_instance( $api );
+
+		WC_Stripe_Payment_Method_Configurations::refresh_pmc_availability();
+
+		$updated_settings = WC_Stripe_Helper::get_stripe_settings();
+		$this->assertSame( 'yes', $updated_settings['pmc_enabled'] );
+		$this->assertSame( $expected_methods, $updated_settings['upe_checkout_experience_accepted_payments'] );
+		$this->assertSame( 'yes', $updated_settings['express_checkout'] );
+		$this->assertSame(
+			$local_methods && ! $update_fails ? [ 'card', 'klarna', 'apple_pay' ] : [ 'klarna', 'apple_pay' ],
+			WC_Stripe_Payment_Method_Configurations::get_upe_enabled_payment_method_ids()
+		);
+		$this->assertSame( $updated_settings, WC_Stripe::get_instance()->get_settings() );
+	}
+
+	public function recovery_selections_provider(): array {
+		return [
+			'updated PMC'      => [ [ 'card' ], [ 'card', 'klarna' ], false ],
+			'no local methods' => [ [], [ 'klarna' ], false ],
+			'rejected update'  => [ [ 'card' ], [ 'klarna' ], true ],
+		];
+	}
+
+	/**
 	 * Discovery alone must neither authorize replacing an uninitialized local selection nor
 	 * write the flag: an absent value already reads as "not confirmed".
 	 */
@@ -2058,9 +2127,12 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 	/**
 	 * When `wc_stripe_preselect_payment_method_configuration` resolves to a usable PMC,
 	 * `refresh_pmc_availability()` uses it directly: it bypasses the bulk
-	 * `get_payment_method_configurations()` call without activating an unverified configuration.
+	 * `get_payment_method_configurations()` call. Only the legacy flow may activate it without review.
+	 *
+	 * @dataProvider provide_confirmation_flow_states
 	 */
-	public function test_refresh_pmc_availability_honors_preselect_filter() {
+	public function test_refresh_pmc_availability_honors_preselect_filter( bool $confirmation_flow ) {
+		update_option( WC_Stripe_Feature_Flags::PMC_SYNC_CONFIRMATION_FEATURE_FLAG_NAME, $confirmation_flow ? 'yes' : 'no' );
 		// Model a retained pre-PMC settings row, rather than a new installation.
 		add_option( WC_Stripe::SETTINGS_OPTION_NAME, [] );
 		$initial_settings = WC_Stripe_Helper::get_stripe_settings();
@@ -2105,7 +2177,18 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 		$instance_property->setValue( null, null );
 		WC_Stripe_Helper::update_main_stripe_settings( $initial_settings );
 
-		$this->assertArrayNotHasKey( 'pmc_enabled', $updated_settings );
+		if ( $confirmation_flow ) {
+			$this->assertArrayNotHasKey( 'pmc_enabled', $updated_settings );
+		} else {
+			$this->assertSame( 'yes', $updated_settings['pmc_enabled'] );
+		}
+	}
+
+	public function provide_confirmation_flow_states(): array {
+		return [
+			'confirmation flow' => [ true ],
+			'legacy flow'       => [ false ],
+		];
 	}
 
 	/**
