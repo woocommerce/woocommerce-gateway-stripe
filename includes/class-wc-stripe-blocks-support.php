@@ -62,6 +62,7 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 			);
 		}
 
+		add_action( 'woocommerce_rest_checkout_process_payment_with_context', [ $this, 'maybe_update_stripe_checkout_type' ], 1, 1 );
 		add_action( 'woocommerce_rest_checkout_process_payment_with_context', [ $this, 'add_express_checkout_order_meta' ], 8, 2 );
 		add_action( 'woocommerce_rest_checkout_process_payment_with_context', [ $this, 'add_stripe_intents' ], 9999, 2 );
 		add_action( 'woocommerce_rest_checkout_process_payment_with_context', [ $this, 'fail_unprocessed_payment' ], 10000, 2 );
@@ -82,17 +83,23 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 	public function initialize() {
 		$this->settings = WC_Stripe_Helper::get_stripe_settings();
 
-		add_filter( 'woocommerce_hydration_request_after_callbacks', [ $this, 'clear_hydrated_payment_method_for_default_token' ], 10, 3 );
+		// WooCommerce 11.3 preselects the default token itself, and from 11.4 Blocks reads the empty
+		// payment method this workaround hydrates as "preselect nothing".
+		if ( WC_Stripe_Helper::is_wc_lt( '11.3.0' ) ) {
+			add_filter( 'woocommerce_hydration_request_after_callbacks', [ $this, 'clear_hydrated_payment_method_for_default_token' ], 10, 3 );
+		}
 
 		// Hooks to manually enqueue the block CSS, as WooCommerce doesn't have an API for styles.
 		add_filter( 'render_block_woocommerce/checkout', [ $this, 'maybe_enqueue_blocks_style' ] );
 		add_filter( 'render_block_woocommerce/cart', [ $this, 'maybe_enqueue_blocks_style' ] );
-		// Note that this is hooked at priority 20 so we run after WooCommerce has registered and enqueued the Cart and Checkout editor scripts.
-		add_action( 'enqueue_block_editor_assets', [ $this, 'maybe_enqueue_blocks_style_for_editor' ], 20 );
+		// Add our blocks stylesheet to the editor styles for the WooCommerce Cart and Checkout blocks.
+		add_filter( 'register_block_type_args', [ $this, 'maybe_add_blocks_style_to_woocommerce_blocks_editor_styles' ], 10, 2 );
 	}
 
 	/**
 	 * Lets Blocks select the visible default Stripe token instead of an earlier token for the same gateway.
+	 *
+	 * Only registered on WooCommerce versions before 11.3.
 	 *
 	 * @param mixed $response Hydrated Store API response.
 	 * @param mixed $handler  Store API route handler.
@@ -302,15 +309,72 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 	}
 
 	/**
-	 * Block editor counterpart to {@see maybe_enqueue_blocks_style()},
-	 * which enqueues our block stylesheet when the block script has been enqueued.
+	 * Adds our block stylesheet to the editor styles of the Cart and Checkout blocks when we're
+	 * in wp-admin and the Stripe gateway is active.
+	 *
+	 * Core enqueues block types' editor styles in the editor only, so this does not affect the
+	 * front end, where {@see maybe_enqueue_blocks_style()} handles enqueuing.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param mixed $args       Block type registration arguments.
+	 * @param mixed $block_name Block type name, including namespace.
+	 *
+	 * @return mixed The (possibly) updated registration arguments.
+	 */
+	public function maybe_add_blocks_style_to_woocommerce_blocks_editor_styles( $args, $block_name ) {
+		// Try to return early and cheaply in all situations where we should not add the stylesheet.
+		// Skip if not the WooCommerce block cart or block checkout.
+		if ( ! is_array( $args ) || ! in_array( $block_name, [ 'woocommerce/cart', 'woocommerce/checkout' ], true ) ) {
+			return $args;
+		}
+
+		// Skip if not in the admin or the gateway is not active.
+		if ( ! is_admin() || ! $this->is_active() ) {
+			return $args;
+		}
+
+		// `editor_style` is a deprecated alias that WP_Block_Type maps onto `editor_style_handles`; whichever
+		// key is applied last wins, so append to both keys to avoid being overwritten.
+		$has_editor_style_key = false;
+		foreach ( [ 'editor_style_handles', 'editor_style' ] as $key ) {
+			if ( ! isset( $args[ $key ] ) ) {
+				continue;
+			}
+
+			$has_editor_style_key = true;
+			$styles               = $args[ $key ];
+
+			if ( is_string( $styles ) ) {
+				$styles = [ $styles ];
+			}
+
+			if ( is_array( $styles ) && ! in_array( self::BLOCKS_STYLE_HANDLE, $styles, true ) ) {
+				$styles[] = self::BLOCKS_STYLE_HANDLE;
+			}
+
+			$args[ $key ] = $styles;
+		}
+
+		if ( ! $has_editor_style_key ) {
+			$args['editor_style_handles'] = [ self::BLOCKS_STYLE_HANDLE ];
+		}
+
+		return $args;
+	}
+
+	/**
+	 * Block editor counterpart to {@see maybe_enqueue_blocks_style()}.
+	 *
+	 * Deprecated in favor of {@see maybe_add_blocks_style_to_woocommerce_blocks_editor_styles()}.
 	 *
 	 * @since 10.9.0
+	 * @deprecated 11.3.0
 	 *
 	 * @return void
 	 */
 	public function maybe_enqueue_blocks_style_for_editor(): void {
-		$this->enqueue_blocks_style_if_script_enqueued();
+		wc_deprecated_function( __METHOD__, '11.3.0', 'WC_Stripe_Blocks_Support::maybe_add_blocks_style_to_woocommerce_blocks_editor_styles' );
 	}
 
 	/**
@@ -332,37 +396,6 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 	}
 
 	/**
-	 * Registers the classic JS scripts.
-	 *
-	 * @return void
-	 */
-	private function register_legacy_payment_method_script_handles() {
-		$asset_path   = WC_STRIPE_PLUGIN_PATH . '/build/index.asset.php';
-		$version      = WC_STRIPE_VERSION;
-		$dependencies = [];
-		if ( file_exists( $asset_path ) ) {
-			$asset        = require $asset_path;
-			$version      = is_array( $asset ) && isset( $asset['version'] )
-				? $asset['version']
-				: $version;
-			$dependencies = is_array( $asset ) && isset( $asset['dependencies'] ) && is_array( $asset['dependencies'] )
-				? $asset['dependencies']
-				: $dependencies;
-		}
-		wp_register_script(
-			'wc-stripe-blocks-integration',
-			WC_STRIPE_PLUGIN_URL . '/build/index.js',
-			array_merge( [ 'stripe' ], $dependencies ),
-			$version,
-			true
-		);
-		wp_set_script_translations(
-			'wc-stripe-blocks-integration',
-			'woocommerce-gateway-stripe'
-		);
-	}
-
-	/**
 	 * Returns an array of key=>value pairs of data made available to the payment methods script.
 	 *
 	 * @return array
@@ -381,7 +414,8 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 				'showSavedCards'                  => $this->get_show_saved_cards(),
 				'showSaveOption'                  => $this->get_show_save_option(),
 				'isAdmin'                         => is_admin(),
-				'shouldShowExpressCheckoutButton' => $this->should_show_express_checkout_button(),
+				'shouldShowExpressCheckoutButton' => $this->express_checkout_configuration->express_checkout_helper->is_page_supported()
+					&& $this->express_checkout_configuration->express_checkout_helper->should_show_express_checkout_button(),
 				'button'                          => [
 					'customLabel' => '',
 				],
@@ -402,15 +436,6 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 			'height',
 			'borderRadius',
 		];
-	}
-
-	/**
-	 * Returns true if the ECE should be shown on the current page, false otherwise.
-	 *
-	 * @return boolean True if ECEs should be displayed, false otherwise.
-	 */
-	private function should_show_express_checkout_button() {
-		return $this->express_checkout_configuration->express_checkout_helper->should_show_express_checkout_button();
 	}
 
 	/**
@@ -554,6 +579,23 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 	}
 
 	/**
+	 * Maybe update the Stripe checkout state tracking to know that we're processing a store API checkout.
+	 * The state is only updated when we have a Stripe payment method.
+	 *
+	 * @since 11.3.0
+	 *
+	 * @param PaymentContext $context Holds context for the payment.
+	 * @return void
+	 */
+	public function maybe_update_stripe_checkout_type( PaymentContext $context ): void {
+		if ( ! $this->is_stripe_payment_method( (string) $context->payment_method ) || ! $context->order instanceof WC_Order ) { // @phpstan-ignore property.protected, property.protected (The payment_method and order properties are exposed via __get().)
+			return;
+		}
+
+		woocommerce_gateway_stripe()->get_checkout_state()->set_store_api_checkout( $context->order->get_id() ); // @phpstan-ignore property.protected (The order property is exposed via __get().)
+	}
+
+	/**
 	 * Add express checkout data to the order meta as hooked on the
 	 * woocommerce_rest_checkout_process_payment_with_context action.
 	 *
@@ -563,12 +605,12 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 	 * @return void
 	 */
 	public function add_express_checkout_order_meta( PaymentContext $context, PaymentResult &$result ) {
-		$data = $context->payment_data;
-		if ( ! empty( $data['express_checkout_type'] ) && 'stripe' === $context->payment_method ) {
-			$this->add_order_meta( $context->order, $data['express_checkout_type'] );
+		$data = $context->payment_data; // @phpstan-ignore property.protected (The payment_data property is exposed via __get().)
+		if ( ! empty( $data['express_checkout_type'] ) && 'stripe' === $context->payment_method ) { // @phpstan-ignore property.protected (The payment_method property is exposed via __get().)
+			$this->add_order_meta( $context->order, $data['express_checkout_type'] ); // @phpstan-ignore property.protected (The order property is exposed via __get().)
 		}
 
-		if ( ! $this->is_stripe_payment_method( (string) $context->payment_method ) ) {
+		if ( ! $this->is_stripe_payment_method( (string) $context->payment_method ) ) { // @phpstan-ignore property.protected (The payment_method property is exposed via __get().)
 			return;
 		}
 
@@ -582,7 +624,7 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 		// Check if a payment token is being used by looking for the wc-{gateway_id}-payment-token field.
 		if ( ! $is_using_saved_token && ! empty( $data['token'] ) ) {
 			// Payment data keys use underscores, not hyphens (e.g., wc-stripe_us_bank_account-payment-token).
-			$token_key = 'wc-' . $context->payment_method . '-payment-token';
+			$token_key = 'wc-' . $context->payment_method . '-payment-token'; // @phpstan-ignore property.protected (The payment_method property is exposed via __get().)
 			if ( isset( $data[ $token_key ] ) && ! empty( $data[ $token_key ] ) ) {
 				$is_using_saved_token = true;
 			}
@@ -593,7 +635,7 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 		add_action(
 			'wc_gateway_stripe_process_payment_error',
 			function ( $error ) use ( &$result ) {
-				$payment_details                 = $result->payment_details;
+				$payment_details                 = $result->payment_details; // @phpstan-ignore property.protected (The payment_details property is exposed via __get().)
 				$payment_details['errorMessage'] = wp_strip_all_tags( $error->getLocalizedMessage() );
 				$result->set_payment_details( $payment_details );
 			}
@@ -613,19 +655,19 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 	 * @return void
 	 */
 	public function add_stripe_intents( PaymentContext $context, PaymentResult &$result ) {
-		if ( 'stripe' === $context->payment_method
+		if ( 'stripe' === $context->payment_method // @phpstan-ignore property.protected (The payment_method property is exposed via __get().)
 			&& (
 				! empty( $result->payment_details['payment_intent_secret'] )
 				|| ! empty( $result->payment_details['setup_intent_secret'] )
 			)
 		) {
-			$payment_details       = $result->payment_details;
+			$payment_details       = $result->payment_details; // @phpstan-ignore property.protected (The payment_details property is exposed via __get().)
 			$verification_endpoint = add_query_arg(
 				[
-					'order'       => $context->order->get_id(),
+					'order'       => $context->order->get_id(), // @phpstan-ignore property.protected (The order property is exposed via __get().)
 					'nonce'       => wp_create_nonce( 'wc_stripe_confirm_pi' ),
 					'intent_id'   => $payment_details['payment_intent_id'],
-					'redirect_to' => rawurlencode( $result->redirect_url ),
+					'redirect_to' => rawurlencode( $result->redirect_url ), // @phpstan-ignore property.protected (The redirect_url property is exposed via __get().)
 				],
 				home_url() . \WC_AJAX::get_endpoint( 'wc_stripe_verify_intent' )
 			);
@@ -689,17 +731,17 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 	 * @return void
 	 */
 	public function fail_unprocessed_payment( PaymentContext $context, PaymentResult &$result ) {
-		if ( '' !== (string) $result->status ) {
+		if ( '' !== (string) $result->status ) { // @phpstan-ignore property.protected (The status property is exposed via __get().)
 			return;
 		}
 
-		$payment_method = (string) $context->payment_method;
+		$payment_method = (string) $context->payment_method; // @phpstan-ignore property.protected (The payment_method property is exposed via __get().)
 		if ( ! $this->is_stripe_payment_method( $payment_method ) ) {
 			return;
 		}
 
 		// The context is hook-derived, so don't let the log line itself be what fatals.
-		$order_id = $context->order instanceof WC_Order ? $context->order->get_id() : 0;
+		$order_id = $context->order instanceof WC_Order ? $context->order->get_id() : 0; // @phpstan-ignore property.protected, property.protected (The order property is exposed via __get().)
 
 		WC_Stripe_Logger::error(
 			'Payment was never processed for order: ' . $order_id,

@@ -625,7 +625,7 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 		if ( ! empty( $transaction_id ) && null === $lock_owner ) {
 			WC_Stripe_Logger::error( 'Aborting, transaction is being processed by another request.' );
 			$localized_message = __( 'Payment processing failed. Please retry.', 'woocommerce-gateway-stripe' );
-			throw new WC_Stripe_Exception( print_r( $response, true ), $localized_message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+			throw new WC_Stripe_Transaction_Locked_Exception( print_r( $response, true ), $localized_message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 		}
 
 		// Earlier charges have no lock row, so the persisted mapping remains authoritative.
@@ -830,6 +830,15 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 		$emails = WC()->mailer()->get_emails();
 
 		if ( empty( $emails ) || empty( $order_id ) || ! isset( $emails['WC_Email_Failed_Order'] ) ) {
+			return;
+		}
+
+		// Don't send an email if the order was already failed. We only want
+		// to send an email on the first change to a failed status.
+		if (
+			OrderStatus::FAILED === ( $status_update['to'] ?? null ) &&
+			OrderStatus::FAILED === ( $status_update['from'] ?? null )
+		) {
 			return;
 		}
 
@@ -2128,17 +2137,8 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 	public function lock_order_payment( $order ) {
 		wc_deprecated_function( __METHOD__, '10.0.0', 'WC_Stripe_Order_Helper::lock_order_payment()' );
 
-		if ( $this->is_order_payment_locked( $order ) ) {
-			// If the order is already locked, return true.
-			return true;
-		}
-
-		$new_lock = ( time() + 5 * MINUTE_IN_SECONDS );
-
-		$order->update_meta_data( '_stripe_lock_payment', $new_lock );
-		$order->save_meta_data();
-
-		return false;
+		// Delegates so callers still on this method take the same atomic lock as the plugin.
+		return WC_Stripe_Order_Helper::get_instance()->lock_order_payment( $order );
 	}
 
 	/**
@@ -2154,8 +2154,7 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 	public function unlock_order_payment( $order ) {
 		wc_deprecated_function( __METHOD__, '10.0.0', 'WC_Stripe_Order_Helper::unlock_order_payment()' );
 
-		$order->delete_meta_data( '_stripe_lock_payment' );
-		$order->save_meta_data();
+		WC_Stripe_Order_Helper::get_instance()->unlock_order_payment( $order );
 	}
 
 	/**
@@ -2169,8 +2168,8 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 	protected function get_order_existing_lock( $order ) {
 		wc_deprecated_function( __METHOD__, '10.0.0', 'WC_Stripe_Order_Helper::get_order_payment_lock()' );
 
-		$order->read_meta_data( true );
-		return $order->get_meta( '_stripe_lock_payment', true );
+		// The deprecated lock_order_payment() takes the helper's lock, which no longer writes the meta.
+		return WC_Stripe_Order_Helper::get_instance()->get_order_existing_payment_lock( $order );
 	}
 
 	/**
@@ -2186,8 +2185,7 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 
 		$existing_lock = $this->get_order_existing_lock( $order );
 		if ( $existing_lock ) {
-			$parts      = explode( '|', $existing_lock ); // Format is: "{expiry_timestamp}"
-			$expiration = (int) $parts[0];
+			$expiration = (int) $existing_lock;
 
 			// If the lock is still active, return true.
 			if ( time() <= $expiration ) {
@@ -2960,7 +2958,7 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 	 *
 	 * Only the address is written: AVS needs it, and checkout must not change name, email, or phone.
 	 *
-	 * @since x.x.x
+	 * @since 11.3.0
 	 *
 	 * @param string       $payment_method_id The payment method to update.
 	 * @param WC_Order|int $order             Order object or id.

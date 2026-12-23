@@ -1120,6 +1120,292 @@ class WC_Stripe_Express_Checkout_Helper_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Tests for `is_product_available_for_purchase`.
+	 *
+	 * @param callable $get_product Function to get a product.
+	 * @param bool     $expected    Expected availability.
+	 * @return void
+	 *
+	 * @dataProvider provide_test_is_product_available_for_purchase
+	 */
+	public function test_is_product_available_for_purchase( callable $get_product, bool $expected ): void {
+		// Unpublished products are purchasable by users who can edit them, so run as an
+		// admin to prove the explicit status check is what rejects them.
+		wp_set_current_user( self::factory()->user->create( [ 'role' => 'administrator' ] ) );
+
+		$product = $get_product();
+
+		$helper = new WC_Stripe_Express_Checkout_Helper();
+		// There have been some changes to WC_Product->is_purchasable() between WooCommerce 11.1-11.4,
+		// which directly impact the behaviour of the code under test. To pass across these versions, we need
+		// to check whether our product is purchasable in addition to our expectation.
+		$expected = $expected && $product->is_purchasable();
+
+		$this->assertSame( $expected, $helper->is_product_available_for_purchase( $product ) );
+	}
+
+	/**
+	 * Data provider for {@see test_is_product_available_for_purchase()}.
+	 *
+	 * @return array
+	 */
+	public function provide_test_is_product_available_for_purchase(): array {
+		$test_cases = $this->get_product_availability_scenarios();
+		return array_map(
+			function ( $scenario ) {
+				// Drop the product type from the data.
+				return [ $scenario[0], $scenario[1] ];
+			},
+			$test_cases
+		);
+	}
+
+	/**
+	 * Test for `get_product` when called from a product page shortcode.
+	 *
+	 * @param callable $get_product Function to get a product.
+	 * @param bool     $expect_product Whether to expect a product.
+	 * @return void
+	 * @dataProvider provide_test_shortcode_get_product_checks_product_availability
+	 */
+	public function test_shortcode_get_product_checks_product_availability( callable $get_product, bool $expect_product ): void {
+		global $post, $wp_query;
+
+		$initial_post     = $post;
+		$initial_wp_query = $wp_query;
+
+		try {
+			$product    = $get_product();
+			$product_id = $product->get_id();
+
+			// Mock $post and $wp_query to simulate a product page shortcode on a non-product page.
+			$post     = new WP_Post(
+				(object) [
+					'ID'           => 99999,
+					'post_content' => sprintf( '[product_page id="%d"]', $product_id ),
+				]
+			);
+			$wp_query = $this->getMockBuilder( WP_Query::class )
+				->disableOriginalConstructor()
+				->onlyMethods( [ 'is_singular' ] )
+				->getMock();
+			$wp_query->method( 'is_singular' )
+				->willReturnCallback(
+					function ( $post_types ) {
+						// Ensure that we return false when we receive is_singular( [ 'product' ] ), which is what is_product() calls.
+						if ( is_array( $post_types ) && in_array( 'product', $post_types ) && 1 === count( $post_types ) ) {
+							return false;
+						}
+						return true;
+					}
+				);
+
+			// There have been some changes to WC_Product->is_purchasable() between WooCommerce 11.1-11.4,
+			// which directly impact the behaviour of the code under test. To pass across these versions, we need
+			// to check whether our product is purchasable in addition to our expectation.
+			$expect_product = $expect_product && $product->is_purchasable();
+
+			$helper          = new WC_Stripe_Express_Checkout_Helper();
+			$fetched_product = $helper->get_product();
+
+			if ( ! $expect_product ) {
+				$this->assertFalse( $fetched_product );
+			} else {
+				$this->assertInstanceOf( WC_Product::class, $fetched_product );
+				$this->assertSame( $product->get_id(), $fetched_product->get_id() );
+			}
+		} finally {
+			$post     = $initial_post;
+			$wp_query = $initial_wp_query;
+		}
+	}
+
+	/**
+	 * Data provider for {@see test_shortcode_get_product_checks_product_availability()}.
+	 *
+	 * @return array
+	 */
+	public function provide_test_shortcode_get_product_checks_product_availability(): array {
+		$test_cases = $this->get_product_availability_scenarios();
+		return array_map(
+			function ( $scenario ) {
+				// Only simple products are supported by the product_page shortcode.
+				return [ $scenario[0], $scenario[1] && 'simple' === $scenario[2] ];
+			},
+			$test_cases
+		);
+	}
+
+	/**
+	 * Helper function to provide product availability scenarios, which are returned as a nested array of callable functions.
+	 *
+	 * The outer array is keyed by product type (simple or variation).
+	 * The inner array is keyed by product scenario (published, catalog-hidden, draft, pending, private, password-protected, no-price).
+	 * The values are the callable functions that create the product along with whether the product is purchasable.
+	 *
+	 * @return array
+	 */
+	private function get_product_availability_scenarios(): array {
+		// Use dynamic functions to ensure that the products are created while the test is running.
+		$build_variation_and_parent = function (): array {
+			$parent = WC_Helper_Product::create_variation_product();
+			// WooCommerce defers syncing the parent's price until shutdown; without it the
+			// parent has no price and is never purchasable.
+			WC_Product_Variable::sync( $parent );
+			$parent    = wc_get_product( $parent->get_id() );
+			$variation = wc_get_product( $parent->get_children()[0] );
+
+			return [ $parent, $variation ];
+		};
+
+		$published_simple_product = function () {
+			return WC_Helper_Product::create_simple_product();
+		};
+
+		$published_simple_product_with_parent = function () {
+			$parent_product = WC_Helper_Product::create_simple_product();
+			$simple_product = WC_Helper_Product::create_simple_product();
+			$simple_product->set_parent_id( $parent_product->get_id() );
+			$simple_product->save();
+			return $simple_product;
+		};
+
+		$published_simple_product_with_draft_parent = function () {
+			$parent_product = WC_Helper_Product::create_simple_product();
+			$parent_product->set_status( 'draft' );
+			$parent_product->save();
+			$simple_product = WC_Helper_Product::create_simple_product();
+			$simple_product->set_parent_id( $parent_product->get_id() );
+			$simple_product->save();
+
+			return $simple_product;
+		};
+
+		// Note that this case forces the child product to be purchasable. WooCommerce treats any product with a
+		// non-published parent as not purchasable, so we want to force it to be sellable so we can test
+		// our code that checks the child product type.
+		$sellable_simple_product_with_draft_parent = function () use ( $published_simple_product_with_draft_parent ) {
+			$simple_product = $published_simple_product_with_draft_parent();
+
+			add_filter(
+				'woocommerce_is_purchasable',
+				function ( $is_purchasable, $product ) use ( $simple_product ) {
+					if ( $product->get_id() === $simple_product->get_id() ) {
+						return true;
+					}
+					return $is_purchasable;
+				},
+				10,
+				2
+			);
+
+			return $simple_product;
+		};
+
+		$catalog_hidden_simple_product = function () {
+			$product = WC_Helper_Product::create_simple_product();
+			$product->set_catalog_visibility( 'hidden' );
+			$product->save();
+			return $product;
+		};
+
+		$draft_simple_product = function () {
+			$product = WC_Helper_Product::create_simple_product();
+			$product->set_status( 'draft' );
+			$product->save();
+			return $product;
+		};
+
+		$pending_simple_product = function () {
+			$product = WC_Helper_Product::create_simple_product();
+			$product->set_status( 'pending' );
+			$product->save();
+			return $product;
+		};
+
+		$private_simple_product = function () {
+			$product = WC_Helper_Product::create_simple_product();
+			$product->set_status( 'private' );
+			$product->save();
+			return $product;
+		};
+
+		$password_protected_simple_product = function () {
+			$product = WC_Helper_Product::create_simple_product();
+			$product->set_post_password( 'secret' );
+			$product->save();
+			return $product;
+		};
+
+		$no_price_simple_product = function () {
+			$product = WC_Helper_Product::create_simple_product();
+			$product->set_regular_price( '' );
+			$product->set_price( '' );
+			$product->save();
+			return $product;
+		};
+
+		$basic_variation = function () use ( $build_variation_and_parent ) {
+			return $build_variation_and_parent()[1];
+		};
+
+		$private_variation = function () use ( $build_variation_and_parent ) {
+			$product = $build_variation_and_parent()[1];
+			$product->set_status( 'private' );
+			$product->save();
+			return $product;
+		};
+
+		$draft_variation = function () use ( $build_variation_and_parent ) {
+			$product = $build_variation_and_parent()[1];
+			$product->set_status( 'draft' );
+			$product->save();
+			return $product;
+		};
+
+		$variation_with_no_price = function () use ( $build_variation_and_parent ) {
+			$variation = $build_variation_and_parent()[1];
+			$variation->set_regular_price( '' );
+			$variation->set_price( '' );
+			$variation->save();
+			return $variation;
+		};
+
+		$variation_with_draft_parent = function () use ( $build_variation_and_parent ) {
+			[ $draft_variable, $variation ] = $build_variation_and_parent();
+			$draft_variable->set_status( 'draft' );
+			$draft_variable->save();
+			return $variation;
+		};
+
+		$variation_with_password_protected_parent = function () use ( $build_variation_and_parent ) {
+			[ $password_protected_variable, $variation ] = $build_variation_and_parent();
+			$password_protected_variable->set_post_password( 'secret' );
+			$password_protected_variable->save();
+			return $variation;
+		};
+
+		return [
+			'published simple product'                   => [ $published_simple_product, true, 'simple' ],
+			'published simple product with parent'       => [ $published_simple_product_with_parent, true, 'simple' ],
+			'published simple product with draft parent' => [ $published_simple_product_with_draft_parent, true, 'simple' ],
+			'sellable simple product with draft parent'  => [ $sellable_simple_product_with_draft_parent, true, 'simple' ],
+			'catalog-hidden simple product'              => [ $catalog_hidden_simple_product, true, 'simple' ],
+			'draft simple product'                       => [ $draft_simple_product, false, 'simple' ],
+			'pending simple product'                     => [ $pending_simple_product, false, 'simple' ],
+			'private simple product'                     => [ $private_simple_product, false, 'simple' ],
+			'password-protected simple product'          => [ $password_protected_simple_product, false, 'simple' ],
+			'no-price simple product'                    => [ $no_price_simple_product, false, 'simple' ],
+			'published variation'                        => [ $basic_variation, true, 'variation' ],
+			'private variation'                          => [ $private_variation, false, 'variation' ],
+			'draft variation'                            => [ $draft_variation, false, 'variation' ],
+			'variation with no price'                    => [ $variation_with_no_price, false, 'variation' ],
+			'variation with draft parent'                => [ $variation_with_draft_parent, false, 'variation' ],
+			'variation with password-protected parent'   => [ $variation_with_password_protected_parent, false, 'variation' ],
+		];
+	}
+
+	/**
 	 * Tests for `get_button_locations`.
 	 *
 	 * @param string $express_checkout_type Express checkout type.
@@ -2940,6 +3226,175 @@ class WC_Stripe_Express_Checkout_Helper_Test extends WP_UnitTestCase {
 		return [
 			'term name'                                => [ '綠' ],
 			'encoded slug, as in variation permalinks' => [ '%e7%b6%a0' ],
+		];
+	}
+
+	/**
+	 * Legacy-only location edits must still apply after split settings have been saved.
+	 *
+	 * @since x.x.x
+	 * @dataProvider split_location_provider
+	 */
+	public function test_split_wallet_locations( array $settings, array $apple, array $google ): void {
+		$helper                  = new WC_Stripe_Express_Checkout_Helper();
+		$helper->stripe_settings = $settings;
+		$this->assertSame( $apple, $helper->get_button_locations( 'apple_pay' ) );
+		$this->assertSame( $google, $helper->get_button_locations( 'google_pay' ) );
+		$this->assertEqualsCanonicalizing( array_unique( array_merge( $apple, $google ) ), $helper->get_button_locations() );
+	}
+
+	public function split_location_provider(): array {
+		return [
+			'default'                 => [ [], [ 'product', 'cart' ], [ 'product', 'cart' ] ],
+			'emptied multiselect'     => [ [ 'express_checkout_button_locations' => '' ], [], [] ],
+			'partial pair'            => [ [ 'apple_pay_button_locations' => [] ], [ 'product', 'cart' ], [ 'product', 'cart' ] ],
+			'split'                   => [
+				[
+					'express_checkout_button_locations' => [ 'product', 'checkout' ],
+					'apple_pay_button_locations'        => [ 'product' ],
+					'google_pay_button_locations'       => [ 'checkout' ],
+				],
+				[ 'product' ],
+				[ 'checkout' ],
+			],
+			'legacy adds location'    => [
+				[
+					'express_checkout_button_locations' => [ 'product', 'checkout', 'change_payment_method' ],
+					'apple_pay_button_locations'        => [ 'product' ],
+					'google_pay_button_locations'       => [ 'checkout' ],
+				],
+				[ 'product', 'change_payment_method' ],
+				[ 'checkout', 'change_payment_method' ],
+			],
+			'legacy removes location' => [
+				[
+					'express_checkout_button_locations' => [ 'product' ],
+					'apple_pay_button_locations'        => [ 'product' ],
+					'google_pay_button_locations'       => [ 'checkout' ],
+				],
+				[ 'product' ],
+				[],
+			],
+			'disjoint legacy'         => [
+				[
+					'express_checkout_button_locations' => [ 'cart' ],
+					'apple_pay_button_locations'        => [ 'product' ],
+					'google_pay_button_locations'       => [ 'checkout' ],
+				],
+				[ 'cart' ],
+				[ 'cart' ],
+			],
+		];
+	}
+
+	/**
+	 * Each storefront context must use its own wallet placement and honor gateway vetoes.
+	 *
+	 * @since x.x.x
+	 * @dataProvider wallet_context_provider
+	 */
+	public function test_split_wallet_context( string $context, string $location, bool $veto ): void {
+		$gateway = $this->getMockBuilder( WC_Stripe_UPE_Payment_Gateway::class )->disableOriginalConstructor()->getMock();
+		$gateway->method( 'is_express_checkout_enabled' )->willReturn( ! $veto );
+		$gateway->method( 'is_apple_pay_enabled' )->willReturn( true );
+		$gateway->method( 'is_google_pay_enabled' )->willReturn( true );
+		$methods          = [ 'is_product', 'is_cart', 'is_checkout', 'is_one_page_checkout', 'is_change_payment_method_page' ];
+		$helper           = $this->getMockBuilder( WC_Stripe_Express_Checkout_Helper::class )->disableOriginalConstructor()->onlyMethods( $methods )->getMock();
+		$gateway_property = new ReflectionProperty( WC_Stripe_Express_Checkout_Helper::class, 'gateway' );
+		$gateway_property->setAccessible( true );
+		$gateway_property->setValue( $helper, $gateway );
+		foreach ( $methods as $method ) {
+			$helper->method( $method )->willReturn( $method === $context );
+		}
+		$helper->stripe_settings = [
+			'express_checkout_button_locations' => [ $location ],
+			'apple_pay_button_locations'        => [ $location ],
+			'google_pay_button_locations'       => [],
+		];
+		$this->assertSame( ! $veto, $helper->is_apple_pay_enabled() );
+		$this->assertFalse( $helper->is_google_pay_enabled() );
+		$this->assertSame( ! $veto, $helper->is_apple_google_pay_enabled() );
+	}
+
+	public function wallet_context_provider(): array {
+		$cases = [];
+		foreach ( [
+			'is_product'                    => 'product',
+			'is_cart'                       => 'cart',
+			'is_checkout'                   => 'checkout',
+			'is_one_page_checkout'          => 'checkout',
+			'is_change_payment_method_page' => 'change_payment_method',
+		] as $context => $location ) {
+			$cases[ $context ]           = [ $context, $location, false ];
+			$cases[ $context . ' veto' ] = [ $context, $location, true ];
+		}
+		return $cases;
+	}
+	/**
+	 * @since x.x.x
+	 * @dataProvider wallet_button_settings_provider
+	 */
+	public function test_wallet_button_settings( array $overrides, array $expected ): void {
+		$helper                  = new WC_Stripe_Express_Checkout_Helper();
+		$helper->stripe_settings = array_merge(
+			[
+				'express_checkout_button_type'  => 'book',
+				'express_checkout_button_theme' => 'light',
+			],
+			$overrides
+		);
+		$button                  = $helper->get_button_settings();
+		$this->assertSame( 'book', $button['type'] );
+		$this->assertSame( 'light', $button['theme'] );
+		foreach ( [ 'apple_pay', 'google_pay' ] as $wallet ) {
+			if ( isset( $expected[ $wallet ] ) ) {
+				$this->assertSame( $expected[ $wallet ], $button[ $wallet ] );
+			} else {
+				$this->assertArrayNotHasKey( $wallet, $button );
+			}
+		}
+	}
+
+	public function wallet_button_settings_provider(): array {
+		return [
+			'legacy settings only'                     => [ [], [] ],
+			'empty or invalid optional values inherit' => [
+				[
+					'apple_pay_button_type'   => '',
+					'apple_pay_button_theme'  => null,
+					'google_pay_button_type'  => false,
+					'google_pay_button_theme' => [],
+				],
+				[],
+			],
+			'sparse overrides'                         => [
+				[
+					'apple_pay_button_type'   => 'default',
+					'google_pay_button_theme' => 'dark',
+				],
+				[
+					'apple_pay'  => [ 'type' => 'default' ],
+					'google_pay' => [ 'theme' => 'dark' ],
+				],
+			],
+			'independent overrides'                    => [
+				[
+					'apple_pay_button_type'   => 'donate',
+					'apple_pay_button_theme'  => 'light-outline',
+					'google_pay_button_type'  => 'buy',
+					'google_pay_button_theme' => 'dark',
+				],
+				[
+					'apple_pay'  => [
+						'type'  => 'donate',
+						'theme' => 'light-outline',
+					],
+					'google_pay' => [
+						'type'  => 'buy',
+						'theme' => 'dark',
+					],
+				],
+			],
 		];
 	}
 }

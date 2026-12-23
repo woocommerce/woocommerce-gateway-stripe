@@ -484,22 +484,39 @@ class WC_Stripe_OCS_AP_Default_On_Update_Test extends WP_UnitTestCase {
 		];
 	}
 
-	public function test_migration_preserves_unrelated_settings_keys() {
-		update_option( self::STRIPE_VERSION_OPTION, '10.7.0' );
-		WC_Stripe_Helper::update_main_stripe_settings(
-			[
-				'optimized_checkout_element' => 'no',
-				'adaptive_pricing'           => 'no',
-				'pmc_enabled'                => 'yes',
-				'statement_descriptor'       => 'My Store',
-			]
-		);
+	/** @dataProvider provide_preservation_versions */
+	public function test_migration_preserves_unrelated_settings_keys( string $previous_version, string $expected_enabled ): void {
+		update_option( self::STRIPE_VERSION_OPTION, $previous_version );
+		$before = [
+			'optimized_checkout_element'        => 'no',
+			'adaptive_pricing'                  => 'no',
+			'pmc_enabled'                       => 'yes',
+			'express_checkout_button_locations' => [],
+			'statement_descriptor'              => 'My Store',
+			'merchant_extension_setting'        => 'keep',
+		];
+		add_option( 'woocommerce_stripe_settings', $before );
+		$this->assertSame( $before, get_option( 'woocommerce_stripe_settings' ) );
 
-		$this->build_migration( null, 1747008000 )->maybe_migrate( '10.7.0' );
+		$expected                               = $before;
+		$expected['optimized_checkout_element'] = $expected_enabled;
+		$expected['adaptive_pricing']           = $expected_enabled;
+		$migration                              = $this->build_migration( null, 1747008000 );
+		$migration->maybe_migrate( $previous_version );
+		$this->assertSame( $expected, get_option( 'woocommerce_stripe_settings' ) );
+		$this->assertSame( 'yes', get_option( self::MIGRATION_FLAG_OPTION ) );
+		$migration->maybe_migrate( $previous_version );
+		$this->assertSame( $expected, get_option( 'woocommerce_stripe_settings' ) );
 
-		$stored = WC_Stripe_Helper::get_stripe_settings();
-		$this->assertSame( 'yes', $stored['optimized_checkout_element'], 'OCS must be enabled.' );
-		$this->assertSame( 'yes', $stored['adaptive_pricing'], 'Adaptive Pricing must be enabled.' );
-		$this->assertSame( 'My Store', $stored['statement_descriptor'], 'Unrelated stored keys must survive.' );
+		update_option( 'woocommerce_stripe_settings', $before );
+		$migration->maybe_migrate( $previous_version );
+		$this->assertSame( $before, get_option( 'woocommerce_stripe_settings' ), 'A later merchant opt-out must survive.' );
+	}
+
+	public function provide_preservation_versions(): array {
+		return [
+			'historical rollout' => [ '10.7.0', 'yes' ],
+			'already upgraded'   => [ '10.9.1', 'no' ],
+		];
 	}
 }

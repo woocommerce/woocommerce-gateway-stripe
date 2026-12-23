@@ -13,6 +13,22 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class WC_Stripe_Intent_Controller {
 	/**
+	 * Session key for the payment intents this shopper's checkout created for methods without deferred intents.
+	 *
+	 * @since x.x.x
+	 * @var string
+	 */
+	protected const CREATED_PAYMENT_INTENTS_SESSION_KEY = 'wc_stripe_created_payment_intent_ids';
+
+	/**
+	 * How many of the shopper's most recent intents the session remembers.
+	 *
+	 * @since x.x.x
+	 * @var int
+	 */
+	protected const MAX_REMEMBERED_PAYMENT_INTENTS = 10;
+
+	/**
 	 * Holds an instance of the gateway class.
 	 *
 	 * @since 4.2.0
@@ -369,7 +385,10 @@ class WC_Stripe_Intent_Controller {
 				}
 			}
 
-			wp_send_json_success( $this->create_payment_intent( $order_id, $payment_method_type ), 200 );
+			$payment_intent = $this->create_payment_intent( $order_id, $payment_method_type );
+			$this->remember_created_payment_intent( $payment_intent['id'] );
+
+			wp_send_json_success( $payment_intent, 200 );
 		} catch ( Exception $e ) {
 			WC_Stripe_Logger::error( 'Create payment intent error.', [ 'error_message' => $e->getMessage() ] );
 			// Send back error so it can be displayed to the customer.
@@ -614,13 +633,17 @@ class WC_Stripe_Intent_Controller {
 
 		$selected_payment_type = '' !== $selected_upe_payment_type ? $selected_upe_payment_type : null;
 		$intent                = $intent_id;
+		$intent_to_validate    = $intent_id;
 		if ( '' !== $intent_id ) {
-			$intent = $this->retrieve_intent( $intent_id ) ?? $intent_id;
-			if ( is_object( $intent ) && empty( $intent->error ) ) {
-				$this->maybe_release_stale_order_intent( $order, $intent, $selected_payment_type );
+			$intent             = $this->retrieve_intent( $intent_id ) ?? $intent_id;
+			$intent_to_validate = $this->with_amount_reconciled_to_order( $intent, $order );
+			if ( is_object( $intent_to_validate ) && empty( $intent_to_validate->error ) ) {
+				// Releasing the stored intent must judge the new one exactly as validation does, or the
+				// stored intent is kept and the new one is rejected for not being the order's.
+				$this->maybe_release_stale_order_intent( $order, $intent_to_validate, $selected_payment_type );
 			}
 		}
-		$order_helper->validate_intent_for_order( $order, $intent, $selected_payment_type );
+		$order_helper->validate_intent_for_order( $order, $intent_to_validate, $selected_payment_type );
 
 		$gateway  = $this->get_upe_gateway();
 		$amount   = $order->get_total();
@@ -643,7 +666,8 @@ class WC_Stripe_Intent_Controller {
 		if ( '' !== $intent_customer_id ) {
 			$customer->set_id( $intent_customer_id );
 		} else {
-			$customer->maybe_create_customer();
+			// The order controls the customer's required fields, so ensure it is included.
+			$customer->update_or_create_customer( [], null, $order );
 		}
 
 		if ( $intent_id ) {
@@ -759,6 +783,71 @@ class WC_Stripe_Intent_Controller {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Remembers a payment intent created for this shopper's checkout, so a later update can trust it belongs to the
+	 * shopper.
+	 *
+	 * @param mixed $intent_id The created payment intent's ID.
+	 * @return void
+	 */
+	private function remember_created_payment_intent( $intent_id ): void {
+		if ( ! is_string( $intent_id ) || '' === $intent_id || ! WC()->session instanceof WC_Session ) {
+			return;
+		}
+
+		$intent_ids   = $this->get_session_payment_intent_ids();
+		$intent_ids[] = $intent_id;
+
+		$intent_ids = array_slice( array_unique( $intent_ids ), -self::MAX_REMEMBERED_PAYMENT_INTENTS );
+		WC()->session->set( self::CREATED_PAYMENT_INTENTS_SESSION_KEY, $intent_ids );
+	}
+
+	/**
+	 * Returns the payment intents this shopper's checkout created, oldest first.
+	 *
+	 * @return string[]
+	 */
+	private function get_session_payment_intent_ids(): array {
+		if ( ! WC()->session instanceof WC_Session ) {
+			return [];
+		}
+
+		$intent_ids = WC()->session->get( self::CREATED_PAYMENT_INTENTS_SESSION_KEY, [] );
+
+		if ( ! is_array( $intent_ids ) ) {
+			return [];
+		}
+
+		return array_values( array_filter( $intent_ids, 'is_string' ) );
+	}
+
+	/**
+	 * Returns the intent with its amount set to the order total, if the amount may be stale.
+	 *
+	 * A non-deferred intent keeps the cart total from when it was created, so a later shipping or coupon change makes
+	 * it differ from the order. The update that follows sets the order total before confirmation. This applies only to
+	 * an intent this session created and nobody has paid yet.
+	 *
+	 * @param stdClass|string $intent The retrieved intent, or its ID when it could not be retrieved.
+	 * @param WC_Order        $order  The order being paid.
+	 * @return stdClass|string
+	 */
+	private function with_amount_reconciled_to_order( $intent, WC_Order $order ) {
+		if ( ! is_object( $intent )
+			|| ! empty( $intent->error )
+			|| 'payment_intent' !== ( $intent->object ?? '' )
+			|| WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD !== ( $intent->status ?? '' )
+			|| ! in_array( $intent->id ?? '', $this->get_session_payment_intent_ids(), true )
+		) {
+			return $intent;
+		}
+
+		$reconciled         = clone $intent;
+		$reconciled->amount = WC_Stripe_Helper::get_stripe_amount( $order->get_total(), $order->get_currency() );
+
+		return $reconciled;
 	}
 
 	/**
@@ -1031,7 +1120,7 @@ class WC_Stripe_Intent_Controller {
 				} else {
 					// Re-check after taking the lock: a concurrent request may have
 					// settled the order between the first check and the lock.
-					$order = $this->get_fresh_order( $order );
+					$order = $order_helper->get_uncached_order( $order ) ?? $order;
 
 					try {
 						$this->validate_order_not_refunded_after_cancellation( $order );
@@ -1048,22 +1137,18 @@ class WC_Stripe_Intent_Controller {
 								// method, a pre-order mark) can throw before the order is marked paid,
 								// while Stripe has already taken the money. So also treat the payment as
 								// done when the intent itself reports success at Stripe.
-								$order = $this->get_fresh_order( $order );
+								$order = $order_helper->get_uncached_order( $order ) ?? $order;
 								if (
 									$order_helper->is_order_payment_settled( $order )
-									|| $this->payment_was_captured_at_stripe( $gateway, $order, $intent_id_received )
+									|| $gateway->is_payment_taken_at_stripe( $order, $intent_id_received )
 								) {
 									WC_Stripe_Logger::error(
 										"Order $order_id was paid, but processing after the payment failed.",
 										[ 'error_message' => $e->getMessage() ]
 									);
 									// The shopper was sent to the order-received page with no error, so
-									// record the failure on the order for the merchant to follow up. The
-									// error message stays in the log only: it can hold Stripe data, and
-									// order notes are kept forever while logs expire.
-									$order->add_order_note(
-										__( 'Stripe took the payment, but a step after the charge failed. The payment was not charged again. Please review this order, and see the Stripe logs (WooCommerce > Status > Logs) for details.', 'woocommerce-gateway-stripe' )
-									);
+									// record the failure on the order for the merchant to follow up.
+									$order_helper->record_failure_after_charge( $order );
 								} elseif ( $e instanceof WC_Stripe_Exception ) {
 									throw $e;
 								} else {
@@ -1138,57 +1223,6 @@ class WC_Stripe_Intent_Controller {
 		if ( WC_Stripe_Order_Helper::get_instance()->is_refunded_after_cancellation( $order ) ) {
 			throw new WC_Stripe_Exception( 'Order payment is no longer available for confirmation.', __( 'Payment processing failed. Please retry.', 'woocommerce-gateway-stripe' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 		}
-	}
-
-	/**
-	 * Reloads an order from storage, bypassing the copy this request already holds, so a
-	 * change a concurrent request made is visible (wc_get_order() would return the cached copy).
-	 *
-	 * @param WC_Order $order The order to reload.
-	 * @return WC_Order The fresh order, or the given one if it could not be loaded.
-	 */
-	private function get_fresh_order( WC_Order $order ): WC_Order {
-		clean_post_cache( $order->get_id() );
-		if ( class_exists( \Automattic\WooCommerce\Caches\OrderCache::class ) ) {
-			wc_get_container()->get( \Automattic\WooCommerce\Caches\OrderCache::class )->remove( $order->get_id() );
-		}
-		$fresh_order = wc_get_order( $order->get_id() );
-
-		return $fresh_order instanceof WC_Order ? $fresh_order : $order;
-	}
-
-	/**
-	 * Reports whether Stripe has already taken the money for this order's payment intent.
-	 *
-	 * The handler update_order_status_ajax() can catch a failure from a step that runs after the
-	 * charge (saving the payment method, a pre-order mark) but before the order is marked paid. In that
-	 * window the order still looks unpaid, so failing it here would ask the shopper to pay again
-	 * even though Stripe captured or authorized the charge. A succeeded or requires_capture payment
-	 * intent means the money is already taken.
-	 *
-	 * Only payment intents are checked. A setup intent moves no money, so a failure on that path
-	 * cannot double-charge.
-	 *
-	 * @param WC_Stripe_UPE_Payment_Gateway $gateway   The gateway handling the order.
-	 * @param WC_Order                      $order     The order being processed.
-	 * @param string                        $intent_id The confirmed payment intent id from the request.
-	 * @return bool
-	 */
-	private function payment_was_captured_at_stripe( $gateway, WC_Order $order, $intent_id ): bool {
-		if ( empty( $intent_id ) || ! $gateway->is_payment_needed( $order->get_id() ) ) {
-			return false;
-		}
-
-		$intent = WC_Stripe_API::retrieve( "payment_intents/$intent_id" );
-		if ( ! is_object( $intent ) || is_wp_error( $intent ) || ! empty( $intent->error ) || ! isset( $intent->status ) ) {
-			return false;
-		}
-
-		return in_array(
-			$intent->status,
-			[ WC_Stripe_Intent_Status::SUCCEEDED, WC_Stripe_Intent_Status::REQUIRES_CAPTURE ],
-			true
-		);
 	}
 
 	/**
@@ -1885,8 +1919,9 @@ class WC_Stripe_Intent_Controller {
 				throw new WC_Stripe_Exception( 'intent_not_found', __( "We're not able to process this subscription change payment request payment. Please try again later.", 'woocommerce-gateway-stripe' ) );
 			}
 
-			$gateway = $this->get_upe_gateway();
-			$token   = $gateway->create_token_from_setup_intent( $setup_intent_id, $subscription->get_user(), $subscription );
+			$gateway             = $this->get_upe_gateway();
+			$setup_intent_result = new stdClass();
+			$token               = $gateway->create_token_from_setup_intent( $setup_intent_id, $subscription->get_user(), $subscription, $setup_intent_result );
 
 			if ( ! $token ) {
 				throw new WC_Stripe_Exception( 'token_creation_failed', __( "We can't process your payment method change at this time. Please try again later.", 'woocommerce-gateway-stripe' ) );
@@ -1901,6 +1936,32 @@ class WC_Stripe_Intent_Controller {
 			// then user), which owns the new card.
 			$gateway->set_customer_id_for_subscription( $subscription, (string) $gateway->get_stripe_customer_id( $subscription ) );
 			$gateway->set_payment_method_id_for_subscription( $subscription, $token->get_token() );
+
+			if ( $setup_intent_id === $subscription->get_meta( '_wc_stripe_billing_update_intent' ) ) {
+				$intent                   = $setup_intent_result->setup_intent ?? null;
+				$payment_method           = $setup_intent_result->payment_method ?? null;
+				$intent_payment_method_id = $intent->payment_method ?? null;
+				if ( ! isset( $intent, $payment_method ) ) {
+					// Older gateway overrides may return a token without exposing the Stripe responses.
+					$intent                   = WC_Stripe_API::retrieve( 'setup_intents/' . $setup_intent_id . '?expand[]=payment_method' );
+					$payment_method           = $intent->payment_method ?? null;
+					$intent_payment_method_id = $payment_method->id ?? null;
+				}
+				if ( ! is_object( $payment_method ) ) {
+					WC_Stripe_Logger::error(
+						'Could not load billing details after a subscription payment method change.',
+						[
+							'subscription_id' => $subscription_id,
+							'setup_intent_id' => $setup_intent_id,
+						]
+					);
+					wc_add_notice( __( 'Your payment method was updated, but the billing details could not be saved.', 'woocommerce-gateway-stripe' ), 'notice' );
+				} elseif ( WC_Stripe_Intent_Status::SUCCEEDED === ( $intent->status ?? null ) && $token->get_token() === $intent_payment_method_id && $token->get_token() === ( $payment_method->id ?? null ) ) {
+					$gateway->update_subscription_billing_details( $subscription, $payment_method );
+					$subscription->delete_meta_data( '_wc_stripe_billing_update_intent' );
+					$subscription->save_meta_data();
+				}
+			}
 
 			// Update the saved token details to capture the current details for display purposes.
 			// Errors are intentionally ignored as the changes are cosmetic and don't impact renewals.

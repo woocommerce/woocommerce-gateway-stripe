@@ -35,10 +35,15 @@ const STATUS_TEXT = {
  * location shows only when its toggle is enabled.
  *
  * @param {Object}        props
+ * @param {string}        [props.heading] Distinguishes wallets when simulators share a page.
  * @param {Array<Object>} props.checks    Ordered eligibility checks; see `build-checks.js`.
  * @param {Array<Object>} props.locations `{ key, label, enabled }` for the tab's locations.
  */
-const ExpressCheckoutSimulator = ( { checks, locations } ) => {
+const ExpressCheckoutSimulator = ( {
+	checks,
+	locations,
+	heading = __( 'Eligibility', 'woocommerce-gateway-stripe' ),
+} ) => {
 	// The first failing check with blocking text gates every location; checks are ordered by
 	// precedence, so the earliest failure is the reason a merchant sees.
 	const blocker = checks.find(
@@ -66,7 +71,7 @@ const ExpressCheckoutSimulator = ( { checks, locations } ) => {
 
 	return (
 		<div className="express-checkout-simulator">
-			<h4>{ __( 'Eligibility', 'woocommerce-gateway-stripe' ) }</h4>
+			<h4>{ heading }</h4>
 			<ul className="express-checkout-simulator__checks">
 				{ checks.map( ( check ) => (
 					<li

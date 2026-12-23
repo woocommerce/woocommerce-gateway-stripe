@@ -25,6 +25,73 @@ class WC_Stripe_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	}
 
 	/**
+	 * Test when `send_failed_order_email()` sends the admin failed order email itself.
+	 *
+	 * Pending and on-hold to failed are skipped because WooCommerce sends the email on those
+	 * transitions; failed to failed is skipped because the email was sent when the order first failed.
+	 *
+	 * @dataProvider provide_send_failed_order_email_expectations
+	 *
+	 * @param array $status_update   The status update passed to the method.
+	 * @param int   $expected_emails Number of admin failed order emails expected.
+	 * @return void
+	 */
+	public function test_send_failed_order_email( array $status_update, int $expected_emails ): void {
+		$order = WC_Helper_Order::create_order();
+
+		// Make sure WooCommerce's own transition hooks are registered, as they are on a real request.
+		WC()->mailer();
+
+		$failed_order_emails = 0;
+		$count_emails        = function ( $sent, $email_id ) use ( &$failed_order_emails ) {
+			if ( 'failed_order' === $email_id ) {
+				++$failed_order_emails;
+			}
+		};
+		add_action( 'woocommerce_email_sent', $count_emails, 10, 2 );
+
+		try {
+			$this->gateway->send_failed_order_email( $order->get_id(), $status_update );
+		} finally {
+			remove_action( 'woocommerce_email_sent', $count_emails, 10 );
+		}
+
+		$this->assertSame( $expected_emails, $failed_order_emails );
+	}
+
+	/**
+	 * Provider for `test_send_failed_order_email`.
+	 *
+	 * @return array
+	 */
+	public function provide_send_failed_order_email_expectations(): array {
+		return [
+			'no status update'  => [ [], 1 ],
+			'pending to failed' => [
+				[
+					'from' => 'pending',
+					'to'   => 'failed',
+				],
+				0,
+			],
+			'on-hold to failed' => [
+				[
+					'from' => 'on-hold',
+					'to'   => 'failed',
+				],
+				0,
+			],
+			'failed to failed'  => [
+				[
+					'from' => 'failed',
+					'to'   => 'failed',
+				],
+				0,
+			],
+		];
+	}
+
+	/**
 	 * Legacy source callbacks retain their customer context and can still disable forced saving.
 	 *
 	 * @since x.x.x
@@ -2333,7 +2400,7 @@ class WC_Stripe_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 				$exception = $e;
 			}
 
-			$this->assertInstanceOf( WC_Stripe_Exception::class, $exception );
+			$this->assertInstanceOf( WC_Stripe_Transaction_Locked_Exception::class, $exception );
 
 			$second_order = wc_get_order( $second_order->get_id() );
 			$this->assertEmpty( $second_order->get_transaction_id() );
@@ -2632,6 +2699,8 @@ class WC_Stripe_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		}
 
 		$this->assertInstanceOf( WC_Stripe_Exception::class, $exception );
+		// A charge recorded on another order is a real failure, so callers must not keep retrying it.
+		$this->assertNotInstanceOf( WC_Stripe_Transaction_Locked_Exception::class, $exception );
 
 		$second_order = wc_get_order( $second_order->get_id() );
 		$this->assertEmpty( $second_order->get_transaction_id() );
@@ -2757,6 +2826,39 @@ class WC_Stripe_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		$this->assertCount( 2, $requests );
 		$this->assertSame( 'POST', $requests[1]['method'] );
 		$this->assertSame( 'WooAddress', $requests[1]['body']['billing_details']['address']['line1'] );
+	}
+
+	/**
+	 * The deprecated lock methods share the order helper's lock, so a subclass still on them and
+	 * the plugin's own settlement code see each other's locks.
+	 *
+	 * @return void
+	 */
+	public function test_deprecated_payment_lock_methods_share_the_order_helper_lock(): void {
+		$this->setExpectedDeprecated( 'WC_Stripe_Payment_Gateway::lock_order_payment' );
+		$this->setExpectedDeprecated( 'WC_Stripe_Payment_Gateway::unlock_order_payment' );
+		$this->setExpectedDeprecated( 'WC_Stripe_Payment_Gateway::is_order_payment_locked' );
+		$this->setExpectedDeprecated( 'WC_Stripe_Payment_Gateway::get_order_existing_lock' );
+
+		$gateway = new class() extends WC_Stripe_UPE_Payment_Gateway {
+			public function check_payment_lock( $order ) {
+				return $this->is_order_payment_locked( $order );
+			}
+		};
+
+		$order        = WC_Helper_Order::create_order();
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+
+		$this->assertFalse( $order_helper->lock_order_payment( $order ) );
+		$this->assertTrue( $gateway->check_payment_lock( $order ) );
+		$this->assertTrue( $gateway->lock_order_payment( $order ) );
+
+		$order_helper->unlock_order_payment( $order );
+		$this->assertFalse( $gateway->lock_order_payment( $order ) );
+		$this->assertTrue( $order_helper->lock_order_payment( $order ) );
+
+		$gateway->unlock_order_payment( $order );
+		$this->assertFalse( $gateway->check_payment_lock( $order ) );
 	}
 
 	/**
