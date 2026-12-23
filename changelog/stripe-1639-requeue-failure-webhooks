@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Retry Adaptive Pricing checkout session failure and expiry webhooks that arrive while the order is being processed, instead of dropping them
