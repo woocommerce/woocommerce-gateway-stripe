@@ -1202,10 +1202,6 @@ class WC_Stripe_Payment_Method_Configurations {
 	private static function review_data( object $configuration, array $settings ): array {
 		$local       = self::local_selections( $settings );
 		$stripe      = self::configuration_selections( $configuration );
-		$wallets     = [
-			'apple_pay'  => 'on' === ( $configuration->apple_pay->display_preference->value ?? null ),
-			'google_pay' => 'on' === ( $configuration->google_pay->display_preference->value ?? null ),
-		];
 		$differences = [];
 		foreach ( array_merge( array_keys( WC_Stripe_UPE_Payment_Gateway::UPE_AVAILABLE_METHODS ), [ 'apple_pay', 'google_pay' ] ) as $id ) {
 			$is_wallet = in_array( $id, [ 'apple_pay', 'google_pay' ], true );
@@ -1225,14 +1221,13 @@ class WC_Stripe_Payment_Method_Configurations {
 			'configuration_id' => $configuration->id ?? '',
 			'local'            => $local,
 			'stripe'           => $stripe,
-			'wallets'          => $wallets,
 			'differences'      => $differences,
 			'differs'          => $local !== $stripe,
 			// Proves the merchant acted on the comparison they were shown; it is recomputed and
 			// compared server-side, never trusted, so it needs no keyed digest. Per-method
 			// `overridable` is re-checked against Stripe before each write instead of being bound
 			// here, where an unrelated flip would only invalidate a review the merchant can act on.
-			'revision'         => hash( 'sha256', (string) wp_json_encode( [ self::connection_context(), $configuration->id ?? '', $local, $stripe, $wallets ] ) ),
+			'revision'         => hash( 'sha256', (string) wp_json_encode( [ self::connection_context(), $configuration->id ?? '', $local, $stripe ] ) ),
 		];
 	}
 
@@ -1290,7 +1285,7 @@ class WC_Stripe_Payment_Method_Configurations {
 	 *
 	 * @since x.x.x
 	 * @version x.x.x
-	 * @param string $source Either woocommerce or stripe.
+	 * @param string $source Either custom or stripe.
 	 * @param string $revision Revision returned by get_sync_review().
 	 * @param array|null $choices Final enabled states for each differing method when source is custom.
 	 * @return true|WP_Error
@@ -1382,11 +1377,11 @@ class WC_Stripe_Payment_Method_Configurations {
 	}
 
 	/**
-	 * Builds the review, applies the chosen side, and verifies before enabling synchronization.
+	 * Builds the review, applies the selections, and verifies before enabling synchronization.
 	 *
 	 * @since x.x.x
 	 * @version x.x.x
-	 * @param string $source Either woocommerce or stripe.
+	 * @param string $source Either custom or stripe.
 	 * @param string $revision Revision returned by get_sync_review().
 	 * @param array|null $choices Final enabled states for each differing method when source is custom.
 	 * @param string $lock_owner Lock owner.
@@ -1399,11 +1394,11 @@ class WC_Stripe_Payment_Method_Configurations {
 		}
 		$review        = $result['review'];
 		$configuration = $result['configuration'];
-		if ( null === $configuration || ! in_array( $source, [ 'woocommerce', 'stripe', 'custom' ], true ) || empty( $review['revision'] ) || ! hash_equals( $review['revision'], $revision ) ) {
+		if ( null === $configuration || ! in_array( $source, [ 'stripe', 'custom' ], true ) || empty( $review['revision'] ) || ! hash_equals( $review['revision'], $revision ) ) {
 			return new WP_Error( 'pmc_changed', __( 'Payment settings changed. Refresh the comparison and try again.', 'woocommerce-gateway-stripe' ), [ 'status' => 409 ] );
 		}
 		$context  = self::connection_context();
-		$expected = $review[ 'woocommerce' === $source ? 'local' : 'stripe' ];
+		$expected = $review['stripe'];
 		if ( 'custom' === $source ) {
 			if ( null === $choices || array_diff_key( $review['differences'], $choices ) || array_diff_key( $choices, $review['differences'] ) || count( array_filter( $choices, 'is_bool' ) ) !== count( $choices ) ) {
 				return new WP_Error( 'pmc_invalid_choices', __( 'Choose an enabled or disabled state for every differing payment method.', 'woocommerce-gateway-stripe' ), [ 'status' => 400 ] );
@@ -1421,9 +1416,7 @@ class WC_Stripe_Payment_Method_Configurations {
 				}
 			}
 			$expected['express_checkout'] = 'yes' === $expected['apple_pay_enabled'] || 'yes' === $expected['google_pay_enabled'] ? 'yes' : 'no';
-		}
-		if ( 'woocommerce' === $source || 'custom' === $source ) {
-			$enabled = $expected['upe_checkout_experience_accepted_payments'];
+			$enabled                      = $expected['upe_checkout_experience_accepted_payments'];
 			foreach ( [ 'apple_pay', 'google_pay' ] as $wallet ) {
 				if ( 'yes' === $expected[ $wallet . '_enabled' ] ) {
 					$enabled[] = $wallet;

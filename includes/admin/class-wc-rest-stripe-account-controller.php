@@ -66,7 +66,7 @@ class WC_REST_Stripe_Account_Controller extends WC_Stripe_REST_Base_Controller {
 					'args'                => [
 						'source'   => [
 							'type'     => 'string',
-							'enum'     => [ 'woocommerce', 'stripe', 'custom' ],
+							'enum'     => [ 'stripe', 'custom' ],
 							'required' => true,
 						],
 						'revision' => [

@@ -2617,7 +2617,7 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 		$configuration->card->display_preference->overridable = false;
 		$api = $this->createMock( WC_Stripe_API::class );
 		$api->method( 'get_payment_method_configurations' )->willReturn( (object) [ 'data' => [ $configuration ] ] );
-		$api->expects( 'woocommerce' === $source ? $this->once() : $this->never() )->method( 'update_payment_method_configurations' )
+		$api->expects( 'custom' === $source ? $this->once() : $this->never() )->method( 'update_payment_method_configurations' )
 			->with(
 				$configuration->id,
 				$this->callback(
@@ -2629,9 +2629,13 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 		WC_Stripe_API::set_instance( $api );
 
 		$review   = WC_Stripe_Payment_Method_Configurations::get_sync_review();
-		$result   = WC_Stripe_Payment_Method_Configurations::resolve_sync_review( $source, $review['revision'] );
+		$choices  = 'custom' === $source ? [
+			'klarna'     => false,
+			'google_pay' => false,
+		] : null;
+		$result   = WC_Stripe_Payment_Method_Configurations::resolve_sync_review( $source, $review['revision'], $choices );
 		$settings = WC_Stripe_Helper::get_stripe_settings();
-		if ( 'woocommerce' === $source && ! $accept_update ) {
+		if ( 'custom' === $source && ! $accept_update ) {
 			$this->assertWPError( $result );
 			$this->assertSame( 'no', $settings['pmc_enabled'] );
 			$this->assertSame( [ 'card' ], $settings['upe_checkout_experience_accepted_payments'] );
@@ -2645,8 +2649,8 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 
 	public function resolution_provider(): array {
 		return [
-			'Use WooCommerce'      => [ 'woocommerce', true ],
-			'rejected preferences' => [ 'woocommerce', false ],
+			'keep local choices'   => [ 'custom', true ],
+			'rejected preferences' => [ 'custom', false ],
 			'Use Stripe'           => [ 'stripe', true ],
 		];
 	}
@@ -2724,7 +2728,7 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 			$api->method( 'update_payment_method_configurations' )->willThrowException( new WC_Stripe_Exception( 'empty response' ) );
 			WC_Stripe_API::set_instance( $api );
 			$review = WC_Stripe_Payment_Method_Configurations::get_sync_review();
-			$result = WC_Stripe_Payment_Method_Configurations::resolve_sync_review( 'woocommerce', $review['revision'] );
+			$result = WC_Stripe_Payment_Method_Configurations::resolve_sync_review( 'custom', $review['revision'], [ 'klarna' => false ] );
 		}
 
 		$this->assertWPError( $result );
@@ -2755,7 +2759,7 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 			$configuration->klarna->display_preference->value = 'off';
 		}
 		WC_Stripe_Helper::update_main_stripe_settings( $settings );
-		$result = WC_Stripe_Payment_Method_Configurations::resolve_sync_review( 'woocommerce', $review['revision'] );
+		$result = WC_Stripe_Payment_Method_Configurations::resolve_sync_review( 'custom', $review['revision'], [ 'klarna' => false ] );
 		$this->assertWPError( $result );
 		$this->assertSame( 409, $result->get_error_data()['status'] );
 		$this->assertSame( $settings, WC_Stripe_Helper::get_stripe_settings() );
@@ -2766,8 +2770,7 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 	}
 
 	/**
-	 * Swapping which wallet is enabled changes the displayed comparison but not the
-	 * normalized selections, so it must still invalidate an already-issued review.
+	 * Switching wallets must invalidate a review even when the combined express flag stays on.
 	 */
 	public function test_wallet_identity_change_invalidates_review(): void {
 		$this->configure_sync_settings();
@@ -3039,9 +3042,11 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 	}
 
 	/**
-	 * REST must reject strings before schema sanitization turns them into booleans.
+	 * Unsupported modes must not bypass per-method choices, and strings must not be coerced to booleans.
+	 *
+	 * @dataProvider invalid_review_request_provider
 	 */
-	public function test_review_route_rejects_non_boolean_choices(): void {
+	public function test_review_route_rejects_invalid_resolution_arguments( string $source, array $choices ): void {
 		global $wp_rest_server;
 		$wp_rest_server = null;
 		$controller     = new WC_REST_Stripe_Account_Controller( WC_Stripe::get_instance()->get_main_stripe_gateway(), WC_Stripe::get_instance()->account );
@@ -3050,10 +3055,17 @@ class WC_Stripe_Payment_Method_Configurations_Test extends WC_Mock_Stripe_API_Un
 		remove_action( 'rest_api_init', [ $controller, 'register_routes' ] );
 		wp_set_current_user( self::factory()->user->create( [ 'role' => 'administrator' ] ) );
 		$request = new WP_REST_Request( 'POST', '/wc/v3/wc_stripe/account/pmc-review' );
-		$request->set_param( 'source', 'custom' );
+		$request->set_param( 'source', $source );
 		$request->set_param( 'revision', 'revision' );
-		$request->set_param( 'choices', [ 'klarna' => 'false' ] );
+		$request->set_param( 'choices', $choices );
 		$this->assertSame( 400, rest_get_server()->dispatch( $request )->get_status() );
+	}
+
+	public function invalid_review_request_provider(): array {
+		return [
+			'non-boolean choice' => [ 'custom', [ 'klarna' => 'false' ] ],
+			'unsupported mode'   => [ 'woocommerce', [ 'klarna' => false ] ],
+		];
 	}
 
 	/**
