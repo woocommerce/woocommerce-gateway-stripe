@@ -164,7 +164,7 @@ class WC_Stripe_Connect_API_Test extends WP_UnitTestCase {
 	 * @param int $initial_limit  The time limit in place before the request.
 	 * @param int $expected_limit The time limit expected during the request.
 	 */
-	public function test_request_never_lowers_the_time_limit( $initial_limit, $expected_limit ) {
+	public function test_request_never_lowers_the_time_limit( int $initial_limit, int $expected_limit ): void {
 		$original_limit = (int) ini_get( 'max_execution_time' );
 		$request_limit  = null;
 		$mock           = function () use ( &$request_limit ) {
