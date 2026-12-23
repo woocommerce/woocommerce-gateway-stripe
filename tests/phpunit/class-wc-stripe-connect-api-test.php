@@ -185,8 +185,8 @@ class WC_Stripe_Connect_API_Test extends WP_UnitTestCase {
 
 	public function provide_time_limits() {
 		return [
-			'unlimited stays unlimited'        => [ 0, 0 ],
-			'longer limit is kept'             => [ 300, 300 ],
+			'unlimited stays unlimited'  => [ 0, 0 ],
+			'longer limit is kept'       => [ 300, 300 ],
 			'shorter limit is increased' => [ 30, 70 ],
 		];
 	}
