@@ -3429,6 +3429,10 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	/**
 	 * Shipping can be finalized by checkout after the last cart response reached Stripe.
 	 *
+	 * The Store API adapter defines WOOCOMMERCE_CHECKOUT, which cannot be reset between tests.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
 	 * @since x.x.x
 	 * @dataProvider provide_checkout_session_checkout_types
 	 * @param bool $is_store_api_request Whether to use WooCommerce's Blocks payment adapter.
