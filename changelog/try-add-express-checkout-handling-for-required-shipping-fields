@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Only require custom shipping fields from classic checkout when they are shown to the shopper

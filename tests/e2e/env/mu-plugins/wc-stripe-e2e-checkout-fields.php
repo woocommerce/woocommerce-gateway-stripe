@@ -25,6 +25,14 @@ add_filter(
 			];
 		}
 
+		if ( isset( $_COOKIE['wc_stripe_e2e_required_custom_shipping_field'] ) ) {
+			$fields['shipping']['shipping_e2e_custom_field'] = [
+				'type'     => 'text',
+				'label'    => 'E2E custom shipping field',
+				'required' => true,
+			];
+		}
+
 		return $fields;
 	}
 );
