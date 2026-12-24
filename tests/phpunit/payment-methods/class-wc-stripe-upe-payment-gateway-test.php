@@ -2,6 +2,9 @@
 
 use Automattic\WooCommerce\Blocks\Utils\CartCheckoutUtils;
 use Automattic\WooCommerce\Enums\OrderStatus;
+use Automattic\WooCommerce\StoreApi\Legacy;
+use Automattic\WooCommerce\StoreApi\Payments\PaymentContext;
+use Automattic\WooCommerce\StoreApi\Payments\PaymentResult;
 
 /**
  * Unit tests for the UPE payment gateway
@@ -242,6 +245,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		if ( WC()->session ) {
 			$amount_mismatch_session_key = WC_Stripe_Test_Helper::get_class_const_value( WC_Stripe_Checkout_Session_Context::class, 'AMOUNT_MISMATCH_SESSION_KEY', 'string' );
 			WC()->session->set( $amount_mismatch_session_key, null );
+			WC()->session->__unset( 'reload_checkout' );
 			// In-memory session data survives the per-test DB rollback.
 			WC()->session->set( 'order_awaiting_payment', null );
 		}
@@ -3356,6 +3360,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$this->assertSame( WC_Stripe_Checkout_Session_Context::get_unavailable_message(), $result['message'] );
 		$this->assertSame( 'yes', $adaptive_pricing_setting );
 		$this->assertFalse( $mismatch_detected );
+		$this->assertArrayNotHasKey( 'wc_stripe_checkout_session_refresh', $result );
 		$this->assert_checkout_session_failure_notice( WC_Stripe_Checkout_Session_Context::get_unavailable_message() );
 		$this->assertEmpty(
 			WC_Stripe_Order_Helper::get_instance()->get_stripe_checkout_session_id( wc_get_order( $order->get_id() ) )
@@ -3419,6 +3424,203 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			'Optimized Checkout disabled' => [ 'optimized_checkout_element' ],
 			'manual capture'              => [ 'capture' ],
 		];
+	}
+
+	/**
+	 * Shipping can be finalized by checkout after the last cart response reached Stripe.
+	 *
+	 * @since x.x.x
+	 * @dataProvider provide_checkout_session_checkout_types
+	 * @param bool $is_store_api_request Whether to use WooCommerce's Blocks payment adapter.
+	 */
+	public function test_checkout_session_recovers_after_shipping_changes_before_linking( bool $is_store_api_request ): void {
+		$this->enable_checkout_sessions();
+		WC()->cart->empty_cart();
+		$original_customer = WC()->customer;
+		WC()->customer     = new WC_Customer( 0, true );
+		WC()->customer->set_shipping_country( 'NZ' );
+		WC()->customer->set_billing_country( 'NZ' );
+		WC()->customer->set_shipping_postcode( '6011' );
+		WC()->customer->set_calculated_shipping( true );
+		$zone = new WC_Shipping_Zone();
+		$zone->set_zone_name( 'Shipping retry test' );
+		$zone->set_zone_order( -1 );
+		$zone->add_location( 'NZ', 'country' );
+		$zone->save();
+		$instance_id     = $zone->add_shipping_method( 'flat_rate' );
+		$shipping_option = "woocommerce_flat_rate_{$instance_id}_settings";
+		update_option(
+			$shipping_option,
+			[
+				'cost'       => '11.57',
+				'tax_status' => 'none',
+			]
+		);
+		WC()->session->set( 'shipping_for_package_0', null );
+		WC()->session->set( 'chosen_shipping_methods', [ 'flat_rate:' . $instance_id ] );
+		WC()->shipping()->reset_shipping();
+		$product = WC_Helper_Product::create_simple_product(
+			true,
+			[
+				'regular_price' => 32.30,
+				'tax_status'    => 'none',
+			]
+		);
+		WC()->cart->add_to_cart( $product->get_id() );
+		WC()->cart->calculate_totals();
+		$this->assertSame( 11.57, (float) WC()->cart->get_shipping_total() );
+		$this->assertSame( 43.87, (float) WC()->cart->get_total( 'edit' ) );
+		$order_id = WC()->checkout()->create_order(
+			[
+				'payment_method' => 'stripe',
+				'billing_email'  => 'shopper@example.com',
+			]
+		);
+		$this->assertIsInt( $order_id );
+		$order = wc_get_order( $order_id );
+		$this->assertSame( '43.87', $order->get_total() );
+
+		$session_id = 'cs_test_final_shipping';
+		$this->store_checkout_session_context_for_order( $session_id, $order, [ 'amount' => 3230 ] );
+		$_POST                  = [
+			'wc_stripe_checkout_session_id' => $session_id,
+			'payment_method'                => 'stripe',
+			'wc-stripe-payment-method'      => 'stripe',
+		];
+		$original_request_uri   = $_SERVER['REQUEST_URI'] ?? null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
+		$_SERVER['REQUEST_URI'] = $is_store_api_request ? '/wp-json/wc/store/v1/checkout' : '/checkout/';
+		$process_payment        = function () use ( $order, $is_store_api_request ): array {
+			if ( ! $is_store_api_request ) {
+				return $this->mock_gateway->process_payment( $order->get_id() );
+			}
+			$payment_context = $this->createPartialMock( PaymentContext::class, [ 'get_payment_method_instance' ] );
+			$payment_context->method( 'get_payment_method_instance' )->willReturn( $this->mock_gateway );
+			$payment_context->set_order( $order );
+			$payment_context->set_payment_data( $_POST );
+			$payment_result = new PaymentResult();
+			( new Legacy() )->process_legacy_payment( $payment_context, $payment_result );
+			return $payment_result->payment_details;
+		};
+		try {
+			$result = $process_payment();
+			$this->assertSame( 'failure', $result['result'] );
+			$this->assertSame( 'yes', $result['wc_stripe_checkout_session_refresh'] ?? '' );
+			$this->assertNotEmpty( $result[ $is_store_api_request ? 'errorMessage' : 'message' ] );
+			$this->assertSame( ! $is_store_api_request, (bool) WC()->session->get( 'reload_checkout' ) );
+			$this->assertTrue( WC_Stripe_Checkout_Session_Context::was_amount_mismatch_detected() );
+			$this->assertNull( WC_Stripe_Checkout_Session_Context::get_context( $session_id ) );
+			$this->assertFalse( WC_Stripe_Helper::is_adaptive_pricing_supported() );
+			$this->assertFalse( wc_get_order( $order_id )->is_paid() );
+
+			// The reloaded page uses standard Elements and submits a payment method instead.
+			unset( $_POST['wc_stripe_checkout_session_id'] );
+			$_POST['wc-stripe-payment-method'] = 'pm_mock';
+			wc_clear_notices();
+			WC()->session->__unset( 'reload_checkout' );
+			$this->mock_gateway->method( 'get_stripe_customer_id' )->willReturn( 'cus_mock' );
+			$this->mock_gateway->method( 'get_latest_charge_from_intent' )->willReturn(
+				(object) [
+					'id'                     => 'ch_shipping_retry',
+					'captured'               => true,
+					'status'                 => 'succeeded',
+					'amount'                 => 4387,
+					'currency'               => strtolower( $order->get_currency() ),
+					'payment_method_details' => (object) [ 'type' => 'card' ],
+				]
+			);
+			$this->mock_gateway->intent_controller
+				->expects( $this->once() )
+				->method( 'create_and_confirm_payment_intent' )
+				->with(
+					$this->callback(
+						function ( $information ) use ( $order_id ): bool {
+							$this->assertSame( 4387, $information['amount'] );
+							$this->assertSame( $order_id, $information['order']->get_id() );
+							return true;
+						}
+					)
+				)
+				->willReturn(
+					(object) array_merge(
+						self::MOCK_CARD_PAYMENT_INTENT_TEMPLATE,
+						[
+							'amount'         => 4387,
+							'currency'       => strtolower( $order->get_currency() ),
+							'payment_method' => 'pm_mock',
+							'charges'        => (object) [
+								'data' => [
+									(object) [
+										'id'       => 'ch_shipping_retry',
+										'captured' => true,
+										'status'   => 'succeeded',
+									],
+								],
+							],
+						]
+					)
+				);
+			$result = $process_payment();
+			$this->assertSame( 'success', $result['result'], wp_json_encode( $result ) );
+			$this->assertArrayNotHasKey( 'wc_stripe_checkout_session_refresh', $result );
+			$this->assertTrue( wc_get_order( $order_id )->is_paid() );
+		} finally {
+			WC_Stripe_Checkout_Session_Context::delete_context( $session_id );
+			WC()->session->set( 'wc_stripe_checkout_session_amount_mismatch', null );
+			WC()->session->__unset( 'reload_checkout' );
+			WC()->session->set( 'shipping_for_package_0', null );
+			WC()->session->set( 'chosen_shipping_methods', [] );
+			WC()->shipping()->reset_shipping();
+			delete_option( $shipping_option );
+			$zone->delete();
+			WC()->customer = $original_customer;
+			if ( null === $original_request_uri ) {
+				unset( $_SERVER['REQUEST_URI'] );
+			} else {
+				$_SERVER['REQUEST_URI'] = $original_request_uri;
+			}
+			WC()->cart->empty_cart();
+			$_POST = [];
+			wc_clear_notices();
+		}
+	}
+
+	/**
+	 * @since x.x.x
+	 * @return array
+	 */
+	public function provide_checkout_session_checkout_types(): array {
+		return [
+			'classic' => [ false ],
+			'blocks'  => [ true ],
+		];
+	}
+
+	/**
+	 * An old Session id in a saved-card submission must not trigger unrelated recovery.
+	 *
+	 * @since x.x.x
+	 */
+	public function test_saved_payment_failure_does_not_reload_after_checkout_session_mismatch(): void {
+		$this->set_postvars_for_saved_payment_method();
+		$_POST['wc_stripe_checkout_session_id'] = 'cs_test_old_session';
+		$order                                  = WC_Helper_Order::create_order();
+		WC()->session->set( 'wc_stripe_checkout_session_amount_mismatch', 'yes' );
+		WC()->session->set( 'refresh_totals', true );
+		$order_helper = $this->createPartialMock( WC_Stripe_Order_Helper::class, [ 'lock_order_payment', 'unlock_order_payment' ] );
+		$order_helper->method( 'lock_order_payment' )->willReturn( true );
+		WC_Stripe_Order_Helper::set_instance( $order_helper );
+		$this->mock_gateway->method( 'get_stripe_customer_id' )->willReturn( 'cus_mock' );
+		$this->mock_gateway->intent_controller->expects( $this->never() )->method( 'create_and_confirm_payment_intent' );
+		try {
+			$response = $this->mock_gateway->process_payment( $order->get_id() );
+			$this->assertSame( 'failure', $response['result'] );
+			$this->assertArrayNotHasKey( 'wc_stripe_checkout_session_refresh', $response );
+			$this->assertFalse( (bool) WC()->session->get( 'reload_checkout' ) );
+		} finally {
+			WC()->session->__unset( 'refresh_totals' );
+			$_POST = [];
+			wc_clear_notices();
+		}
 	}
 
 	/**
