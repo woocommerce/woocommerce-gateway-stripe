@@ -1040,6 +1040,7 @@ class WC_Stripe_Payment_Tokens_Test extends WP_UnitTestCase {
 		add_filter( 'pre_http_request', $mock_http, 10, 3 );
 
 		$this->set_main_gateway( $this->get_mock_gateway( false ) );
+		wc_clear_notices();
 
 		try {
 			$result = $this->stripe_payment_tokens->woocommerce_get_customer_payment_tokens( $tokens, $user_id, WC_Stripe_UPE_Payment_Gateway::ID );
@@ -1048,6 +1049,7 @@ class WC_Stripe_Payment_Tokens_Test extends WP_UnitTestCase {
 		}
 
 		$this->assertSame( $tokens, $result );
+		$this->assertSame( 0, wc_notice_count( 'error' ), 'A queued error notice would block Store API checkout for every gateway.' );
 		$this->assertCount(
 			1,
 			WC_Payment_Tokens::get_tokens(
