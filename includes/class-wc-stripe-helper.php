@@ -1373,9 +1373,10 @@ class WC_Stripe_Helper {
 	 * @return bool
 	 */
 	public static function should_load_classic_checkout_scripts(): bool {
+		// We need to check multiple hooks as theme and page-builder layouts don't always
+		// trigger standard hooks. The checks in self::has_rendered_payment_fields() also cover
+		// Stripe only becoming available after an address update.
 		return did_action( 'woocommerce_before_checkout_form' ) > 0
-			// Theme and page-builder layouts can omit the hook above and still render the payment form.
-			// The payment section hook also covers Stripe only becoming available after an address update.
 			|| did_action( 'woocommerce_review_order_before_payment' ) > 0
 			|| self::has_rendered_payment_fields()
 			|| ( function_exists( 'is_wcopc_checkout' ) && is_wcopc_checkout() )
@@ -1392,7 +1393,7 @@ class WC_Stripe_Helper {
 	 */
 	private static function has_rendered_payment_fields(): bool {
 		foreach ( WC()->payment_gateways()->payment_gateways() as $gateway ) {
-			if ( did_action( "wc_stripe_payment_fields_{$gateway->id}" ) > 0 ) {
+			if ( ( $gateway instanceof WC_Stripe_UPE_Payment_Gateway || $gateway instanceof WC_Stripe_UPE_Payment_Method ) && did_action( "wc_stripe_payment_fields_{$gateway->id}" ) > 0 ) {
 				return true;
 			}
 		}

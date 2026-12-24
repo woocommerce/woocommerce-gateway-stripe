@@ -10324,10 +10324,11 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 *
 	 * @since x.x.x
 	 * @dataProvider provide_checkout_renderers_without_form_hook
-	 * @param string $renderer What the layout renders.
+	 * @param string $renderer                            What the layout renders.
+	 * @param bool $expect_upe_classic_script_is_enqueued Whether the UPE classic script should be enqueued.
 	 * @return void
 	 */
-	public function test_payment_scripts_load_without_checkout_form_hook( string $renderer ): void {
+	public function test_payment_scripts_load_without_checkout_form_hook( string $renderer, bool $expect_upe_classic_script_is_enqueued ): void {
 		$original_actions = $GLOBALS['wp_actions'];
 		unset(
 			$GLOBALS['wp_actions']['woocommerce_before_checkout_form'],
@@ -10350,12 +10351,14 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 				woocommerce_checkout_payment();
 			} elseif ( 'payment fields' === $renderer ) {
 				( new WC_Stripe_UPE_Payment_Gateway() )->payment_fields();
+			} elseif ( 'payment method fields' === $renderer ) {
+				( new WC_Stripe_UPE_Payment_Method_ACH() )->payment_fields();
 			}
 			ob_end_clean();
 
 			$gateway->payment_scripts();
 
-			$this->assertSame( 'nothing' !== $renderer, wp_script_is( 'wc-stripe-upe-classic', 'enqueued' ) );
+			$this->assertSame( $expect_upe_classic_script_is_enqueued, wp_script_is( 'wc-stripe-upe-classic', 'enqueued' ) );
 		} finally {
 			$GLOBALS['wp_actions'] = $original_actions; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restore the render signals.
 			remove_filter( 'woocommerce_is_checkout', '__return_true' );
@@ -10369,9 +10372,10 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 */
 	public function provide_checkout_renderers_without_form_hook(): array {
 		return [
-			'payment section'  => [ 'payment section' ],
-			'payment fields'   => [ 'payment fields' ],
-			'no checkout form' => [ 'nothing' ],
+			'payment section'       => [ 'payment section', true ],
+			'payment fields'        => [ 'payment fields', true ],
+			'payment method fields' => [ 'payment method fields', true ],
+			'no checkout form'      => [ 'nothing', false ],
 		];
 	}
 
