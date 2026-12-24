@@ -1,0 +1,4 @@
+Significance: patch
+Type: dev
+
+Give each git worktree its own isolated local E2E Docker stack, reserved on its first local E2E command
