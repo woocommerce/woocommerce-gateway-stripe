@@ -64,11 +64,6 @@ const getAdaptivePricingUnavailableText = (
 				'We cannot identify which settlement currencies are available for your account.',
 				'woocommerce-gateway-stripe'
 			);
-		case 'store-currency-not-settlement-currency':
-			return __(
-				'Adaptive Pricing is unavailable as your account does not support settlement in your store currency.',
-				'woocommerce-gateway-stripe'
-			);
 		case 'webhooks-disabled':
 			return __(
 				'Adaptive Pricing requires working webhooks. Your Stripe webhooks are currently disabled, so it can’t be enabled.',

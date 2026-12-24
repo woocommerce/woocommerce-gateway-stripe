@@ -20,6 +20,7 @@ trait WC_Stripe_Upgrade_Requests {
 		'wc_stripe_restored_adaptive_pricing_after_amount_mismatch',
 		'wc_stripe_failed_refund_email_additional_content_cleared',
 		'wc_stripe_removed_duplicate_webhook_keys',
+		'wc_stripe_resolved_adaptive_pricing_currency_guards',
 		'woocommerce_stripe_subscriptions_legacy_sepa_tokens_updated',
 		// Webhook monitoring is diagnostic state, not a merchant preference.
 		'wc_stripe_wh_monitor_began_at',
