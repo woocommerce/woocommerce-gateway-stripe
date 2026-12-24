@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "3ee4faff95a91022ec1b51a1043c9ff5",
+    "content-hash": "56b5ba0498aaf662d4d1826c1bb6e427",
     "packages": [],
     "packages-dev": [
         {
@@ -5540,6 +5540,41 @@
             "time": "2025-11-17T20:03:58+00:00"
         },
         {
+            "name": "woocommerce/php-stubs",
+            "version": "v2026.12.21.11",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/woocommerce/php-stubs.git",
+                "reference": "808f6b707009c5ca6633c605b1f0019a79fee214"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/woocommerce/php-stubs/zipball/808f6b707009c5ca6633c605b1f0019a79fee214",
+                "reference": "808f6b707009c5ca6633c605b1f0019a79fee214",
+                "shasum": ""
+            },
+            "type": "library",
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "PHP stub declarations of WooCommerce extensions, for static analysis of code that integrates with them.",
+            "homepage": "https://github.com/woocommerce/php-stubs",
+            "keywords": [
+                "PHPStan",
+                "static analysis",
+                "stubs",
+                "woocommerce",
+                "wordpress"
+            ],
+            "support": {
+                "issues": "https://github.com/woocommerce/php-stubs/issues",
+                "source": "https://github.com/woocommerce/php-stubs/tree/v2026.12.21.11"
+            },
+            "time": "2026-12-21T14:27:54+00:00",
+            "published-time": "2026-12-21T14:28:01+00:00"
+        },
+        {
             "name": "woocommerce/qit-cli",
             "version": "1.2.4",
             "source": {
@@ -8002,5 +8037,5 @@
     "platform-overrides": {
         "php": "7.4"
     },
-    "plugin-api-version": "2.9.0"
+    "plugin-api-version": "2.11.0"
 }
