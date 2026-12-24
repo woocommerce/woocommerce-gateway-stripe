@@ -1,16 +1,11 @@
 import React from 'react';
 import styled from '@emotion/styled';
 import { Icon, info } from '@wordpress/icons';
-import { CheckboxControl, VisuallyHidden } from '@wordpress/components';
+import { usePMCSyncControl } from '../pmc-sync';
+import { ToggleControl, VisuallyHidden } from '@wordpress/components';
 import { __, sprintf } from '@wordpress/i18n';
 import { useEnabledPaymentMethodIds, useManualCapture } from 'wcstripe/data';
 import Tooltip from 'wcstripe/components/tooltip';
-
-const StyledCheckbox = styled( CheckboxControl )`
-	.components-base-control__field {
-		margin-bottom: 0;
-	}
-`;
 
 const AlertIcon = styled( Icon )`
 	fill: #f0b849;
@@ -46,9 +41,18 @@ const PaymentMethodCheckbox = ( {
 		setEnabledPaymentMethods( [ ...enabledPaymentMethods, id ] );
 	};
 
+	const { control, difference } = usePMCSyncControl(
+		id,
+		checked,
+		handleCheckboxChange,
+		disabled
+	);
+
 	return (
 		<>
-			{ isManualCaptureEnabled && ! isAllowingManualCapture ? (
+			{ isManualCaptureEnabled &&
+			! isAllowingManualCapture &&
+			! difference ? (
 				<Tooltip
 					content={ sprintf(
 						/* translators: %s: a payment method name. */
@@ -75,12 +79,10 @@ const PaymentMethodCheckbox = ( {
 					</IconWrapper>
 				</Tooltip>
 			) : (
-				<StyledCheckbox
+				<ToggleControl
 					__nextHasNoMarginBottom
 					label={ <VisuallyHidden>{ label }</VisuallyHidden> }
-					onChange={ handleCheckboxChange }
-					checked={ checked }
-					disabled={ disabled }
+					{ ...control }
 				/>
 			) }
 		</>

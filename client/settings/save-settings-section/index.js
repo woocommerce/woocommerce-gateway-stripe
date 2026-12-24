@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useContext, useState } from 'react';
 import styled from '@emotion/styled';
+import { PMCSyncContext } from '../pmc-sync';
 import SettingsSection from '../settings-section';
 import { useSettings } from '../../data';
 import { Button } from '@wordpress/components';
@@ -21,6 +22,7 @@ const SaveSettingsSectionWrapper = styled( SettingsSection )`
  * @return {JSX.Element} The save settings button section.
  */
 const SaveSettingsSection = ( { onSettingsSave, onSave } ) => {
+	const { editing, busy } = useContext( PMCSyncContext );
 	const { saveSettings, isSaving, isLoading } = useSettings();
 	const [ isCustomSaving, setIsCustomSaving ] = useState( false );
 
@@ -42,7 +44,7 @@ const SaveSettingsSection = ( { onSettingsSave, onSave } ) => {
 	};
 
 	const isBusy = onSave ? isCustomSaving : isSaving;
-	const isDisabled = isBusy || isLoading;
+	const isDisabled = isBusy || isLoading || editing || busy;
 
 	return (
 		// The 'submit' class is used by WC core to clear unsaved changes warnings.

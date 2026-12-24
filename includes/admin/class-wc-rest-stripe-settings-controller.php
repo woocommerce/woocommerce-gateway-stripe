@@ -361,7 +361,9 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 				'is_oc_enabled'                         => 'yes' === $this->gateway->get_option( 'optimized_checkout_element' ),
 				'is_ap_enabled'                         => 'yes' === $this->gateway->get_option( 'adaptive_pricing' ),
 				'oc_layout'                             => $this->gateway->get_validated_option( 'optimized_checkout_layout' ),
-				'is_pmc_enabled'                        => 'yes' === $this->gateway->get_option( 'pmc_enabled' ),
+				'is_pmc_enabled'                        => WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled()
+					? WC_Stripe_Payment_Method_Configurations::is_enabled()
+					: 'yes' === $this->gateway->get_option( 'pmc_enabled' ),
 			]
 		);
 	}
@@ -371,9 +373,27 @@ class WC_REST_Stripe_Settings_Controller extends WC_Stripe_REST_Base_Controller 
 	 *
 	 * @param WP_REST_Request $request Full data about the request.
 	 *
-	 * @return WP_REST_Response
+	 * @return WP_REST_Response|WP_Error
 	 */
 	public function update_settings( WP_REST_Request $request ) {
+		return WC_Stripe_Payment_Method_Configurations::with_sync_settings_lock(
+			function () use ( $request ) {
+				return $this->save_settings( $request );
+			}
+		);
+	}
+
+	/**
+	 * The enclosing lock keeps ordinary saves from overwriting a review resolution.
+	 *
+	 * @since x.x.x
+	 * @param WP_REST_Request $request Full data about the request.
+	 * @return WP_REST_Response
+	 */
+	private function save_settings( WP_REST_Request $request ) {
+		// Each update_* call below persists the whole option, so start from what is in the
+		// database rather than the copy this instance loaded before any earlier write.
+		$this->gateway->init_settings();
 		/* Settings > General */
 		$this->update_is_stripe_enabled( $request );
 

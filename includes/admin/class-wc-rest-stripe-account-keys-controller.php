@@ -282,9 +282,24 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 	 * Update the data.
 	 *
 	 * @param WP_REST_Request $request Full data about the request.
-	 * @return WP_REST_Response
+	 * @return WP_REST_Response|WP_Error
 	 */
 	public function set_account_keys( WP_REST_Request $request ) {
+		return WC_Stripe_Payment_Method_Configurations::with_sync_settings_lock(
+			function () use ( $request ) {
+				return $this->save_account_keys( $request );
+			}
+		);
+	}
+
+	/**
+	 * The enclosing lock protects the settings snapshot and webhook decommissioning together.
+	 *
+	 * @since x.x.x
+	 * @param WP_REST_Request $request Full data about the request.
+	 * @return WP_REST_Response
+	 */
+	private function save_account_keys( WP_REST_Request $request ) {
 		$settings       = WC_Stripe_Helper::get_stripe_settings();
 		$allowed_params = [ 'publishable_key', 'secret_key', 'webhook_secret', 'test_publishable_key', 'test_secret_key', 'test_webhook_secret' ];
 
@@ -329,23 +344,35 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 			$settings['test_refresh_token']   = '';
 		}
 
-		WC_Stripe_Helper::update_main_stripe_settings( $settings );
-
-		// Disable all payment methods if all keys are different from the current ones
-		if ( $current_account_keys['publishable_key'] !== $settings['publishable_key']
-			|| $current_account_keys['secret_key'] !== $settings['secret_key']
-			|| $current_account_keys['test_publishable_key'] !== $settings['test_publishable_key']
-			|| $current_account_keys['test_secret_key'] !== $settings['test_secret_key'] ) {
-
-			$upe_gateway  = new WC_Stripe_UPE_Payment_Gateway();
-			$reset_result = $upe_gateway->update_enabled_payment_methods( [ WC_Stripe_Payment_Methods::CARD, WC_Stripe_Payment_Methods::LINK ] );
-			if ( is_wp_error( $reset_result ) ) {
-				WC_Stripe_Logger::error(
-					'Failed to reset payment methods after API key change',
-					[ 'error' => $reset_result->get_error_message() ]
-				);
+		$live_keys_changed = ( $current_account_keys['publishable_key'] ?? '' ) !== ( $settings['publishable_key'] ?? '' )
+			|| ( $current_account_keys['secret_key'] ?? '' ) !== ( $settings['secret_key'] ?? '' );
+		$test_keys_changed = ( $current_account_keys['test_publishable_key'] ?? '' ) !== ( $settings['test_publishable_key'] ?? '' )
+			|| ( $current_account_keys['test_secret_key'] ?? '' ) !== ( $settings['test_secret_key'] ?? '' );
+		$keys_changed      = $live_keys_changed || $test_keys_changed;
+		if ( WC_Stripe_Feature_Flags::is_pmc_sync_confirmation_enabled() ) {
+			// Only replacing a connected mode's own credentials can change which account that mode
+			// syncs with; adding keys for a previously unconfigured mode keeps the confirmed state.
+			if ( ( $live_keys_changed && WC_Stripe_Helper::is_connected( 'live' ) ) || ( $test_keys_changed && WC_Stripe_Helper::is_connected( 'test' ) ) ) {
+				// Option-update hooks can read the PMC immediately, so disable sync before replacing credentials.
+				$settings['pmc_enabled'] = 'no';
 			}
+			WC_Stripe_Helper::update_main_stripe_settings( $settings );
+		} else {
+			WC_Stripe_Helper::update_main_stripe_settings( $settings );
 
+			// Disable all payment methods if all keys are different from the current ones
+			if ( $keys_changed ) {
+				$upe_gateway  = new WC_Stripe_UPE_Payment_Gateway();
+				$reset_result = $upe_gateway->update_enabled_payment_methods( [ WC_Stripe_Payment_Methods::CARD, WC_Stripe_Payment_Methods::LINK ] );
+				if ( is_wp_error( $reset_result ) ) {
+					WC_Stripe_Logger::error(
+						'Failed to reset payment methods after API key change',
+						[ 'error' => $reset_result->get_error_message() ]
+					);
+				}
+			}
+		}
+		if ( $keys_changed ) {
 			WC_Stripe::get_instance()->connect->clear_caches_after_key_update();
 		}
 

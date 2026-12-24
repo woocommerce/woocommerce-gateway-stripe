@@ -68,6 +68,20 @@ class WC_Stripe_Feature_Flags {
 	public const EVENT_RECONCILIATION_FEATURE_FLAG_NAME = '_wcstripe_feature_event_reconciliation';
 
 	/**
+	 * Feature flag for the Payment Method Configuration sync confirmation flow.
+	 *
+	 * Off by default: the legacy behavior (synchronization resumes by migrating local selections
+	 * to Stripe without confirmation) is kept until this flag is enabled explicitly. When enabled,
+	 * fresh installs adopt the account's configuration on first connection without writing to
+	 * Stripe, and existing stores keep their saved selections until the merchant confirms the
+	 * comparison.
+	 *
+	 * @var string
+	 * @since x.x.x
+	 */
+	public const PMC_SYNC_CONFIRMATION_FEATURE_FLAG_NAME = '_wcstripe_feature_pmc_sync_confirmation';
+
+	/**
 	 * Map of feature flag option names => their default "yes"/"no" value.
 	 * This single source of truth makes it easier to maintain our dev tools.
 	 *
@@ -82,6 +96,7 @@ class WC_Stripe_Feature_Flags {
 		self::ABILITIES_FEATURE_FLAG_NAME                                    => 'no',
 		self::ORDER_RECONCILIATION_FEATURE_FLAG_NAME                         => 'yes', // On by default on purpose, see the constant.
 		self::EVENT_RECONCILIATION_FEATURE_FLAG_NAME                         => 'no',
+		self::PMC_SYNC_CONFIRMATION_FEATURE_FLAG_NAME                        => 'no',
 	];
 
 	/**
@@ -313,5 +328,31 @@ class WC_Stripe_Feature_Flags {
 	 */
 	public static function is_event_reconciliation_enabled(): bool {
 		return 'yes' === self::get_option_with_default( self::EVENT_RECONCILIATION_FEATURE_FLAG_NAME );
+	}
+
+	/**
+	 * Whether the Payment Method Configuration sync confirmation flow is enabled.
+	 *
+	 * Default-off during rollout. Merchants, integrators, and developers
+	 * can opt in via the `wc_stripe_pmc_sync_confirmation_enabled` filter.
+	 *
+	 * @since x.x.x
+	 * @return bool True if enabled, false otherwise.
+	 */
+	public static function is_pmc_sync_confirmation_enabled(): bool {
+		$is_confirmation_enabled = 'yes' === self::get_option_with_default( self::PMC_SYNC_CONFIRMATION_FEATURE_FLAG_NAME );
+
+		/**
+		 * Filter whether the Payment Method Configuration sync confirmation flow is active.
+		 *
+		 * Composes with the `_wcstripe_feature_pmc_sync_confirmation` option: the
+		 * option-derived bool is passed through this filter, so a callback can flip
+		 * the result regardless of the stored option value.
+		 *
+		 * @since x.x.x
+		 *
+		 * @param bool $enabled Whether the confirmation flow is enabled.
+		 */
+		return (bool) apply_filters( 'wc_stripe_pmc_sync_confirmation_enabled', $is_confirmation_enabled );
 	}
 }

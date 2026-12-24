@@ -21,6 +21,15 @@ class PMC_Test_Helper {
 	}
 
 	/**
+	 * Enables the Payment Method Configuration sync confirmation feature flag for testing purposes.
+	 *
+	 * @return void
+	 */
+	public static function enable_confirmation_flow() {
+		update_option( WC_Stripe_Feature_Flags::PMC_SYNC_CONFIRMATION_FEATURE_FLAG_NAME, 'yes' );
+	}
+
+	/**
 	 * Disables the Payment Method Configuration API for testing purposes.
 	 *
 	 * @return void
