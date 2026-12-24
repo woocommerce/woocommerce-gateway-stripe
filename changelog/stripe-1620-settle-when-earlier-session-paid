@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Adaptive Pricing: complete the order right away when the shopper tries to pay again for an order whose earlier payment already went through, instead of waiting for the Stripe webhook
