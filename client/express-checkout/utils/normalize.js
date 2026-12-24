@@ -366,7 +366,7 @@ export const normalizeShippingAddress = ( shippingAddress ) => {
  *
  * @return {Object} The billing address data.
  */
-const getBillingAddressData = ( event ) => {
+export const getBillingAddressData = ( event ) => {
 	const name = event?.billingDetails?.name;
 	const email = event?.billingDetails?.email ?? '';
 	const billing = event?.billingDetails?.address ?? {};
@@ -398,7 +398,7 @@ const getBillingAddressData = ( event ) => {
  *
  * @return {Object} The shipping address data.
  */
-const getShippingAddressData = ( event ) => {
+export const getShippingAddressData = ( event ) => {
 	const shipping = event?.shippingAddress ?? {};
 	const name = shipping?.name?.trim() ?? '';
 

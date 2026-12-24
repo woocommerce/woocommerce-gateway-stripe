@@ -1,7 +1,9 @@
 import jQuery from 'jquery';
 import {
+	getBillingAddressData,
 	getErrorMessageFromNotice,
 	getExpressCheckoutErrorMessage,
+	getShippingAddressData,
 	normalizeOrderData,
 } from './utils';
 import { __ } from '@wordpress/i18n';
@@ -64,21 +66,44 @@ const getUsableAddress = ( address ) =>
 		: {};
 
 /**
- * Creates or pays for an order using the Express Checkout payment data,
- * normalizing addresses before submission.
+ * Starts the address normalization request so it runs while Stripe tokenizes
+ * the payment details: it reads only the wallet event, never the Stripe IDs.
  *
- * @param {Object} params
- * @param {Object} params.api                 The WCStripeAPI instance.
- * @param {Object} params.event               The Stripe express checkout event.
- * @param {string} params.paymentMethodId     The Stripe payment method ID (manual flow).
- * @param {string} params.confirmationTokenId The Stripe confirmation token ID (token flow).
- * @param {number} params.order               The WooCommerce order ID when paying for an existing order.
- * @param {Object} params.orderDetails        Additional order details (e.g. order key, billing email).
+ * @param {Object} api   The WCStripeAPI instance.
+ * @param {Object} event The Stripe express checkout event.
+ * @return {Promise<Object>} The normalization response.
+ */
+const startAddressNormalization = ( api, event ) => {
+	const request = Promise.resolve(
+		api.expressCheckoutNormalizeAddress(
+			getBillingAddressData( event ),
+			getShippingAddressData( event )
+		)
+	);
+	// A failed tokenization aborts before anything awaits this request, which
+	// would leave its rejection unhandled. Callers still await `request` itself.
+	request.catch( () => {} );
+	return request;
+};
+
+/**
+ * Creates or pays for an order using the Express Checkout payment data,
+ * applying the normalized addresses before submission.
+ *
+ * @param {Object}  params
+ * @param {Object}  params.api                      The WCStripeAPI instance.
+ * @param {Object}  params.event                    The Stripe express checkout event.
+ * @param {Promise} params.normalizedAddressPromise The in-flight address normalization request.
+ * @param {string}  params.paymentMethodId          The Stripe payment method ID (manual flow).
+ * @param {string}  params.confirmationTokenId      The Stripe confirmation token ID (token flow).
+ * @param {number}  params.order                    The WooCommerce order ID when paying for an existing order.
+ * @param {Object}  params.orderDetails             Additional order details (e.g. order key, billing email).
  * @return {Promise<{result: string, errorMessage: string|undefined, redirect: string}>} The order result.
  */
 const processOrder = async ( {
 	api,
 	event,
+	normalizedAddressPromise,
 	paymentMethodId,
 	confirmationTokenId,
 	order = 0,
@@ -92,10 +117,7 @@ const processOrder = async ( {
 		confirmationTokenId,
 	} );
 
-	const normalizedAddress = await api.expressCheckoutNormalizeAddress(
-		normalizedOrderData.billing_address,
-		normalizedOrderData.shipping_address
-	);
+	const normalizedAddress = await normalizedAddressPromise;
 
 	// Merge rather than replace: the response can carry no usable address at all,
 	// and replacing with `undefined` would drop the keys from the Store API request
@@ -168,6 +190,11 @@ export const handleManualPaymentMethodFlow = async ( {
 	orderDetails = {},
 } ) => {
 	try {
+		const normalizedAddressPromise = startAddressNormalization(
+			api,
+			event
+		);
+
 		const { paymentMethod, error } = await stripe.createPaymentMethod( {
 			elements,
 		} );
@@ -184,6 +211,7 @@ export const handleManualPaymentMethodFlow = async ( {
 			await processOrder( {
 				api,
 				event,
+				normalizedAddressPromise,
 				paymentMethodId: paymentMethod.id,
 				order,
 				orderDetails,
@@ -245,6 +273,11 @@ export const handleConfirmationTokenFlow = async ( {
 	orderDetails = {},
 } ) => {
 	try {
+		const normalizedAddressPromise = startAddressNormalization(
+			api,
+			event
+		);
+
 		// Create a ConfirmationToken that we can use later to create and confirm the payment intent.
 		const { error, confirmationToken } =
 			await stripe.createConfirmationToken( {
@@ -264,6 +297,7 @@ export const handleConfirmationTokenFlow = async ( {
 			await processOrder( {
 				api,
 				event,
+				normalizedAddressPromise,
 				confirmationTokenId: confirmationToken.id,
 				order,
 				orderDetails,

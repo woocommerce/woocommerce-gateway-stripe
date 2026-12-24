@@ -762,18 +762,21 @@ describe( 'address normalization', () => {
 			'handleManualPaymentMethodFlow - Apple Pay',
 			handleManualPaymentMethodFlow,
 			'apple_pay',
+			'createPaymentMethod',
 		],
 		[
 			'handleManualPaymentMethodFlow - Google Pay',
 			handleManualPaymentMethodFlow,
 			'google_pay',
+			'createPaymentMethod',
 		],
 		[
 			'handleConfirmationTokenFlow - Amazon Pay',
 			handleConfirmationTokenFlow,
 			'amazon_pay',
+			'createConfirmationToken',
 		],
-	] )( '%s', ( _name, runFlow, expressPaymentType ) => {
+	] )( '%s', ( _name, runFlow, expressPaymentType, tokenize ) => {
 		const flow = ( params = {} ) =>
 			runFlow( {
 				api,
@@ -784,6 +787,95 @@ describe( 'address normalization', () => {
 				event: { ...event, expressPaymentType },
 				...params,
 			} );
+
+		test( 'starts normalizing the addresses before Stripe tokenization resolves', async () => {
+			let resolveTokenization;
+			stripe[ tokenize ].mockReturnValue(
+				new Promise( ( resolve ) => {
+					resolveTokenization = resolve;
+				} )
+			);
+			api.expressCheckoutNormalizeAddress.mockResolvedValue( null );
+
+			const flowPromise = flow();
+
+			expect( api.expressCheckoutNormalizeAddress ).toHaveBeenCalledWith(
+				walletBillingAddress,
+				walletShippingAddress
+			);
+
+			resolveTokenization( {
+				paymentMethod: { id: 'pm_test_123' },
+				confirmationToken: { id: 'ct_test_456' },
+			} );
+			await flowPromise;
+
+			expect( api.expressCheckoutNormalizeAddress ).toHaveBeenCalledTimes(
+				1
+			);
+			expect( completePayment ).toHaveBeenCalled();
+		} );
+
+		test( 'aborts with the Stripe error without waiting for normalization', async () => {
+			// Never settles: the flow must not wait on it once Stripe has failed.
+			api.expressCheckoutNormalizeAddress.mockReturnValue(
+				new Promise( () => {} )
+			);
+			stripe[ tokenize ].mockResolvedValue( {
+				error: { message: 'Your card was declined.' },
+			} );
+
+			await flow();
+
+			expect( abortPayment ).toHaveBeenCalledWith(
+				expect.objectContaining( { expressPaymentType } ),
+				'Your card was declined.'
+			);
+			expect( api.expressCheckoutECECreateOrder ).not.toHaveBeenCalled();
+		} );
+
+		test( 'leaves no unhandled rejection when both Stripe and normalization fail', async () => {
+			const unhandledRejections = [];
+			const onUnhandledRejection = ( reason ) =>
+				unhandledRejections.push( reason );
+			process.on( 'unhandledRejection', onUnhandledRejection );
+
+			try {
+				api.expressCheckoutNormalizeAddress.mockRejectedValue(
+					new Error( 'Normalization failed' )
+				);
+				stripe[ tokenize ].mockResolvedValue( {
+					error: { message: 'Your card was declined.' },
+				} );
+
+				await flow();
+				// Node reports unhandled rejections after the microtask queue drains.
+				await new Promise( ( resolve ) => setTimeout( resolve, 0 ) );
+
+				expect( abortPayment ).toHaveBeenCalledWith(
+					expect.objectContaining( { expressPaymentType } ),
+					'Your card was declined.'
+				);
+				expect( unhandledRejections ).toEqual( [] );
+			} finally {
+				process.off( 'unhandledRejection', onUnhandledRejection );
+			}
+		} );
+
+		test( 'aborts with the normalization error when Stripe tokenization succeeds', async () => {
+			api.expressCheckoutNormalizeAddress.mockRejectedValue(
+				new Error( 'Normalization failed' )
+			);
+
+			await flow();
+
+			expect( abortPayment ).toHaveBeenCalledWith(
+				expect.objectContaining( { expressPaymentType } ),
+				'Normalization failed'
+			);
+			expect( api.expressCheckoutECECreateOrder ).not.toHaveBeenCalled();
+			expect( completePayment ).not.toHaveBeenCalled();
+		} );
 
 		test.each( [
 			[
