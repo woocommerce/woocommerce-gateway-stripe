@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Avoid unnecessary order queries when payment method titles are displayed outside of order pages

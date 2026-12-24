@@ -3062,12 +3062,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-express-checkout-element.php
 
 		-
-			message: '#^Call to an undefined method object\:\:get_payment_method_title\(\)\.$#'
-			identifier: method.notFound
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-express-checkout-element.php
-
-		-
 			message: '#^Callback expects 1 parameter, \$accepted_args is set to 3\.$#'
 			identifier: arguments.count
 			count: 2
@@ -6736,12 +6730,6 @@ parameters:
 		-
 			message: '#^Access to an undefined property object\:\:\$link\.$#'
 			identifier: property.notFound
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-link.php
-
-		-
-			message: '#^Call to an undefined method object\:\:get_payment_method_title\(\)\.$#'
-			identifier: method.notFound
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-link.php
 

@@ -48,4 +48,31 @@ class WC_Stripe_Woo_Compat_Utils {
 	public static function is_custom_orders_table_enabled() {
 		return class_exists( 'Automattic\WooCommerce\Utilities\OrderUtil' ) && OrderUtil::custom_orders_table_usage_is_enabled();
 	}
+
+	/**
+	 * Gets the order that the current screen is about.
+	 *
+	 * Uses the global order when WooCommerce has set it. Otherwise falls back to the global post,
+	 * which holds the order when orders are stored as posts.
+	 *
+	 * @since x.x.x
+	 *
+	 * @return WC_Order|null The order, or null if the globals do not hold one.
+	 */
+	public static function get_current_order(): ?WC_Order {
+		global $theorder, $post;
+
+		if ( $theorder instanceof WC_Order ) {
+			return $theorder;
+		}
+
+		// On most pages the global post is not an order. Looking it up anyway would query the orders table for nothing.
+		if ( ! $post instanceof WP_Post || ! in_array( $post->post_type, wc_get_order_types(), true ) ) {
+			return null;
+		}
+
+		$order = wc_get_order( $post->ID );
+
+		return $order instanceof WC_Order ? $order : null;
+	}
 }
