@@ -10360,7 +10360,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 			$this->assertSame( $expect_upe_classic_script_is_enqueued, wp_script_is( 'wc-stripe-upe-classic', 'enqueued' ) );
 		} finally {
-			$GLOBALS['wp_actions'] = $original_actions; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restore the render signals.
+			$GLOBALS['wp_actions'] = $original_actions; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restore the original hooks.
 			remove_filter( 'woocommerce_is_checkout', '__return_true' );
 			$this->clean_up_scripts( [ 'stripe', 'wc-stripe-upe-classic', 'wc-stripe-checkout-settings' ], [ 'stripelink_styles', 'wc-stripe-upe-classic' ] );
 		}
