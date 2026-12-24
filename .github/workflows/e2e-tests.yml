@@ -19,17 +19,28 @@ jobs:
       code: ${{ steps.detect.outputs.code }}
       secrets-available: ${{ steps.secrets.outputs.available }}
     steps:
-      # Every e2e job needs these secrets, and some PRs (such as those from forks) don't
-      # receive them. Job-level conditions can't read secrets, so expose the result as an output.
+      # Every e2e job needs these secrets.
+      # When we are on a fork, the secrets are not available, so we skip the e2e jobs with a warning.
+      # When we are in the main repo, missing secrets are a problem, so we fail the job.
       - name: Check for e2e secrets
         id: secrets
         env:
           HAS_E2E_SECRETS: ${{ secrets.E2E_GH_TOKEN != '' && secrets.E2E_STRIPE_PUBLISHABLE_KEY != '' && secrets.E2E_STRIPE_SECRET_KEY != '' }}
+          # The second check covers PRs opened within a fork, where the head and base repos match.
+          IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository || github.event.repository.fork }}
         run: |
           echo "available=$HAS_E2E_SECRETS" >> "$GITHUB_OUTPUT"
-          if [ "$HAS_E2E_SECRETS" != "true" ]; then
-            echo "::warning title=E2E tests skipped::The E2E tests did not run because this workflow run does not have access to the required secrets."
+          if [ "$HAS_E2E_SECRETS" = "true" ]; then
+            exit 0
           fi
+
+          if [ "$IS_FORK" = "true" ]; then
+            echo "::warning title=E2E tests skipped::The E2E tests did not run because workflow runs from forks do not have access to the required secrets."
+            exit 0
+          fi
+
+          echo "::error title=E2E secrets missing::The E2E tests cannot run because one or more required secrets are unavailable: E2E_GH_TOKEN, E2E_STRIPE_PUBLISHABLE_KEY, E2E_STRIPE_SECRET_KEY."
+          exit 1
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: detect
