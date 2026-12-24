@@ -837,6 +837,7 @@ class WC_Stripe_API {
 		if ( version_compare( WC_Subscriptions::$version, '4.0.0', '<' )
 			&& method_exists( 'WC_Subscriptions', 'is_duplicate_site' )
 		) {
+			// @phpstan-ignore staticMethod.notFound (Only exists in Subscriptions < 4.0.0, which is older than the available stubs.)
 			return WC_Subscriptions::is_duplicate_site();
 		}
 

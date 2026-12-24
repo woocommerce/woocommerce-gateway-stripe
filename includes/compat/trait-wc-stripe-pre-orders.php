@@ -122,7 +122,8 @@ trait WC_Stripe_Pre_Orders_Trait {
 		if ( ! $this->is_pre_orders_enabled() || ! class_exists( 'WC_Pre_Orders_Order' ) ) {
 			return false;
 		}
-		return WC_Pre_Orders_Order::get_pre_order_product( $order_id );
+		$product = WC_Pre_Orders_Order::get_pre_order_product( $order_id );
+		return is_object( $product ) ? $product : null;
 	}
 
 	/**

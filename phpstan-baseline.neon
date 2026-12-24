@@ -553,12 +553,6 @@ parameters:
 			path: includes/abstracts/abstract-wc-stripe-payment-gateway.php
 
 		-
-			message: '#^Method WC_Stripe_Payment_Gateway\:\:get_pre_order_product_from_order\(\) should return object\|null but returns bool\|object\.$#'
-			identifier: return.type
-			count: 1
-			path: includes/abstracts/abstract-wc-stripe-payment-gateway.php
-
-		-
 			message: '#^Method WC_Stripe_Payment_Gateway\:\:get_pre_order_product_from_order\(\) should return object\|null but returns false\.$#'
 			identifier: return.type
 			count: 1
@@ -919,18 +913,6 @@ parameters:
 			path: includes/abstracts/abstract-wc-stripe-payment-gateway.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/abstracts/abstract-wc-stripe-payment-gateway.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/abstracts/abstract-wc-stripe-payment-gateway.php
-
-		-
 			message: '#^Parameter \#1 \$token_id of static method WC_Payment_Tokens\:\:get\(\) expects int, array\|string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -968,12 +950,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#2 \$payment_method_object of method WC_Stripe_Payment_Gateway\:\:handle_upe_add_payment_method_success\(\) expects stdClass, object given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/abstracts/abstract-wc-stripe-payment-gateway.php
-
-		-
-			message: '#^Parameter \#2 \$product_id of function wcs_user_has_subscription expects int, string given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/abstracts/abstract-wc-stripe-payment-gateway.php
@@ -1171,12 +1147,6 @@ parameters:
 			path: includes/admin/class-wc-stripe-privacy.php
 
 		-
-			message: '#^Cannot call method has_status\(\) on WC_Subscription\|false\.$#'
-			identifier: method.nonObject
-			count: 1
-			path: includes/admin/class-wc-stripe-privacy.php
-
-		-
 			message: '#^Method WC_Stripe_Privacy\:\:get_stripe_orders\(\) should return array but returns array\<WC_Order\>\|stdClass\.$#'
 			identifier: return.type
 			count: 1
@@ -1186,30 +1156,6 @@ parameters:
 			message: '#^Parameter \#1 \$created_date of method WC_Stripe_Privacy\:\:is_retention_expired\(\) expects string, int given\.$#'
 			identifier: argument.type
 			count: 2
-			path: includes/admin/class-wc-stripe-privacy.php
-
-		-
-			message: '#^Parameter \#1 \$order of method WC_Stripe_Order_Helper\:\:delete_stripe_customer_id\(\) expects WC_Order\|null, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/admin/class-wc-stripe-privacy.php
-
-		-
-			message: '#^Parameter \#1 \$order of method WC_Stripe_Order_Helper\:\:delete_stripe_refund_id\(\) expects WC_Order\|null, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/admin/class-wc-stripe-privacy.php
-
-		-
-			message: '#^Parameter \#1 \$order of method WC_Stripe_Order_Helper\:\:delete_stripe_source_id\(\) expects WC_Order\|null, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/admin/class-wc-stripe-privacy.php
-
-		-
-			message: '#^Parameter \#1 \$order of method WC_Stripe_Order_Helper\:\:get_stripe_source_id\(\) expects WC_Order\|null, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
 			path: includes/admin/class-wc-stripe-privacy.php
 
 		-
@@ -1325,12 +1271,6 @@ parameters:
 			identifier: assign.propertyType
 			count: 1
 			path: includes/class-wc-stripe-account.php
-
-		-
-			message: '#^Call to an undefined static method WC_Subscriptions\:\:is_duplicate_site\(\)\.$#'
-			identifier: staticMethod.notFound
-			count: 1
-			path: includes/class-wc-stripe-api.php
 
 		-
 			message: '#^Call to function method_exists\(\) with ''WCS_Staging'' and ''is_duplicate_site'' will always evaluate to true\.$#'
@@ -2743,32 +2683,8 @@ parameters:
 			path: includes/compat/class-wc-stripe-email-customer-failed-refund.php
 
 		-
-			message: '#^Cannot call method get_order_number\(\) on WC_Order\|null\.$#'
-			identifier: method.nonObject
-			count: 1
-			path: includes/compat/class-wc-stripe-email-failed-authentication-retry.php
-
-		-
-			message: '#^Parameter \#1 \$object of function wcs_get_objects_property expects WC_Order\|WC_Product, WC_Order\|null given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/compat/class-wc-stripe-email-failed-authentication-retry.php
-
-		-
 			message: '#^Parameter \#1 \$object_or_string of function is_a expects object, WCS_Retry\|null given\.$#'
 			identifier: argument.type
-			count: 1
-			path: includes/compat/class-wc-stripe-email-failed-authentication-retry.php
-
-		-
-			message: '#^Parameter \#1 \$timestamp_gmt of function wcs_get_human_time_diff expects int, string given\.$#'
-			identifier: argument.type
-			count: 2
-			path: includes/compat/class-wc-stripe-email-failed-authentication-retry.php
-
-		-
-			message: '#^Property WC_Email\:\:\$object \(bool\|object\) does not accept WC_Order\|null\.$#'
-			identifier: assign.propertyType
 			count: 1
 			path: includes/compat/class-wc-stripe-email-failed-authentication-retry.php
 
@@ -2831,12 +2747,6 @@ parameters:
 			identifier: method.nonObject
 			count: 1
 			path: includes/compat/class-wc-stripe-email-failed-refund.php
-
-		-
-			message: '#^Parameter \#1 \$object of function wcs_get_objects_property expects WC_Order\|WC_Product, bool\|object given\.$#'
-			identifier: argument.type
-			count: 2
-			path: includes/compat/class-wc-stripe-email-failed-renewal-authentication.php
 
 		-
 			message: '#^Property WC_Stripe_Email_Failed_Authentication\:\:\$original_email \(WC_Email\) in isset\(\) is not nullable\.$#'
@@ -3151,6 +3061,12 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
 
 		-
+			message: '#^Call to an undefined method WC_Product\:\:get_available_variations\(\)\.$#'
+			identifier: method.notFound
+			count: 1
+			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
+
+		-
 			message: '#^Call to an undefined method WC_Product\:\:get_variation_attributes\(\)\.$#'
 			identifier: method.notFound
 			count: 1
@@ -3169,37 +3085,13 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
 
 		-
-			message: '#^Call to an undefined method object\:\:get_id\(\)\.$#'
-			identifier: method.notFound
-			count: 4
-			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
-
-		-
-			message: '#^Call to an undefined method object\:\:get_type\(\)\.$#'
-			identifier: method.notFound
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
-
-		-
 			message: '#^Call to function method_exists\(\) with ''WC_Subscriptions…'' and ''get_recurring…'' will always evaluate to true\.$#'
 			identifier: function.alreadyNarrowedType
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
 
 		-
-			message: '#^Cannot call method get_available_variations\(\) on WC_Product\|null\.$#'
-			identifier: method.nonObject
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
-
-		-
 			message: '#^Cannot call method get_checkout_payment_url\(\) on bool\|WC_Order\|WC_Order_Refund\.$#'
-			identifier: method.nonObject
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
-
-		-
-			message: '#^Cannot call method get_type\(\) on WC_Product\|null\.$#'
 			identifier: method.nonObject
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
@@ -3218,12 +3110,6 @@ parameters:
 
 		-
 			message: '#^Method WC_Stripe_Express_Checkout_Helper\:\:get_pre_order_product_from_cart\(\) should return object\|null but returns false\.$#'
-			identifier: return.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
-
-		-
-			message: '#^Method WC_Stripe_Express_Checkout_Helper\:\:get_pre_order_product_from_order\(\) should return object\|null but returns bool\|object\.$#'
 			identifier: return.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
@@ -3271,31 +3157,7 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
 
 		-
-			message: '#^Parameter \#1 \$product of function wc_get_price_excluding_tax expects WC_Product, object given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
-
-		-
-			message: '#^Parameter \#1 \$product of function wc_get_price_including_tax expects WC_Product, object given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
-
-		-
 			message: '#^Parameter \#1 \$product of method WC_Stripe_Express_Checkout_Helper\:\:is_pre_order_product_charged_upon_release\(\) expects object, object\|null given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
-
-		-
-			message: '#^Parameter \#1 \$product of static method WC_Deposits_Product_Manager\:\:get_deposit_amount\(\) expects int\|WC_Product, object given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
-
-		-
-			message: '#^Parameter \#1 \$product of static method WC_Subscriptions_Product\:\:is_subscription\(\) expects int\|WC_Product, WC_Product\|null given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
@@ -3328,12 +3190,6 @@ parameters:
 			message: '#^Parameter \#2 \$country of method WC_Stripe_Express_Checkout_Helper\:\:get_normalized_state\(\) expects string, array\|string given\.$#'
 			identifier: argument.type
 			count: 2
-			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
-
-		-
-			message: '#^Parameter \#4 \$product_price of static method WC_Deposits_Product_Manager\:\:get_deposit_amount\(\) expects float\|null, float\|string given\.$#'
-			identifier: argument.type
-			count: 1
 			path: includes/payment-methods/class-wc-stripe-express-checkout-helper.php
 
 		-
@@ -4381,18 +4237,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-ach.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-ach.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-ach.php
-
-		-
 			message: '#^Parameter \#1 \$total of static method WC_Stripe_Helper\:\:get_stripe_amount\(\) expects float, string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -4406,12 +4250,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#2 \$payment_method_object of method WC_Stripe_UPE_Payment_Method_ACH\:\:handle_upe_add_payment_method_success\(\) expects stdClass, object given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-ach.php
-
-		-
-			message: '#^Parameter \#2 \$product_id of function wcs_user_has_subscription expects int, string given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-ach.php
@@ -4633,18 +4471,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-acss.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-acss.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-acss.php
-
-		-
 			message: '#^Parameter \#1 \$total of static method WC_Stripe_Helper\:\:get_stripe_amount\(\) expects float, string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -4658,12 +4484,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#2 \$payment_method_object of method WC_Stripe_UPE_Payment_Method_ACSS\:\:handle_upe_add_payment_method_success\(\) expects stdClass, object given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-acss.php
-
-		-
-			message: '#^Parameter \#2 \$product_id of function wcs_user_has_subscription expects int, string given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-acss.php
@@ -4891,18 +4711,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-amazon-pay.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-amazon-pay.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-amazon-pay.php
-
-		-
 			message: '#^Parameter \#1 \$total of static method WC_Stripe_Helper\:\:get_stripe_amount\(\) expects float, string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -4916,12 +4724,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#2 \$payment_method_object of method WC_Stripe_UPE_Payment_Method_Amazon_Pay\:\:handle_upe_add_payment_method_success\(\) expects stdClass, object given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-amazon-pay.php
-
-		-
-			message: '#^Parameter \#2 \$product_id of function wcs_user_has_subscription expects int, string given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-amazon-pay.php
@@ -5155,18 +4957,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-bacs-debit.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-bacs-debit.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-bacs-debit.php
-
-		-
 			message: '#^Parameter \#1 \$total of static method WC_Stripe_Helper\:\:get_stripe_amount\(\) expects float, string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -5180,12 +4970,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#2 \$payment_method_object of method WC_Stripe_UPE_Payment_Method_Bacs_Debit\:\:handle_upe_add_payment_method_success\(\) expects stdClass, object given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-bacs-debit.php
-
-		-
-			message: '#^Parameter \#2 \$product_id of function wcs_user_has_subscription expects int, string given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-bacs-debit.php
@@ -5401,18 +5185,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-bancontact.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-bancontact.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-bancontact.php
-
-		-
 			message: '#^Parameter \#1 \$total of static method WC_Stripe_Helper\:\:get_stripe_amount\(\) expects float, string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -5426,12 +5198,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#2 \$payment_method_object of method WC_Stripe_UPE_Payment_Method_Bancontact\:\:handle_upe_add_payment_method_success\(\) expects stdClass, object given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-bancontact.php
-
-		-
-			message: '#^Parameter \#2 \$product_id of function wcs_user_has_subscription expects int, string given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-bancontact.php
@@ -5653,18 +5419,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-becs-debit.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-becs-debit.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-becs-debit.php
-
-		-
 			message: '#^Parameter \#1 \$total of static method WC_Stripe_Helper\:\:get_stripe_amount\(\) expects float, string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -5678,12 +5432,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#2 \$payment_method_object of method WC_Stripe_UPE_Payment_Method_Becs_Debit\:\:handle_upe_add_payment_method_success\(\) expects stdClass, object given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-becs-debit.php
-
-		-
-			message: '#^Parameter \#2 \$product_id of function wcs_user_has_subscription expects int, string given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-becs-debit.php
@@ -5923,18 +5671,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-cash-app-pay.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-cash-app-pay.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-cash-app-pay.php
-
-		-
 			message: '#^Parameter \#1 \$total of static method WC_Stripe_Helper\:\:get_stripe_amount\(\) expects float, string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -5948,12 +5684,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#2 \$payment_method_object of method WC_Stripe_UPE_Payment_Method_Cash_App_Pay\:\:handle_upe_add_payment_method_success\(\) expects stdClass, object given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-cash-app-pay.php
-
-		-
-			message: '#^Parameter \#2 \$product_id of function wcs_user_has_subscription expects int, string given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-cash-app-pay.php
@@ -6175,18 +5905,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-cc.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-cc.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-cc.php
-
-		-
 			message: '#^Parameter \#1 \$total of static method WC_Stripe_Helper\:\:get_stripe_amount\(\) expects float, string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -6212,12 +5930,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#2 \$payment_method_object of method WC_Stripe_UPE_Payment_Method_CC\:\:handle_upe_add_payment_method_success\(\) expects stdClass, object given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-cc.php
-
-		-
-			message: '#^Parameter \#2 \$product_id of function wcs_user_has_subscription expects int, string given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-cc.php
@@ -6439,18 +6151,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-ideal.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-ideal.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-ideal.php
-
-		-
 			message: '#^Parameter \#1 \$total of static method WC_Stripe_Helper\:\:get_stripe_amount\(\) expects float, string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -6464,12 +6164,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#2 \$payment_method_object of method WC_Stripe_UPE_Payment_Method_Ideal\:\:handle_upe_add_payment_method_success\(\) expects stdClass, object given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-ideal.php
-
-		-
-			message: '#^Parameter \#2 \$product_id of function wcs_user_has_subscription expects int, string given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-ideal.php
@@ -6685,18 +6379,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-klarna.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-klarna.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-klarna.php
-
-		-
 			message: '#^Parameter \#1 \$total of static method WC_Stripe_Helper\:\:get_stripe_amount\(\) expects float, string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -6710,12 +6392,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#2 \$payment_method_object of method WC_Stripe_UPE_Payment_Method_Klarna\:\:handle_upe_add_payment_method_success\(\) expects stdClass, object given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-klarna.php
-
-		-
-			message: '#^Parameter \#2 \$product_id of function wcs_user_has_subscription expects int, string given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-klarna.php
@@ -6997,18 +6673,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-oc.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-oc.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-oc.php
-
-		-
 			message: '#^Parameter \#1 \$total of static method WC_Stripe_Helper\:\:get_stripe_amount\(\) expects float, string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -7022,12 +6686,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#2 \$payment_method_object of method WC_Stripe_UPE_Payment_Method_OC\:\:handle_upe_add_payment_method_success\(\) expects stdClass, object given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-oc.php
-
-		-
-			message: '#^Parameter \#2 \$product_id of function wcs_user_has_subscription expects int, string given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-oc.php
@@ -7261,18 +6919,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-sepa.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-sepa.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-sepa.php
-
-		-
 			message: '#^Parameter \#1 \$total of static method WC_Stripe_Helper\:\:get_stripe_amount\(\) expects float, string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -7286,12 +6932,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#2 \$payment_method_object of method WC_Stripe_UPE_Payment_Method_Sepa\:\:handle_upe_add_payment_method_success\(\) expects stdClass, object given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-sepa.php
-
-		-
-			message: '#^Parameter \#2 \$product_id of function wcs_user_has_subscription expects int, string given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-sepa.php
@@ -7507,18 +7147,6 @@ parameters:
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-sofort.php
 
 		-
-			message: '#^Parameter \#1 \$subscription of function wcs_get_early_renewal_url expects int\|WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-sofort.php
-
-		-
-			message: '#^Parameter \#1 \$subscription of function wcs_update_dates_after_early_renewal expects WC_Subscription, WC_Subscription\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-sofort.php
-
-		-
 			message: '#^Parameter \#1 \$total of static method WC_Stripe_Helper\:\:get_stripe_amount\(\) expects float, string given\.$#'
 			identifier: argument.type
 			count: 1
@@ -7532,12 +7160,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#2 \$payment_method_object of method WC_Stripe_UPE_Payment_Method_Sofort\:\:handle_upe_add_payment_method_success\(\) expects stdClass, object given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method-sofort.php
-
-		-
-			message: '#^Parameter \#2 \$product_id of function wcs_user_has_subscription expects int, string given\.$#'
 			identifier: argument.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method-sofort.php
@@ -7604,12 +7226,6 @@ parameters:
 
 		-
 			message: '#^Method WC_Stripe_UPE_Payment_Method\:\:get_pre_order_product_from_cart\(\) should return object\|null but returns false\.$#'
-			identifier: return.type
-			count: 1
-			path: includes/payment-methods/class-wc-stripe-upe-payment-method.php
-
-		-
-			message: '#^Method WC_Stripe_UPE_Payment_Method\:\:get_pre_order_product_from_order\(\) should return object\|null but returns bool\|object\.$#'
 			identifier: return.type
 			count: 1
 			path: includes/payment-methods/class-wc-stripe-upe-payment-method.php

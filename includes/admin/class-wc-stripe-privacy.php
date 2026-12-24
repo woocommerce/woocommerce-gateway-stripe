@@ -351,6 +351,11 @@ class WC_Stripe_Privacy extends WC_Abstract_Privacy {
 
 		$subscription = current( wcs_get_subscriptions_for_order( $order->get_id() ) );
 
+		// An order can still be flagged as a subscription order after its subscription has been deleted.
+		if ( ! $subscription instanceof WC_Subscription ) {
+			return [ false, false, [] ];
+		}
+
 		$order_helper     = WC_Stripe_Order_Helper::get_instance();
 		$stripe_source_id = $order_helper->get_stripe_source_id( $subscription );
 

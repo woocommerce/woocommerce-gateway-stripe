@@ -61,7 +61,7 @@ class WC_Stripe_Email_Failed_Authentication_Retry extends WC_Email_Failed_Order 
 		}
 
 		return ( is_a( $this->retry, 'WCS_Retry' ) && method_exists( $this->retry, 'get_time' ) )
-			? wcs_get_human_time_diff( $this->retry->get_time() )
+			? wcs_get_human_time_diff( (int) $this->retry->get_time() )
 			: '';
 	}
 
@@ -96,12 +96,20 @@ class WC_Stripe_Email_Failed_Authentication_Retry extends WC_Email_Failed_Order 
 	 * @return void
 	 */
 	public function trigger( $order_id, $order = null ) {
+		if ( ! $order instanceof WC_Order ) {
+			$order = wc_get_order( $order_id );
+		}
+
+		if ( ! $order instanceof WC_Order ) {
+			return;
+		}
+
 		$this->object = $order;
 
 		$this->find['retry-time'] = '{retry_time}';
 		if ( class_exists( 'WCS_Retry_Manager' ) && function_exists( 'wcs_get_human_time_diff' ) ) {
-			$this->retry                 = function_exists( 'wcs_get_objects_property' ) ? WCS_Retry_Manager::store()->get_last_retry_for_order( wcs_get_objects_property( $order, 'id' ) ) : null;
-			$this->replace['retry-time'] = null !== $this->retry ? wcs_get_human_time_diff( $this->retry->get_time() ) : '';
+			$this->retry                 = WCS_Retry_Manager::store()->get_last_retry_for_order( $order->get_id() );
+			$this->replace['retry-time'] = null !== $this->retry ? wcs_get_human_time_diff( (int) $this->retry->get_time() ) : '';
 		} else {
 			WC_Stripe_Logger::warning( 'WCS_Retry_Manager class or does not exist. Not able to send admnin email about customer notification for authentication required for renewal payment.' );
 			return;

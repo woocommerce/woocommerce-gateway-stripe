@@ -277,9 +277,9 @@ class WC_Stripe_Express_Checkout_Helper {
 	/**
 	 * Gets the product total price.
 	 *
-	 * @param object    $product         WC_Product_* object.
-	 * @param bool|null $is_deposit      Whether this is a deposit.
-	 * @param int       $deposit_plan_id Deposit plan ID.
+	 * @param WC_Product $product         Product object.
+	 * @param bool|null  $is_deposit      Whether this is a deposit.
+	 * @param int        $deposit_plan_id Deposit plan ID.
 	 *
 	 * @return float Total price.
 	 */
@@ -307,7 +307,7 @@ class WC_Stripe_Express_Checkout_Helper {
 
 				// Ensure the selected plan is available for the product.
 				if ( 0 === $deposit_plan_id || in_array( $deposit_plan_id, $available_plan_ids, true ) ) {
-					$product_price = WC_Deposits_Product_Manager::get_deposit_amount( $product, $deposit_plan_id, 'display', $product_price );
+					$product_price = WC_Deposits_Product_Manager::get_deposit_amount( $product, $deposit_plan_id, 'display', (float) $product_price );
 				}
 			}
 		}
@@ -661,7 +661,7 @@ class WC_Stripe_Express_Checkout_Helper {
 	 * @return boolean
 	 */
 	public function is_invalid_subscription_product( $product, $is_product_page_request = false ) {
-		if ( ! class_exists( 'WC_Subscriptions_Product' ) || ! class_exists( 'WC_Subscriptions_Synchroniser' ) || ! WC_Subscriptions_Product::is_subscription( $product ) ) {
+		if ( ! $product || ! class_exists( 'WC_Subscriptions_Product' ) || ! class_exists( 'WC_Subscriptions_Synchroniser' ) || ! WC_Subscriptions_Product::is_subscription( $product ) ) {
 			return false;
 		}
 
