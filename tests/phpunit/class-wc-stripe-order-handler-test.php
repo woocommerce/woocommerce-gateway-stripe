@@ -764,6 +764,117 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verifies that manual capture sends the amount converted with the order currency rather than the store currency.
+	 *
+	 * @dataProvider provide_manual_capture_currency_cases
+	 *
+	 * @param string $store_currency Store currency code.
+	 * @param string $order_currency Order currency code.
+	 * @param float  $order_total    Order total.
+	 * @param int    $expected       Expected amount in the order currency's smallest unit.
+	 * @param bool   $use_intent     Whether to capture a PaymentIntent (true) or fall back to a Charge (false).
+	 */
+	public function test_capture_payment_uses_order_currency( string $store_currency, string $order_currency, float $order_total, int $expected, bool $use_intent ) {
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );
+		$order->set_currency( $order_currency );
+		$order->set_total( $order_total );
+		$order->set_transaction_id( 'ch_test_capture_currency' );
+		WC_Stripe_Order_Helper::get_instance()->set_stripe_charge_captured( $order, false );
+		$order->save();
+		$order = wc_get_order( $order->get_id() );
+
+		$currency_filter = static function () use ( $store_currency ) {
+			return $store_currency;
+		};
+		add_filter( 'woocommerce_currency', $currency_filter );
+
+		$captured_bodies = new ArrayObject();
+		$endpoint        = $use_intent
+			? WC_Stripe_API::ENDPOINT . 'payment_intents/pi_test_capture_currency/capture'
+			: WC_Stripe_API::ENDPOINT . 'charges/ch_test_capture_currency/capture';
+		$responses       = $use_intent
+			? [
+				'POST ' . $endpoint => $this->make_stripe_response(
+					200,
+					[
+						'id'      => 'pi_test_capture_currency',
+						'object'  => 'payment_intent',
+						'status'  => WC_Stripe_Intent_Status::SUCCEEDED,
+						'charges' => [
+							'data' => [
+								[
+									'id'       => 'ch_test_capture_currency',
+									'captured' => true,
+								],
+							],
+						],
+					]
+				),
+			]
+			: [
+				'GET ' . WC_Stripe_API::ENDPOINT . 'charges/ch_test_capture_currency' => $this->make_stripe_response(
+					200,
+					[
+						'id'       => 'ch_test_capture_currency',
+						'captured' => false,
+					]
+				),
+				'POST ' . $endpoint => $this->make_stripe_response(
+					200,
+					[
+						'id'       => 'ch_test_capture_currency',
+						'captured' => true,
+					]
+				),
+			];
+
+		$this->order_handler
+			->expects( $this->once() )
+			->method( 'get_intent_from_order' )
+			->willReturn(
+				$use_intent
+					? (object) [
+						'id'     => 'pi_test_capture_currency',
+						'status' => WC_Stripe_Intent_Status::REQUIRES_CAPTURE,
+					]
+					: false
+			);
+
+		$this->stripe_request_mock = function ( $preempt, $request_args, $url ) use ( $responses, $captured_bodies ) {
+			$request = ( $request_args['method'] ?? '' ) . ' ' . $url;
+			if ( isset( $request_args['body'] ) ) {
+				$captured_bodies[ $request ] = $request_args['body'];
+			}
+
+			return $responses[ $request ] ?? new WP_Error( 'http_request_failed', $request );
+		};
+		add_filter( 'pre_http_request', $this->stripe_request_mock, 10, 3 );
+
+		try {
+			$this->order_handler->capture_payment( $order );
+		} finally {
+			remove_filter( 'woocommerce_currency', $currency_filter );
+			$this->restore_stripe_requests();
+		}
+
+		$this->assertArrayHasKey( 'POST ' . $endpoint, $captured_bodies->getArrayCopy() );
+		$this->assertSame( $expected, $captured_bodies[ 'POST ' . $endpoint ]['amount'] );
+	}
+
+	/**
+	 * @return array<string, array{0: string, 1: string, 2: float, 3: int, 4: bool}>
+	 */
+	public function provide_manual_capture_currency_cases(): array {
+		return [
+			'intent: EUR order on JPY store' => [ 'JPY', 'EUR', 50.00, 5000, true ],
+			'charge: EUR order on JPY store' => [ 'JPY', 'EUR', 50.00, 5000, false ],
+			'intent: JPY order on USD store' => [ 'USD', 'JPY', 5000.0, 5000, true ],
+			'charge: JPY order on USD store' => [ 'USD', 'JPY', 5000.0, 5000, false ],
+		];
+	}
+
+	/**
 	 * Creates a pending Stripe order linked only to a Checkout Session, as the order is before its webhook arrives.
 	 *
 	 * @return WC_Order
