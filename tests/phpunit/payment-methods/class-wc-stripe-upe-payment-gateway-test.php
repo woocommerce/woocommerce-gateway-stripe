@@ -8024,11 +8024,14 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 				'type'           => 'card_error',
 				'code'           => 'card_declined',
 				'message'        => 'Your card was declined.',
-				'payment_intent' => (object) [
-					'id'              => 'pi_declined_private',
-					'status'          => WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD,
-					'billing_details' => (object) [ 'email' => 'private@example.com' ],
-				],
+				'payment_intent' => (object) wp_parse_args(
+					[
+						'id'              => 'pi_declined_private',
+						'status'          => WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD,
+						'billing_details' => (object) [ 'email' => 'private@example.com' ],
+					],
+					self::MOCK_CARD_PAYMENT_INTENT_TEMPLATE
+				),
 			],
 		];
 
