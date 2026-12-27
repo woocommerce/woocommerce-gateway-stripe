@@ -8013,6 +8013,54 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
+	 * A payment intent error must not log the raw Stripe object, which can include the
+	 * customer's billing details. The message names the intent id and status only.
+	 */
+	public function test_process_payment_intent_error_message_omits_raw_intent() {
+		$order = WC_Helper_Order::create_order();
+
+		$failed_intent = (object) [
+			'error' => (object) [
+				'type'           => 'card_error',
+				'code'           => 'card_declined',
+				'message'        => 'Your card was declined.',
+				'payment_intent' => (object) [
+					'id'              => 'pi_declined_private',
+					'status'          => WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD,
+					'billing_details' => (object) [ 'email' => 'private@example.com' ],
+				],
+			],
+		];
+
+		$this->mock_gateway->method( 'get_intent_from_order' )->willReturn( null );
+		$this->mock_gateway->intent_controller
+			->expects( $this->once() )
+			->method( 'create_and_confirm_payment_intent' )
+			->willReturn( $failed_intent );
+
+		$payment_information = [
+			'payment_method_types'      => [ WC_Stripe_Payment_Methods::CARD ],
+			'automatic_payment_methods' => true,
+			'order'                     => $order,
+		];
+
+		$method = new ReflectionMethod( WC_Stripe_UPE_Payment_Gateway::class, 'process_payment_intent_for_order' );
+		$method->setAccessible( true );
+
+		$exception = null;
+		try {
+			$method->invoke( $this->mock_gateway, $order, $payment_information );
+		} catch ( WC_Stripe_Exception $e ) {
+			$exception = $e;
+		}
+
+		$this->assertInstanceOf( WC_Stripe_Exception::class, $exception );
+		$this->assertStringContainsString( 'pi_declined_private', $exception->getMessage() );
+		$this->assertStringContainsString( WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD, $exception->getMessage() );
+		$this->assertStringNotContainsString( 'private@example.com', $exception->getMessage() );
+	}
+
+	/**
 	 * Control for the test above: the same declined intent without Dynamic Payment Methods is still
 	 * reused, so `automatic_payment_methods.enabled` is what blocks the reuse, not the fixture's shape.
 	 */
