@@ -4908,6 +4908,95 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * A Stripe Dashboard refund in a three-decimal currency is recorded with the
+	 * currency's 1000 minor units, not divided by 100.
+	 */
+	public function test_process_webhook_refund_records_three_decimal_currency_amount() {
+		$order = WC_Helper_Order::create_order();
+		$order->set_currency( 'KWD' );
+		$order->set_total( 100 );
+		$order->set_payment_method( 'stripe' );
+		$order->set_status( OrderStatus::PROCESSING );
+		$order->set_transaction_id( 'ch_kwd' );
+		WC_Stripe_Order_Helper::get_instance()->set_stripe_charge_captured( $order, true );
+		$order->save();
+		$order_id = $order->get_id();
+
+		$notification = (object) [
+			'data' => (object) [
+				'object' => (object) [
+					'id'              => 'ch_kwd',
+					'object'          => 'charge',
+					'captured'        => true,
+					'amount'          => 100000,
+					'amount_refunded' => 5000,
+					'currency'        => 'kwd',
+					'refunds'         => (object) [
+						'data' => [
+							(object) [
+								'id'     => 're_kwd',
+								'amount' => 5000,
+							],
+						],
+					],
+				],
+			],
+		];
+
+		$this->mock_webhook_handler->process_webhook_refund( $notification );
+
+		$refunds = wc_get_order( $order_id )->get_refunds();
+		$this->assertCount( 1, $refunds );
+		$this->assertSame( '5.000', wc_format_decimal( $refunds[0]->get_amount(), 3 ) );
+	}
+
+	/**
+	 * Refund and remaining-charge amounts honor zero-, two- and three-decimal currencies.
+	 *
+	 * @dataProvider provide_refund_amount_currencies
+	 *
+	 * @param string $currency           Stripe charge currency.
+	 * @param int    $charge_amount      Charge amount in Stripe minor units.
+	 * @param int    $refund_amount      Refund amount in Stripe minor units.
+	 * @param float  $expected_refund    Expected refund amount.
+	 * @param float  $expected_remaining Expected remaining amount.
+	 */
+	public function test_get_refund_amount_uses_currency_decimal_places( $currency, $charge_amount, $refund_amount, $expected_refund, $expected_remaining ) {
+		$notification = (object) [
+			'data' => (object) [
+				'object' => (object) [
+					'id'              => 'ch_currency',
+					'amount'          => $charge_amount,
+					'amount_refunded' => $refund_amount,
+					'currency'        => $currency,
+					'refunds'         => (object) [
+						'data' => [
+							(object) [
+								'id'     => 're_currency',
+								'amount' => $refund_amount,
+							],
+						],
+					],
+				],
+			],
+		];
+
+		$this->assertSame( $expected_refund, $this->mock_webhook_handler->get_refund_amount( $notification ) );
+		$this->assertSame( $expected_remaining, $this->mock_webhook_handler->get_partial_amount_to_charge( $notification ) );
+	}
+
+	/**
+	 * @return array<string, array{0: string, 1: int, 2: int, 3: float, 4: float}>
+	 */
+	public function provide_refund_amount_currencies(): array {
+		return [
+			'two-decimal currency'   => [ 'usd', 10000, 1500, 15.0, 85.0 ],
+			'zero-decimal currency'  => [ 'jpy', 10000, 1500, 1500.0, 8500.0 ],
+			'three-decimal currency' => [ 'kwd', 100000, 5000, 5.0, 95.0 ],
+		];
+	}
+
+	/**
 	 * Tests for `process_webhook_refund_updated`.
 	 *
 	 * @param string $notification_status The notification status.
