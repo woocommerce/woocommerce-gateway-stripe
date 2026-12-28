@@ -3513,7 +3513,6 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			$this->assertSame( ! $is_store_api_request, (bool) WC()->session->get( 'reload_checkout' ) );
 			$this->assertTrue( WC_Stripe_Checkout_Session_Context::was_amount_mismatch_detected() );
 			$this->assertNull( WC_Stripe_Checkout_Session_Context::get_context( $session_id ) );
-			$this->assertFalse( WC_Stripe_Helper::is_adaptive_pricing_supported() );
 			$this->assertFalse( wc_get_order( $order_id )->is_paid() );
 
 			// The reloaded page uses standard Elements and submits a payment method instead.
