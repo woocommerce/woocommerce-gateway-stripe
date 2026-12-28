@@ -8058,9 +8058,13 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		}
 
 		$this->assertInstanceOf( WC_Stripe_Exception::class, $exception );
-		$this->assertStringContainsString( 'pi_declined_private', $exception->getMessage() );
-		$this->assertStringContainsString( WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD, $exception->getMessage() );
-		$this->assertStringNotContainsString( 'private@example.com', $exception->getMessage() );
+		$this->assertSame(
+			sprintf(
+				'PaymentIntent error. ID: pi_declined_private, status: %s.',
+				WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD
+			),
+			$exception->getMessage()
+		);
 	}
 
 	/**
