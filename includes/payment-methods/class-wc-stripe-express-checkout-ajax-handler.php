@@ -40,6 +40,7 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 		add_action( 'wc_ajax_wc_stripe_get_selected_product_data', [ $this, 'ajax_get_selected_product_data' ] );
 		add_action( 'wc_ajax_wc_stripe_clear_cart', [ $this, 'ajax_clear_cart' ] );
 		add_action( 'wc_ajax_wc_stripe_log_errors', [ $this, 'ajax_log_errors' ] );
+		add_action( 'wc_ajax_wc_stripe_get_express_checkout_nonces', [ $this, 'ajax_get_express_checkout_nonces' ] );
 		add_filter( 'woocommerce_get_country_locale', [ $this, 'modify_country_locale_for_express_checkout' ], 20 );
 		add_filter( 'rest_pre_dispatch', [ $this, 'tokenized_cart_store_api_address_normalization' ], 10, 3 );
 	}
@@ -52,6 +53,9 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 	 * postcode. We normalize the state, and on the `update-customer` route also
 	 * normalize the postcode and relax its validation so shipping zones resolve.
 	 * `select-shipping-rate` needs neither: the location is already set by then.
+	 *
+	 * `update-customer` also runs the address filter, as the client does through
+	 * ajax_normalize_address() before the checkout routes.
 	 *
 	 * @param mixed                                  $response Returned unchanged.
 	 * @param \WP_REST_Server                        $server   Server instance.
@@ -82,7 +86,13 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 			return $response;
 		}
 
+		$original_data = $data;
+
 		$data = $this->express_checkout_helper->normalize_state( $data );
+
+		if ( $is_update_customer_route ) {
+			$data = $this->filter_shipping_rate_lookup_addresses( $data, $original_data );
+		}
 
 		foreach ( $data as $key => $address ) {
 			// Pad redacted UK/CA postcodes on update-customer so shipping zones still match.
@@ -97,6 +107,33 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 		}
 
 		return $response;
+	}
+
+	/**
+	 * Runs the address filter on a shipping rate lookup, so the wallet shows rates
+	 * for the address the order is created with. Only string fields of the addresses
+	 * sent are applied, since the Store API rejects the request otherwise.
+	 *
+	 * @param array<string, array<string, mixed>> $normalized_data Addresses after state normalization.
+	 * @param array<string, array<string, mixed>> $data            Addresses as sent by the client.
+	 *
+	 * @return array<string, array<string, mixed>>
+	 */
+	private function filter_shipping_rate_lookup_addresses( array $normalized_data, array $data ): array {
+		/** This filter is documented in WC_Stripe_Express_Checkout_Ajax_Handler::ajax_normalize_address(). */
+		$filtered_data = apply_filters( 'wc_stripe_express_checkout_normalize_address', $normalized_data, $data );
+
+		if ( ! is_array( $filtered_data ) ) {
+			return $normalized_data;
+		}
+
+		foreach ( $normalized_data as $key => $address ) {
+			if ( isset( $filtered_data[ $key ] ) && is_array( $filtered_data[ $key ] ) ) {
+				$normalized_data[ $key ] = array_merge( $address, array_filter( $filtered_data[ $key ], 'is_string' ) );
+			}
+		}
+
+		return $normalized_data;
 	}
 
 	/**
@@ -122,6 +159,36 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 		}
 
 		return $valid;
+	}
+
+	/**
+	 * Serves the express checkout nonces on demand, so page caches can't embed
+	 * expired copies. Intentionally has no nonce check of its own: nonces are
+	 * per-session CSRF tokens, not secrets, and cross-origin callers can't
+	 * read the response.
+	 *
+	 * @return void
+	 */
+	public function ajax_get_express_checkout_nonces() {
+		nocache_headers();
+
+		wp_send_json_success(
+			[
+				'shipping'                      => wp_create_nonce( 'wc-stripe-express-checkout-shipping' ),
+				'normalize_address'             => wp_create_nonce( 'wc-stripe-express-checkout-normalize-address' ),
+				'get_cart_details'              => wp_create_nonce( 'wc-stripe-get-cart-details' ),
+				'update_shipping'               => wp_create_nonce( 'wc-stripe-update-shipping-method' ),
+				'add_to_cart'                   => wp_create_nonce( 'wc-stripe-add-to-cart' ),
+				'get_selected_product_data'     => wp_create_nonce( 'wc-stripe-get-selected-product-data' ),
+				'clear_cart'                    => wp_create_nonce( 'wc-stripe-clear-cart' ),
+				'wc_store_api'                  => wp_create_nonce( 'wc_store_api' ),
+				'wc_store_api_express_checkout' => wp_create_nonce( 'wc_store_api_express_checkout' ),
+				// Same meaning as the Store API's `Nonce-Timestamp` response header: the
+				// WooCommerce Blocks nonce middleware keeps whichever nonce is newer, and
+				// without a server time it would fall back to the shopper's clock.
+				'wc_store_api_timestamp'        => time(),
+			]
+		);
 	}
 
 	/**
@@ -152,9 +219,12 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 			],
 		];
 
-		$data['order_data'] += $this->express_checkout_helper->build_display_items();
-
-		wp_send_json( $data );
+		try {
+			$data['order_data'] += $this->express_checkout_helper->build_display_items();
+			wp_send_json( $data );
+		} catch ( WC_Stripe_Exception $e ) {
+			wp_send_json_error( [ 'message' => $e->getLocalizedMessage() ] );
+		}
 	}
 
 
@@ -170,8 +240,6 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 			define( 'WOOCOMMERCE_CART', true );
 		}
 
-		WC()->shipping->reset_shipping();
-
 		try {
 
 			$product_id = isset( $_POST['product_id'] ) ? absint( $_POST['product_id'] ) : 0;
@@ -185,17 +253,41 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 
 			$product = wc_get_product( $product_id );
 
-			if ( ! $product || ! is_a( $product, 'WC_Product' ) ) {
-				/* translators: 1) The product Id */
-				throw new Exception( sprintf( __( 'Product with the ID (%1$s) not found.', 'woocommerce-gateway-stripe' ), $product_id ) );
+			if ( ! $product instanceof WC_Product || ! $this->express_checkout_helper->is_product_available_for_purchase( $product ) ) {
+				throw new Exception( $this->get_product_unavailable_message() );
 			}
 
 			$product_type = $product->get_type();
+			$variation_id = 0;
+			$attributes   = [];
+
+			if ( ( ProductType::VARIABLE === $product_type || 'variable-subscription' === $product_type ) && isset( $_POST['attributes'] ) ) {
+				$attributes = $this->get_posted_variation_attributes();
+
+				$data_store   = WC_Data_Store::load( 'product' );
+				$variation_id = $data_store->find_matching_product_variation( $product, $attributes );
+
+				if ( $variation_id ) {
+					$variation_product = wc_get_product( $variation_id );
+					if ( ! $variation_product instanceof WC_Product || ! $this->express_checkout_helper->is_product_available_for_purchase( $variation_product ) ) {
+						throw new Exception( $this->get_product_unavailable_message() );
+					}
+				}
+			}
+
+			$existing_error_count = count( wc_get_notices( 'error' ) );
+			$passed_validation    = apply_filters( 'woocommerce_add_to_cart_validation', true, $product_id, $qty, $variation_id, $attributes );
+
+			if ( ! $passed_validation ) {
+				throw new Exception( $this->get_cart_error_message( $existing_error_count ) );
+			}
 
 			$booking_ids = [];
 			if ( 'booking' === $product_type ) {
 				$booking_ids = $this->express_checkout_helper->get_booking_ids_from_cart();
 			}
+
+			WC()->shipping->reset_shipping();
 
 			// First empty the cart to prevent wrong calculation.
 			WC()->cart->empty_cart();
@@ -212,15 +304,15 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 			// On the add_to_cart() calls below: $qty can be a float on decimal-quantity stores.
 			// WC_Cart::add_to_cart() accepts fractional quantities at runtime even though its stub types $quantity as int.
 			// The inline PHPStan suppressions below are limited to that stub mismatch.
-			if ( ( ProductType::VARIABLE === $product_type || 'variable-subscription' === $product_type ) && isset( $_POST['attributes'] ) ) {
-				$attributes = wc_clean( wp_unslash( $_POST['attributes'] ) );
-
-				$data_store   = WC_Data_Store::load( 'product' );
-				$variation_id = $data_store->find_matching_product_variation( $product, $attributes );
-
-				WC()->cart->add_to_cart( $product->get_id(), $qty, $variation_id, $attributes ); // @phpstan-ignore argument.type
+			$cart_item_key = false;
+			if ( ProductType::VARIABLE === $product_type || 'variable-subscription' === $product_type ) {
+				$cart_item_key = WC()->cart->add_to_cart( $product->get_id(), $qty, $variation_id, $attributes ); // @phpstan-ignore argument.type
 			} elseif ( in_array( $product_type, $this->express_checkout_helper->supported_product_types(), true ) ) {
-				WC()->cart->add_to_cart( $product->get_id(), $qty ); // @phpstan-ignore argument.type
+				$cart_item_key = WC()->cart->add_to_cart( $product->get_id(), $qty ); // @phpstan-ignore argument.type
+			}
+
+			if ( false === $cart_item_key ) {
+				throw new Exception( $this->get_cart_error_message( $existing_error_count ) );
 			}
 
 			WC()->cart->calculate_totals();
@@ -279,6 +371,12 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 		 * as it can cause issues for express checkout flows. Also ensure that data is correctly sanitized and checked
 		 * as it will be visible to shoppers.
 		 *
+		 * Since 11.0.0 the client merges the returned addresses over the ones it sent, so removing a field
+		 * from an address no longer clears it. Return an empty string to clear a field.
+		 *
+		 * Since 11.3.0 the filter also runs on the shipping rate lookup, which carries only the shipping
+		 * address, redacted by the wallet (no street lines, possibly a truncated postcode).
+		 *
 		 * @since 10.2.0
 		 *
 		 * @param array $normalized_data The normalized address data.
@@ -303,6 +401,10 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 	public function ajax_get_shipping_options() {
 		check_ajax_referer( 'wc-stripe-express-checkout-shipping', 'security' );
 		_deprecated_function( __METHOD__, '10.9.0' );
+
+		if ( ! defined( 'WOOCOMMERCE_CART' ) ) {
+			define( 'WOOCOMMERCE_CART', true );
+		}
 
 		$shipping_address          = filter_input_array(
 			INPUT_POST,
@@ -345,11 +447,13 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 		$product_view_options      = filter_input_array( INPUT_POST, [ 'is_product_page' => FILTER_SANITIZE_SPECIAL_CHARS ] );
 		$should_show_itemized_view = ! isset( $product_view_options['is_product_page'] ) ? true : filter_var( $product_view_options['is_product_page'], FILTER_VALIDATE_BOOLEAN );
 
-		$data           = [];
-		$data          += $this->express_checkout_helper->build_display_items( $should_show_itemized_view );
-		$data['result'] = 'success';
-
-		wp_send_json( $data );
+		try {
+			$data           = $this->express_checkout_helper->build_display_items( $should_show_itemized_view );
+			$data['result'] = 'success';
+			wp_send_json( $data );
+		} catch ( WC_Stripe_Exception $e ) {
+			wp_send_json_error( [ 'message' => $e->getLocalizedMessage() ] );
+		}
 	}
 
 	/**
@@ -382,19 +486,22 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 			$is_deposit      = isset( $_POST['wc_deposit_option'] ) ? 'yes' === sanitize_text_field( wp_unslash( $_POST['wc_deposit_option'] ) ) : null;
 			$deposit_plan_id = isset( $_POST['wc_deposit_payment_plan'] ) ? absint( $_POST['wc_deposit_payment_plan'] ) : 0;
 
-			if ( ! $product || ! is_a( $product, 'WC_Product' ) ) {
-				/* translators: 1) The product Id */
-				throw new Exception( sprintf( __( 'Product with the ID (%1$s) cannot be found.', 'woocommerce-gateway-stripe' ), $product_id ) );
+			if ( ! $product instanceof WC_Product || ! $this->express_checkout_helper->is_product_available_for_purchase( $product ) ) {
+				throw new Exception( $this->get_product_unavailable_message() );
 			}
 
 			if ( in_array( $product->get_type(), [ ProductType::VARIABLE, 'variable-subscription' ], true ) && isset( $_POST['attributes'] ) ) {
-				$attributes = wc_clean( wp_unslash( $_POST['attributes'] ) );
+				$attributes = $this->get_posted_variation_attributes();
 
 				$data_store   = WC_Data_Store::load( 'product' );
 				$variation_id = $data_store->find_matching_product_variation( $product, $attributes );
 
 				if ( ! empty( $variation_id ) ) {
 					$product = wc_get_product( $variation_id );
+
+					if ( ! $product instanceof WC_Product || ! $this->express_checkout_helper->is_product_available_for_purchase( $product ) ) {
+						throw new Exception( $this->get_product_unavailable_message() );
+					}
 				}
 			}
 
@@ -404,6 +511,17 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 
 			// Force quantity to 1 if sold individually and check for existing item in cart.
 			if ( $product->is_sold_individually() ) {
+				/**
+				 * Filters the quantity for sold-individually products in Payment Request add-to-cart previews.
+				 * Deprecated in favor of wc_stripe_express_checkout_add_to_cart_sold_individually_quantity.
+				 *
+				 * @deprecated 10.6.0
+				 *
+				 * @param int|float $quantity     Quantity to add. Defaults to 1, not the requested quantity.
+				 * @param int|float $requested    Requested quantity.
+				 * @param int       $product_id   Product ID.
+				 * @param int|null  $variation_id Variation ID, if any.
+				 */
 				$qty = apply_filters_deprecated(
 					'wc_stripe_payment_request_add_to_cart_sold_individually_quantity',
 					[ 1, $qty, $product_id, $variation_id ],
@@ -448,7 +566,7 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 			// Tax the full line total ($line_total = qty x price + add-ons) like the cart does, and skip
 			// tax entirely for non-taxable products so the preview can't show tax the cart won't charge.
 			$total_tax  = 0;
-			$line_taxes = ( $product instanceof WC_Product && $product->is_taxable() )
+			$line_taxes = $product->is_taxable()
 				? $this->express_checkout_helper->get_taxes_like_cart( $product, $line_total )
 				: [];
 			foreach ( $line_taxes as $tax ) {
@@ -490,21 +608,66 @@ class WC_Stripe_Express_Checkout_Ajax_Handler {
 	}
 
 	/**
-	 * Log errors coming from express checkout elements
+	 * Returns the posted variation attributes with tags stripped.
+	 *
+	 * Not wc_clean(): it strips percent-encoded octets, which blanks the slugs of non-ASCII global attribute terms.
+	 *
+	 * @return array<int|string, mixed>
+	 */
+	private function get_posted_variation_attributes(): array {
+		if ( ! isset( $_POST['attributes'] ) ) {
+			return [];
+		}
+
+		return (array) map_deep( wp_unslash( $_POST['attributes'] ), 'wp_strip_all_tags' );
+	}
+
+	/**
+	 * Return one response for missing and unavailable products so IDs cannot be enumerated.
+	 *
+	 * @return string
+	 */
+	private function get_product_unavailable_message() {
+		return __( 'This product is not available for purchase.', 'woocommerce-gateway-stripe' );
+	}
+
+	/**
+	 * Return the latest WooCommerce validation error for a publicly purchasable product.
+	 *
+	 * Product eligibility is checked before cart validation, so WooCommerce's useful stock
+	 * and extension feedback can be preserved here without exposing non-public product data.
+	 *
+	 * @param int $existing_error_count Number of error notices before validation started.
+	 * @return string
+	 */
+	private function get_cart_error_message( $existing_error_count ) {
+		$error_notices = array_slice( wc_get_notices( 'error' ), $existing_error_count );
+		$last_error    = end( $error_notices );
+
+		if ( is_array( $last_error ) && isset( $last_error['notice'] ) ) {
+			return (string) $last_error['notice'];
+		}
+
+		if ( is_string( $last_error ) ) {
+			return $last_error;
+		}
+
+		return __( 'This product cannot be added to the cart.', 'woocommerce-gateway-stripe' );
+	}
+
+	/**
+	 * Deprecated no-op for the former express checkout error-logging endpoint.
+	 *
+	 * @deprecated 10.9.0 No longer called by the plugin; the endpoint no longer logs anything.
 	 *
 	 * @return void
 	 */
 	public function ajax_log_errors() {
 		check_ajax_referer( 'wc-stripe-log-errors', 'security' );
+		_deprecated_function( __METHOD__, '10.9.0' );
 
-		$errors = isset( $_POST['errors'] ) ? wc_clean( wp_unslash( $_POST['errors'] ) ) : '';
-
-		if ( is_array( $errors ) ) {
-			$errors = wp_json_encode( $errors );
-		}
-
-		WC_Stripe_Logger::error( (string) $errors );
-
+		// No-op: this endpoint is deprecated and nothing in the plugin calls it anymore. Keep the
+		// original empty 200 so any remaining third-party caller is not broken mid-deprecation.
 		exit;
 	}
 	/**

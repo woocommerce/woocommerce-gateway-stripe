@@ -123,12 +123,12 @@ class WC_Stripe_Express_Checkout_Element {
 
 		/**
 		 * Determines whether express checkout orders should process or ignore
-		 * custom, classic checkout fields. Disabled by default.
+		 * custom, classic checkout fields. Enabled by default; return false to opt out.
 		 *
 		 * @since 9.7.0
 		 */
-		if ( apply_filters( 'wc_stripe_express_checkout_enable_classic_checkout_custom_fields', false ) ) {
-			$custom_checkout_fields_support = new WC_Stripe_Express_Checkout_Custom_Fields();
+		if ( apply_filters( 'wc_stripe_express_checkout_enable_classic_checkout_custom_fields', true ) ) {
+			$custom_checkout_fields_support = new WC_Stripe_Express_Checkout_Custom_Fields( $this->express_checkout_helper );
 			$custom_checkout_fields_support->init();
 		}
 	}
@@ -216,27 +216,21 @@ class WC_Stripe_Express_Checkout_Element {
 			'ajax_url'                   => WC_AJAX::get_endpoint( '%%endpoint%%' ),
 			'stripe'                     => [
 				'publishable_key'             => $publishable_key,
-				/**
-				 * This filter is documented in includes/abstracts/abstract-wc-stripe-payment-gateway.php.
-				 */
+				/** This filter is documented in includes/abstracts/abstract-wc-stripe-payment-gateway.php. */
 				'allow_prepaid_card'          => apply_filters( 'wc_stripe_allow_prepaid_card', true ) ? 'yes' : 'no',
 				'locale'                      => WC_Stripe_Helper::convert_wc_locale_to_stripe_locale( get_locale() ),
 				'is_link_enabled'             => $this->express_checkout_helper->is_link_enabled(),
 				'is_express_checkout_enabled' => $this->express_checkout_helper->is_express_checkout_enabled(),
 				'is_amazon_pay_enabled'       => $this->express_checkout_helper->is_amazon_pay_enabled(),
+				// `is_express_checkout_enabled` aggregates all methods, so Apple/Google Pay need their
+				// own flags; per-wallet keys keep the contract stable if the shared setting ever splits.
+				'is_apple_pay_enabled'        => $this->express_checkout_helper->is_apple_google_pay_enabled(),
+				'is_google_pay_enabled'       => $this->express_checkout_helper->is_apple_google_pay_enabled(),
 			],
+			// Every nonce is fetched on demand (see ajax_get_express_checkout_nonces) so
+			// we can work around page caches that have expired values. We still print these
+			// nonces as a fallback that can be used before the nonce (re)fetch completes.
 			'nonce'                      => [
-				'payment'                       => wp_create_nonce( 'wc-stripe-express-checkout' ),
-				'shipping'                      => wp_create_nonce( 'wc-stripe-express-checkout-shipping' ),
-				'normalize_address'             => wp_create_nonce( 'wc-stripe-express-checkout-normalize-address' ),
-				'get_cart_details'              => wp_create_nonce( 'wc-stripe-get-cart-details' ),
-				'update_shipping'               => wp_create_nonce( 'wc-stripe-update-shipping-method' ),
-				'checkout'                      => wp_create_nonce( 'woocommerce-process_checkout' ),
-				'add_to_cart'                   => wp_create_nonce( 'wc-stripe-add-to-cart' ),
-				'get_selected_product_data'     => wp_create_nonce( 'wc-stripe-get-selected-product-data' ),
-				'log_errors'                    => wp_create_nonce( 'wc-stripe-log-errors' ),
-				'clear_cart'                    => wp_create_nonce( 'wc-stripe-clear-cart' ),
-				'pay_for_order'                 => wp_create_nonce( 'wc-stripe-pay-for-order' ),
 				'wc_store_api'                  => wp_create_nonce( 'wc_store_api' ),
 				'wc_store_api_express_checkout' => wp_create_nonce( 'wc_store_api_express_checkout' ),
 			],
@@ -244,6 +238,7 @@ class WC_Stripe_Express_Checkout_Element {
 				'no_prepaid_card'  => __( 'Sorry, we\'re not accepting prepaid cards at this time.', 'woocommerce-gateway-stripe' ),
 				/* translators: Do not translate the [option] placeholder */
 				'unknown_shipping' => __( 'Unknown shipping option "[option]".', 'woocommerce-gateway-stripe' ),
+				'go_to_checkout'   => $this->get_go_to_checkout_notice(),
 			],
 			'checkout'                   => $this->express_checkout_helper->get_checkout_data(),
 			'button'                     => $this->express_checkout_helper->get_button_settings(),
@@ -305,20 +300,40 @@ class WC_Stripe_Express_Checkout_Element {
 		if ( ! wp_script_is( 'wc_stripe_express_checkout', 'registered' ) ) {
 			$this->register_express_checkout_script();
 		}
+
+		try {
+			$data = $this->get_pay_for_order_params( $order );
+		} catch ( WC_Stripe_Exception $e ) {
+			// An order total Stripe cannot charge must not take the Pay for Order page down;
+			// the regular payment form still loads and rejects the payment on submit.
+			return;
+		}
+
+		wp_localize_script( 'wc_stripe_express_checkout', 'wcStripeExpressCheckoutPayForOrderParams', $data );
+	}
+
+	/**
+	 * Builds the Express Checkout parameters for the Pay for Order page.
+	 *
+	 * @since 11.1.2
+	 * @param WC_Order $order The order being paid.
+	 * @return array
+	 * @throws WC_Stripe_Exception If an order amount exceeds the supported range.
+	 */
+	private function get_pay_for_order_params( $order ) {
 		$currency = $order->get_currency();
 		$data     = [];
 		$items    = [];
 
 		// Allow third-party plugins to show itemization on express checkout (keep legacy hook for BC).
+		/** This filter is documented in includes/payment-methods/class-wc-stripe-express-checkout-helper.php. */
 		$hide_itemization = apply_filters_deprecated(
 			'wc_stripe_payment_request_hide_itemization',
 			[ true ],
 			'10.6.0',
 			'wc_stripe_express_checkout_hide_itemization'
 		);
-		/**
-		 * This filter is documented in includes/payment-methods/class-wc-stripe-express-checkout-helper.php.
-		 */
+		/** This filter is documented in includes/payment-methods/class-wc-stripe-express-checkout-helper.php. */
 		$hide_itemization = apply_filters( 'wc_stripe_express_checkout_hide_itemization', $hide_itemization );
 		if ( $hide_itemization ) {
 			$items[] = [
@@ -367,16 +382,28 @@ class WC_Stripe_Express_Checkout_Element {
 		}
 
 		foreach ( $order->get_fees() as $fee ) {
-			$items[] = [
-				'label'  => $fee->get_name(),
-				'amount' => WC_Stripe_Helper::get_stripe_amount( $fee->get_amount(), $currency ),
-			];
+			// get_total() feeds $order->get_total(); get_amount() can be empty or stale.
+			$fee_total = (float) $fee->get_total();
+			$item      = [];
+
+			// get_stripe_amount() is always non-negative, so tag negative fees for the client
+			// to re-apply the sign; otherwise the items exceed the total and Stripe rejects the sheet.
+			if ( $fee_total < 0 ) {
+				$item['key'] = WC_Stripe_Helper::EXPRESS_CHECKOUT_DISCOUNT_ITEM_KEY;
+			}
+
+			$item['label']  = $fee->get_name();
+			$item['amount'] = WC_Stripe_Helper::get_stripe_amount( abs( $fee_total ), $currency );
+
+			$items[] = $item;
 		}
 
 		$data['order']          = $order->get_id();
 		$data['orderDetails']   = [
 			'orderKey'        => $order->get_order_key(),
 			'billingEmail'    => $order->get_billing_email(),
+			'billingPhone'    => $order->get_billing_phone(),
+			'needsShipping'   => $order->needs_shipping(),
 			'shippingAddress' => [
 				'first_name' => $order->get_shipping_first_name(),
 				'last_name'  => $order->get_shipping_last_name(),
@@ -399,7 +426,7 @@ class WC_Stripe_Express_Checkout_Element {
 			'pending' => true,
 		];
 
-		wp_localize_script( 'wc_stripe_express_checkout', 'wcStripeExpressCheckoutPayForOrderParams', $data );
+		return $data;
 	}
 
 	/**
@@ -436,13 +463,38 @@ class WC_Stripe_Express_Checkout_Element {
 	private function register_express_checkout_script() {
 		$asset_data = $this->get_asset_data();
 
-		wp_register_script( 'stripe', 'https://js.stripe.com/dahlia/stripe.js', '', null, true );
+		WC_Stripe_Helper::register_stripe_js();
+		WC_Stripe_Helper::register_checkout_settings_script();
 		wp_register_script(
 			'wc_stripe_express_checkout',
 			WC_STRIPE_PLUGIN_URL . '/build/express-checkout.js',
-			array_merge( [ 'jquery', 'stripe' ], $asset_data['dependencies'] ),
+			array_merge( [ 'jquery', 'stripe', 'jquery-blockui', 'wc-stripe-checkout-settings' ], $asset_data['dependencies'] ),
 			$asset_data['version'],
 			true
+		);
+	}
+
+	/**
+	 * The guidance shown when required custom fields block an express checkout started
+	 * off the checkout page.
+	 *
+	 * Returned as ready-to-render HTML because the notice is injected without a sanitizer:
+	 * kses keeps a translation from introducing anything but the checkout link, and a store
+	 * whose checkout URL resolves to nothing degrades to the same sentence without a link.
+	 *
+	 * @return string
+	 */
+	private function get_go_to_checkout_notice() {
+		$checkout_url = wc_get_checkout_url();
+
+		return wp_kses(
+			sprintf(
+				/* translators: 1: opening checkout link, 2: closing checkout link */
+				__( 'Please go to the %1$scheckout page%2$s, fill in the required fields, and complete your order from there.', 'woocommerce-gateway-stripe' ),
+				$checkout_url ? '<a href="' . esc_url( $checkout_url ) . '">' : '',
+				$checkout_url ? '</a>' : ''
+			),
+			[ 'a' => [ 'href' => [] ] ]
 		);
 	}
 
@@ -506,7 +558,10 @@ class WC_Stripe_Express_Checkout_Element {
 			return $preload_resources;
 		}
 
-		if ( ! $this->express_checkout_helper->should_show_express_checkout_button() ) {
+		if (
+			! $this->express_checkout_helper->should_show_express_checkout_button()
+			|| ! $this->should_load_classic_express_checkout_script()
+		) {
 			return $preload_resources;
 		}
 
@@ -555,19 +610,32 @@ class WC_Stripe_Express_Checkout_Element {
 			$asset_data['version']
 		);
 
+		WC_Stripe_Helper::register_checkout_settings_script();
 		wp_localize_script(
-			'wc_stripe_express_checkout',
+			'wc-stripe-checkout-settings',
 			'wc_stripe_express_checkout_params',
-			/**
-			 * This filter is documented in includes/class-wc-stripe-blocks-support.php.
-			 */
+			/** This filter is documented in includes/class-wc-stripe-blocks-support.php. */
 			apply_filters(
 				'wc_stripe_express_checkout_params',
 				$this->javascript_params()
 			)
 		);
 
-		wp_enqueue_script( 'wc_stripe_express_checkout' );
+		wp_enqueue_script( 'wc-stripe-checkout-settings' );
+		if ( $this->should_load_classic_express_checkout_script() ) {
+			wp_enqueue_script( 'wc_stripe_express_checkout' );
+		}
+	}
+
+	/**
+	 * Blocks render their own express buttons, but classic forms can share the same page.
+	 *
+	 * @since 11.3.0
+	 * @return bool
+	 */
+	private function should_load_classic_express_checkout_script(): bool {
+		return WC_Stripe_Helper::should_load_classic_checkout_scripts() ||
+			( ! has_block( 'woocommerce/cart' ) && ! has_block( 'woocommerce/checkout' ) );
 	}
 
 	/**
@@ -836,6 +904,8 @@ class WC_Stripe_Express_Checkout_Element {
 		if ( ! $this->express_checkout_helper->should_show_express_checkout_button() ) {
 			return;
 		}
+
+		wp_enqueue_script( 'wc_stripe_express_checkout' );
 
 		?>
 		<div id="wc-stripe-express-checkout-element" style="margin-top: 1em;clear:both;display:none;">

@@ -10,12 +10,27 @@
 class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 
 	/**
+	 * Order ID given to mock orders, so the checkout state can be keyed against it.
+	 */
+	private const MOCK_ORDER_ID = 4242;
+
+	public function tear_down(): void {
+		// The checkout state lives on the WC_Stripe singleton for the whole request, so drop it between tests.
+		$property = new \ReflectionProperty( \WC_Stripe::class, 'checkout_state' );
+		$property->setAccessible( true );
+		$property->setValue( woocommerce_gateway_stripe(), null );
+
+		parent::tear_down();
+	}
+
+	/**
 	 * Helper method to create a mock WC_Order with billing data.
 	 *
-	 * @param array $billing_data Billing data array with keys: email, first_name, last_name, address_1, address_2, city, state, postcode, country.
+	 * @param array $billing_data          Billing data array with keys: email, first_name, last_name, address_1, address_2, city, state, postcode, country.
+	 * @param bool  $is_store_api_checkout Whether the order is being paid through a Store API (block and express) checkout.
 	 * @return \PHPUnit\Framework\MockObject\MockObject Mock WC_Order instance.
 	 */
-	private function create_mock_order( array $billing_data = [] ) {
+	private function create_mock_order( array $billing_data = [], bool $is_store_api_checkout = false ) {
 		$default_billing_data = [
 			'email'      => 'test@example.com',
 			'first_name' => 'Test',
@@ -45,20 +60,39 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 					'get_billing_phone',
 					'get_billing_postcode',
 					'get_billing_state',
+					'get_id',
 				]
 			)
 			->getMock();
 
-		$mock_order->method( 'get_billing_email' )->willReturn( $billing_data['email'] );
-		$mock_order->method( 'get_billing_first_name' )->willReturn( $billing_data['first_name'] );
-		$mock_order->method( 'get_billing_last_name' )->willReturn( $billing_data['last_name'] );
-		$mock_order->method( 'get_billing_phone' )->willReturn( $billing_data['phone'] );
-		$mock_order->method( 'get_billing_address_1' )->willReturn( $billing_data['address_1'] );
-		$mock_order->method( 'get_billing_address_2' )->willReturn( $billing_data['address_2'] );
-		$mock_order->method( 'get_billing_city' )->willReturn( $billing_data['city'] );
-		$mock_order->method( 'get_billing_state' )->willReturn( $billing_data['state'] );
-		$mock_order->method( 'get_billing_postcode' )->willReturn( $billing_data['postcode'] );
-		$mock_order->method( 'get_billing_country' )->willReturn( $billing_data['country'] );
+		$mock_order->method( 'get_id' )
+			->willReturn( self::MOCK_ORDER_ID );
+
+		$checkout_state = woocommerce_gateway_stripe()->get_checkout_state();
+		if ( $is_store_api_checkout ) {
+			$checkout_state->set_store_api_checkout( self::MOCK_ORDER_ID );
+		}
+
+		$mock_order->method( 'get_billing_email' )
+			->willReturn( $billing_data['email'] );
+		$mock_order->method( 'get_billing_first_name' )
+			->willReturn( $billing_data['first_name'] );
+		$mock_order->method( 'get_billing_last_name' )
+			->willReturn( $billing_data['last_name'] );
+		$mock_order->method( 'get_billing_phone' )
+			->willReturn( $billing_data['phone'] );
+		$mock_order->method( 'get_billing_address_1' )
+			->willReturn( $billing_data['address_1'] );
+		$mock_order->method( 'get_billing_address_2' )
+			->willReturn( $billing_data['address_2'] );
+		$mock_order->method( 'get_billing_city' )
+			->willReturn( $billing_data['city'] );
+		$mock_order->method( 'get_billing_state' )
+			->willReturn( $billing_data['state'] );
+		$mock_order->method( 'get_billing_postcode' )
+			->willReturn( $billing_data['postcode'] );
+		$mock_order->method( 'get_billing_country' )
+			->willReturn( $billing_data['country'] );
 
 		return $mock_order;
 	}
@@ -222,7 +256,190 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 				'expected_exception_string'  => null,
 				'current_context'            => false,
 			],
+			'Store API order, line2 required only via classic checkout fields and empty'          => [
+				'billing_fields'             => [ 'address_2' => '' ],
+				'woo_billing_fields'         => [ 'billing_address_2' => true ],
+				'stripe_billing_fields'      => null,
+				'expected_exception_message' => null,
+				'expected_exception_string'  => null,
+				'current_context'            => null,
+				'is_store_api_checkout'      => true,
+			],
+			'classic checkout order, line2 required via classic checkout fields and empty'        => [
+				'billing_fields'             => [ 'address_2' => '' ],
+				'woo_billing_fields'         => [ 'billing_address_2' => true ],
+				'stripe_billing_fields'      => null,
+				'expected_exception_message' => 'missing_required_customer_field: address->line2',
+				'expected_exception_string'  => 'Missing required customer field: address->line2',
+				'current_context'            => null,
+				'is_store_api_checkout'      => false,
+			],
+			'Store API SG order without city or state, both required via classic checkout fields' => [
+				'billing_fields'             => [
+					'country' => 'SG',
+					'city'    => '',
+					'state'   => '',
+				],
+				'woo_billing_fields'         => null,
+				'stripe_billing_fields'      => null,
+				'expected_exception_message' => null,
+				'expected_exception_string'  => null,
+				'current_context'            => null,
+				'is_store_api_checkout'      => true,
+			],
+			'classic checkout SG order without city, required via classic checkout fields'        => [
+				'billing_fields'             => [
+					'country' => 'SG',
+					'city'    => '',
+					'state'   => '',
+				],
+				'woo_billing_fields'         => null,
+				'stripe_billing_fields'      => null,
+				'expected_exception_message' => 'missing_required_customer_field: address->city',
+				'expected_exception_string'  => 'Missing required customer field: address->city',
+				'current_context'            => null,
+				'is_store_api_checkout'      => false,
+			],
+			'Store API GR order without state, required via classic checkout fields'              => [
+				'billing_fields'             => [
+					'country' => 'GR',
+					'state'   => '',
+				],
+				'woo_billing_fields'         => null,
+				'stripe_billing_fields'      => null,
+				'expected_exception_message' => null,
+				'expected_exception_string'  => null,
+				'current_context'            => null,
+				'is_store_api_checkout'      => true,
+			],
+			'Store API US order without state, required by the US locale'                         => [
+				'billing_fields'             => [ 'state' => '' ],
+				'woo_billing_fields'         => null,
+				'stripe_billing_fields'      => null,
+				'expected_exception_message' => 'missing_required_customer_field: address->state',
+				'expected_exception_string'  => 'Missing required customer field: address->state',
+				'current_context'            => null,
+				'is_store_api_checkout'      => true,
+			],
+			'Store API order without state, not required via classic checkout fields'             => [
+				'billing_fields'             => [ 'state' => '' ],
+				'woo_billing_fields'         => [ 'billing_state' => false ],
+				'stripe_billing_fields'      => null,
+				'expected_exception_message' => 'missing_required_customer_field: address->state',
+				'expected_exception_string'  => 'Missing required customer field: address->state',
+				'current_context'            => null,
+				'is_store_api_checkout'      => true,
+			],
+			'Store API SG order without city or state, customer has a saved US billing country'   => [
+				'billing_fields'             => [
+					'country' => 'SG',
+					'city'    => '',
+					'state'   => '',
+				],
+				'woo_billing_fields'         => null,
+				'stripe_billing_fields'      => null,
+				'expected_exception_message' => null,
+				'expected_exception_string'  => null,
+				'current_context'            => null,
+				'is_store_api_checkout'      => true,
+				'saved_billing_fields'       => [ 'billing_country' => 'US' ],
+			],
+			'Store API SG order without city or state, order passed in the request args'          => [
+				'billing_fields'             => [
+					'country' => 'SG',
+					'city'    => '',
+					'state'   => '',
+				],
+				'woo_billing_fields'         => null,
+				'stripe_billing_fields'      => null,
+				'expected_exception_message' => null,
+				'expected_exception_string'  => null,
+				'current_context'            => null,
+				'is_store_api_checkout'      => true,
+				'saved_billing_fields'       => [],
+				'order_in_args'              => true,
+			],
+			'Store API order without city, locale field is required but hidden'                   => [
+				'billing_fields'             => [
+					'country' => 'SG',
+					'city'    => '',
+					'state'   => '',
+				],
+				'woo_billing_fields'         => null,
+				'stripe_billing_fields'      => null,
+				'expected_exception_message' => null,
+				'expected_exception_string'  => null,
+				'current_context'            => null,
+				'is_store_api_checkout'      => true,
+				'saved_billing_fields'       => [],
+				'order_in_args'              => false,
+				'country_locale'             => [
+					'SG' => [
+						'city' => [
+							'required' => true,
+							'hidden'   => true,
+						],
+					],
+				],
+			],
+			'Store API order without city, locale field is required and visible'                  => [
+				'billing_fields'             => [
+					'country' => 'SG',
+					'city'    => '',
+					'state'   => '',
+				],
+				'woo_billing_fields'         => null,
+				'stripe_billing_fields'      => null,
+				'expected_exception_message' => 'missing_required_customer_field: address->city',
+				'expected_exception_string'  => 'Missing required customer field: address->city',
+				'current_context'            => null,
+				'is_store_api_checkout'      => true,
+				'saved_billing_fields'       => [],
+				'order_in_args'              => false,
+				'country_locale'             => [
+					'SG' => [
+						'city' => [
+							'required' => true,
+							'hidden'   => false,
+						],
+					],
+				],
+			],
 		];
+	}
+
+	/**
+	 * Without an order there is no WooCommerce-validated address, so the classic checkout field set applies unchanged.
+	 */
+	public function test_create_customer_without_order_requires_classic_checkout_fields() {
+		$require_address_2 = function ( $checkout_fields ) {
+			$checkout_fields['billing']['billing_address_2']['required'] = true;
+			return $checkout_fields;
+		};
+		add_filter( 'woocommerce_checkout_fields', $require_address_2 );
+
+		$_POST = [
+			'billing_email'      => 'test@example.com',
+			'billing_first_name' => 'John',
+			'billing_last_name'  => 'Doe',
+			'billing_address_1'  => '123 Main St',
+			'billing_address_2'  => '',
+			'billing_city'       => 'Anytown',
+			'billing_state'      => 'CA',
+			'billing_postcode'   => '12345',
+			'billing_country'    => 'US',
+		];
+
+		try {
+			( new \WC_Stripe_Customer() )->create_customer();
+			$this->fail( 'Expected exception not thrown' );
+		} catch ( \WC_Stripe_Exception $exception ) {
+			$this->assertSame( 'missing_required_customer_field: address->line2', $exception->getMessage() );
+		} finally {
+			remove_filter( 'woocommerce_checkout_fields', $require_address_2 );
+			$_POST                                    = [];
+			\WC_Checkout::instance()->checkout_fields = null;
+		}
 	}
 
 	/**
@@ -234,7 +451,11 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 		?array $stripe_billing_fields = null,
 		?string $expected_exception_message = null,
 		?string $expected_exception_string = null,
-		$current_context = null
+		$current_context = null,
+		bool $is_store_api_checkout = false,
+		array $saved_billing_fields = [],
+		bool $order_in_args = false,
+		array $country_locale = []
 	) {
 		if ( true === $current_context || in_array( $current_context, \WC_Stripe_Customer::MINIMAL_BILLING_DETAILS_CONTEXTS, true ) ) {
 			$default_billing_data = [
@@ -312,10 +533,28 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 			add_filter( 'wc_stripe_create_customer_required_fields', $stripe_billing_fields_filter, 10, 1 );
 		}
 
-		$mock_order = $this->create_mock_order( $billing_data );
+		$country_locale_filter = null;
+		if ( [] !== $country_locale ) {
+			$country_locale_filter = function ( $locale ) use ( $country_locale ) {
+				return array_replace_recursive( $locale, $country_locale );
+			};
+			add_filter( 'woocommerce_get_country_locale', $country_locale_filter );
+			// WC_Countries memoizes the locale, so clear it for the filter to apply.
+			WC()->countries->locale = [];
+		}
+
+		$mock_order = $this->create_mock_order( $billing_data, $is_store_api_checkout );
+
+		$user_id = 0;
+		if ( [] !== $saved_billing_fields ) {
+			$user_id = self::factory()->user->create();
+			foreach ( $saved_billing_fields as $meta_key => $meta_value ) {
+				update_user_meta( $user_id, $meta_key, $meta_value );
+			}
+		}
 
 		$args     = [];
-		$customer = new \WC_Stripe_Customer();
+		$customer = new \WC_Stripe_Customer( $user_id );
 
 		$was_exception_thrown = false;
 
@@ -361,7 +600,11 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 		}
 
 		try {
-			$customer->create_customer( $args, $current_context, $mock_order );
+			if ( $order_in_args ) {
+				$customer->create_customer( [ 'order' => $mock_order ], $current_context );
+			} else {
+				$customer->create_customer( $args, $current_context, $mock_order );
+			}
 		} catch ( \WC_Stripe_Exception $stripe_exception ) {
 			$was_exception_thrown = true;
 
@@ -384,6 +627,11 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 
 			if ( null !== $stripe_billing_fields_filter ) {
 				remove_filter( 'wc_stripe_create_customer_required_fields', $stripe_billing_fields_filter, 10 );
+			}
+
+			if ( null !== $country_locale_filter ) {
+				remove_filter( 'woocommerce_get_country_locale', $country_locale_filter );
+				WC()->countries->locale = [];
 			}
 
 			// Reset checkout fields, otherwise they persist across test cases.
@@ -627,6 +875,61 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 	}
 
 	/**
+	 * A stale Stripe customer ID is recreated with the order, so a Store API order keeps its locale-based required fields.
+	 */
+	public function test_update_customer_recreates_stale_customer_with_order_required_fields() {
+		$require_city = function ( $checkout_fields ) {
+			$checkout_fields['billing']['billing_city']['required'] = true;
+			return $checkout_fields;
+		};
+		add_filter( 'woocommerce_checkout_fields', $require_city );
+
+		$mock_order = $this->create_mock_order(
+			[
+				'country' => 'SG',
+				'city'    => '',
+				'state'   => '',
+			],
+			true
+		);
+
+		$mock_api_calls = function ( $return_value, $parsed_args, $url ) {
+			$responses = [
+				'https://api.stripe.com/v1/customers/cus_stale' => [
+					'error' => [
+						'type'    => 'invalid_request_error',
+						'message' => "No such customer: 'cus_stale'",
+					],
+				],
+				'https://api.stripe.com/v1/customers'           => [ 'id' => 'cus_new' ],
+				'https://api.stripe.com/v1/customers/cus_new'   => [ 'id' => 'cus_new' ],
+			];
+
+			if ( ! isset( $responses[ $url ] ) ) {
+				return $return_value;
+			}
+
+			return [
+				'response' => 200,
+				'headers'  => [ 'Content-Type' => 'application/json' ],
+				'body'     => wp_json_encode( $responses[ $url ] ),
+			];
+		};
+		add_filter( 'pre_http_request', $mock_api_calls, 10, 3 );
+
+		$customer = new \WC_Stripe_Customer();
+		$customer->set_id( 'cus_stale' );
+
+		try {
+			$this->assertSame( 'cus_new', $customer->update_customer( [], false, $mock_order ) );
+		} finally {
+			remove_filter( 'pre_http_request', $mock_api_calls, 10 );
+			remove_filter( 'woocommerce_checkout_fields', $require_city );
+			\WC_Checkout::instance()->checkout_fields = null;
+		}
+	}
+
+	/**
 	 * Test that order data is excluded from Stripe API requests when passed via $args['order'].
 	 *
 	 * This test verifies the fix for backwards compatibility: when order is passed via $args['order'],
@@ -710,5 +1013,238 @@ class WC_Stripe_Customer_Test extends \WP_UnitTestCase {
 		} finally {
 			remove_filter( 'pre_http_request', $mock_update_call, 10 );
 		}
+	}
+
+	/**
+	 * A guest checkout (user id 0) creates a fresh Stripe customer rather than
+	 * reusing one matched by billing name + email.
+	 *
+	 * @return void
+	 */
+	public function test_guest_checkout_does_not_reuse_customer_by_name_and_email() {
+		wp_set_current_user( 0 );
+
+		$customer   = new \WC_Stripe_Customer(); // Guest: user id 0.
+		$mock_order = $this->create_mock_order(
+			[
+				'email'      => 'victim@example.com',
+				'first_name' => 'Jane',
+				'last_name'  => 'Victim',
+			]
+		);
+
+		$search_called = false;
+		$update_called = false;
+		$create_called = false;
+
+		$spy = function ( $return_value, $parsed_args, $url ) use ( &$search_called, &$update_called, &$create_called ) {
+			$method = $parsed_args['method'] ?? '';
+			if ( 'GET' === $method && str_starts_with( $url, 'https://api.stripe.com/v1/customers/search' ) ) {
+				$search_called = true;
+				// Return a match so a regression would take the reuse branch.
+				return [
+					'response' => 200,
+					'headers'  => [ 'Content-Type' => 'application/json' ],
+					'body'     => json_encode( [ 'data' => [ [ 'id' => 'cus_victim' ] ] ] ),
+				];
+			}
+			if ( 'POST' === $method && 'https://api.stripe.com/v1/customers' === $url ) {
+				$create_called = true;
+				return [
+					'response' => 200,
+					'headers'  => [ 'Content-Type' => 'application/json' ],
+					'body'     => json_encode( [ 'id' => 'cus_fresh_guest' ] ),
+				];
+			}
+			if ( 'POST' === $method && 'https://api.stripe.com/v1/customers/cus_victim' === $url ) {
+				$update_called = true;
+				return [
+					'response' => 200,
+					'headers'  => [ 'Content-Type' => 'application/json' ],
+					'body'     => json_encode( [ 'id' => 'cus_victim' ] ),
+				];
+			}
+			return $return_value;
+		};
+		add_filter( 'pre_http_request', $spy, 10, 3 );
+
+		try {
+			$id = $customer->create_customer( [], null, $mock_order );
+
+			$this->assertFalse( $search_called, 'Guest checkout must not query customers/search.' );
+			$this->assertFalse( $update_called, 'Guest checkout must not overwrite a matched customer.' );
+			$this->assertTrue( $create_called, 'Guest checkout must create a fresh customer.' );
+			$this->assertSame( 'cus_fresh_guest', $id, 'The order must bind to the freshly created customer, not a matched one.' );
+		} finally {
+			remove_filter( 'pre_http_request', $spy, 10 );
+		}
+	}
+
+	/**
+	 * Builds a pre_http_request callback that answers Stripe payment_methods requests with the given body.
+	 *
+	 * @param array $body        The decoded response body to return.
+	 * @param int   $status_code The HTTP status code to return.
+	 * @return callable
+	 */
+	private function mock_payment_methods_http_response( array $body, int $status_code ): callable {
+		return function ( $preempt, $parsed_args, $url ) use ( $body, $status_code ) {
+			if ( false === strpos( $url, 'payment_methods' ) ) {
+				return $preempt;
+			}
+			return [
+				'headers'  => [],
+				'body'     => wp_json_encode( $body ),
+				'response' => [
+					'code'    => $status_code,
+					'message' => 'OK',
+				],
+			];
+		};
+	}
+
+	/**
+	 * A generic API error throws when requested and does not cache an empty list.
+	 */
+	public function test_get_all_payment_methods_throws_on_generic_error_when_requested() {
+		$user_id = $this->factory->user->create();
+		update_user_option( $user_id, '_stripe_customer_id', 'cus_generic_error_' . $user_id, false );
+		$customer = new \WC_Stripe_Customer( $user_id );
+
+		$mock_http = $this->mock_payment_methods_http_response(
+			[
+				'error' => [
+					'code'    => 'rate_limit',
+					'message' => 'Too many requests.',
+					'type'    => 'api_error',
+				],
+			],
+			429
+		);
+		add_filter( 'pre_http_request', $mock_http, 10, 3 );
+
+		try {
+			$this->expectException( \WC_Stripe_Exception::class );
+			$customer->get_all_payment_methods( [], -1, true );
+		} finally {
+			remove_filter( 'pre_http_request', $mock_http, 10 );
+			$this->assertFalse(
+				get_transient( \WC_Stripe_Customer::PAYMENT_METHODS_TRANSIENT_KEY . '__all_cus_generic_error_' . $user_id ),
+				'A generic API error must not cache an empty payment methods list.'
+			);
+		}
+	}
+
+	/**
+	 * A missing customer returns and caches an empty list even with $throw_on_error.
+	 */
+	public function test_get_all_payment_methods_returns_empty_when_customer_missing_even_with_throw_on_error() {
+		$user_id = $this->factory->user->create();
+		update_user_option( $user_id, '_stripe_customer_id', 'cus_gone_' . $user_id, false );
+		$customer = new \WC_Stripe_Customer( $user_id );
+
+		$mock_http = $this->mock_payment_methods_http_response(
+			[
+				'error' => [
+					'code'    => 'resource_missing',
+					'message' => 'No such customer',
+					'param'   => 'customer',
+					'type'    => 'invalid_request_error',
+				],
+			],
+			404
+		);
+		add_filter( 'pre_http_request', $mock_http, 10, 3 );
+
+		try {
+			$result = $customer->get_all_payment_methods( [], -1, true );
+		} finally {
+			remove_filter( 'pre_http_request', $mock_http, 10 );
+		}
+
+		$this->assertSame( [], $result );
+		$this->assertSame(
+			[],
+			get_transient( \WC_Stripe_Customer::PAYMENT_METHODS_TRANSIENT_KEY . '__all_cus_gone_' . $user_id ),
+			'A missing customer must cache the empty payment methods list.'
+		);
+	}
+
+	/**
+	 * By default a generic API error still returns an empty array.
+	 */
+	public function test_get_all_payment_methods_returns_empty_on_generic_error_by_default() {
+		$user_id = $this->factory->user->create();
+		update_user_option( $user_id, '_stripe_customer_id', 'cus_default_error_' . $user_id, false );
+		$customer = new \WC_Stripe_Customer( $user_id );
+
+		$mock_http = $this->mock_payment_methods_http_response(
+			[
+				'error' => [
+					'code'    => 'rate_limit',
+					'message' => 'Too many requests.',
+					'type'    => 'api_error',
+				],
+			],
+			429
+		);
+		add_filter( 'pre_http_request', $mock_http, 10, 3 );
+
+		try {
+			$result = $customer->get_all_payment_methods();
+		} finally {
+			remove_filter( 'pre_http_request', $mock_http, 10 );
+		}
+
+		$this->assertSame( [], $result );
+	}
+
+	/**
+	 * is_no_such_customer_error() must recognize both error shapes Stripe returns for a
+	 * missing customer and reject unrelated errors.
+	 *
+	 * @param object|null $error    The error object under test.
+	 * @param bool        $expected Whether the error identifies a missing customer.
+	 *
+	 * @dataProvider provide_is_no_such_customer_error_cases
+	 */
+	public function test_is_no_such_customer_error( ?object $error, bool $expected ) {
+		$customer = new \WC_Stripe_Customer();
+
+		$this->assertSame( $expected, (bool) $customer->is_no_such_customer_error( $error ) );
+	}
+
+	/**
+	 * Cases for test_is_no_such_customer_error.
+	 *
+	 * @return array[]
+	 */
+	public function provide_is_no_such_customer_error_cases(): array {
+		return [
+			'code and param pair' => [
+				(object) [
+					'code'  => 'resource_missing',
+					'param' => 'customer',
+				],
+				true,
+			],
+			'message only'        => [
+				(object) [
+					'type'    => 'invalid_request_error',
+					'message' => "No such customer: 'cus_123'",
+				],
+				true,
+			],
+			'unrelated error'     => [
+				(object) [
+					'code'    => 'card_declined',
+					'param'   => 'card',
+					'type'    => 'card_error',
+					'message' => 'Your card was declined.',
+				],
+				false,
+			],
+			'no error'            => [ null, false ],
+		];
 	}
 }

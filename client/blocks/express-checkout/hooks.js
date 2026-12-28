@@ -1,4 +1,5 @@
 import { useStripe, useElements } from '@stripe/react-stripe-js';
+import { navigateTo } from 'wcstripe/utils/navigation';
 import { useCallback, useMemo } from '@wordpress/element';
 import { __ } from '@wordpress/i18n';
 import {
@@ -9,7 +10,9 @@ import {
 	onConfirmHandler,
 } from 'wcstripe/express-checkout/event-handler';
 import {
+	appendCheckoutLink,
 	displayExpressCheckoutNotice,
+	getDefaultShippingOptions,
 	getExpressCheckoutButtonStyleSettings,
 	getExpressCheckoutData,
 	normalizeLineItems,
@@ -51,20 +54,24 @@ export const useExpressCheckout = ( {
 
 	const completePayment = useCallback( ( redirectUrl ) => {
 		onCompletePaymentHandler( redirectUrl );
-		window.location = redirectUrl;
+		navigateTo( redirectUrl );
 	}, [] );
 
 	const abortPayment = useCallback(
-		( onConfirmEvent, message, isOrderError = false ) => {
-			if ( ! isOrderError ) {
-				onConfirmEvent.paymentFailed( { reason: 'fail' } );
-			}
-
+		( onConfirmEvent, message, options = {} ) => {
 			// If we have a multiline message using newlines, replace them with <br>.
-			const formattedMessage = message.replace( /\n/g, '<br>' );
+			let formattedMessage = message.replace( /\n/g, '<br>' );
+			if ( options?.linkToCheckout ) {
+				formattedMessage = appendCheckoutLink( formattedMessage );
+			}
 			setExpressPaymentError( formattedMessage );
 
 			onAbortPaymentHandler( onConfirmEvent, message );
+
+			// The wallet sheet only closes once the confirm event gets a terminal
+			// result, so order errors must fail it too. A late call rejects an
+			// internal Stripe promise asynchronously, after the message is shown.
+			onConfirmEvent.paymentFailed( { reason: 'fail' } );
 		},
 		[ setExpressPaymentError ]
 	);
@@ -91,11 +98,7 @@ export const useExpressCheckout = ( {
 
 				// Return a default shipping option, as a non-empty shippingRates array
 				// is required when shippingAddressRequired is true.
-				const defaultShippingOption =
-					getExpressCheckoutData(
-						'checkout'
-					)?.default_shipping_option;
-				return defaultShippingOption ? [ defaultShippingOption ] : [];
+				return getDefaultShippingOptions();
 			};
 
 			const lineItems = normalizeLineItems( billing.cartTotalItems ).map(

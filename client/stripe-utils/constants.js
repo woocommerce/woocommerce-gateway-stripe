@@ -30,6 +30,8 @@ export const PAYMENT_METHOD_PAY_BY_BANK = 'pay_by_bank';
 export const PAYMENT_METHOD_APPLE_PAY_GOOGLE_PAY = 'apple_pay_google_pay';
 export const PAYMENT_METHOD_STRIPE_PAY_BY_BANK = 'stripe_pay_by_bank';
 
+export const CHECKOUT_SESSION_INPUT_ID = 'wc_stripe_checkout_session_id';
+
 /**
  * Payment method names constants with the `stripe` prefix
  */

@@ -98,7 +98,7 @@ class WC_REST_Stripe_Account_Controller extends WC_Stripe_REST_Base_Controller {
 				'webhook_status_message'  => WC_Stripe_Webhook_State::get_webhook_status_message(),
 				'webhook_url'             => WC_Stripe_Helper::get_webhook_url(),
 				'configured_webhook_urls' => WC_Stripe_Webhook_State::get_configured_webhook_urls(),
-				'is_webhook_enabled'      => $this->account->is_webhook_enabled(),
+				'is_webhook_enabled'      => WC_Stripe::get_instance()->webhook_settings->is_webhook_enabled(),
 				'oauth_connections'       => [
 					'test' => $this->get_account_oauth_connection_data( 'test' ),
 					'live' => $this->get_account_oauth_connection_data( 'live' ),
@@ -158,12 +158,14 @@ class WC_REST_Stripe_Account_Controller extends WC_Stripe_REST_Base_Controller {
 	}
 
 	/**
-	 * Clears the cached account data and returns the updated one.
+	 * Refreshes the cached account data, re-evaluates Payment Method Configuration availability, and returns the updated account data.
 	 *
 	 * @return WP_REST_Response
 	 */
 	public function refresh_account() {
-		$this->account->clear_cache();
+		$this->account->refresh_cache();
+
+		WC_Stripe_Payment_Method_Configurations::refresh_pmc_availability();
 
 		// calling the same "get" method, so that the data format is the same.
 		return $this->get_account();

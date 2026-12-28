@@ -1,6 +1,7 @@
 /* global wc_stripe_settings_params, ajaxurl */
 
 import { React, useState } from 'react';
+import { navigateTo } from 'wcstripe/utils/navigation';
 import { __ } from '@wordpress/i18n';
 import { Button } from '@wordpress/components';
 import { recordEvent } from 'wcstripe/tracking';
@@ -32,6 +33,15 @@ const ConnectButton = ( {
 	const buttonText = testMode
 		? __( 'Create or connect a test account', 'woocommerce-gateway-stripe' )
 		: __( 'Create or connect an account', 'woocommerce-gateway-stripe' );
+	const handleError = ( message ) => {
+		const errorValue = typeof message === 'string' ? message : '';
+
+		setError( errorValue );
+		setIsLoading( false );
+		if ( onErrorChange ) {
+			onErrorChange( errorValue );
+		}
+	};
 
 	const handleClick = async () => {
 		setIsLoading( true );
@@ -51,6 +61,7 @@ const ConnectButton = ( {
 			const response = await jQuery.ajax( {
 				url: ajaxurl,
 				method: 'POST',
+				dataType: 'json',
 				data: {
 					action: 'wc_stripe_get_oauth_url',
 					mode: testMode ? 'test' : 'live',
@@ -58,36 +69,31 @@ const ConnectButton = ( {
 				},
 			} );
 
-			if ( response.success && response.data.oauth_url ) {
-				window.location.assign( response.data.oauth_url );
+			if ( response?.success && response.data?.oauth_url ) {
+				navigateTo( response.data.oauth_url );
 			} else {
-				setError( true );
-				setIsLoading( false );
-				if ( onErrorChange ) {
-					onErrorChange( true );
-				}
+				handleError( response?.data?.message );
 			}
 		} catch ( err ) {
-			setError( true );
-			setIsLoading( false );
-			if ( onErrorChange ) {
-				onErrorChange( true );
-			}
+			handleError( err?.responseJSON?.data?.message );
 		}
 	};
 
 	// If onErrorChange is provided, parent handles error display
 	// Otherwise, show error inline for backward compatibility
-	if ( ! onErrorChange && error ) {
-		return <ConnectionErrorNotice />;
+	if ( ! onErrorChange && error !== null ) {
+		return <ConnectionErrorNotice message={ error } />;
 	}
 
 	const button = (
 		<Button
 			variant={ buttonVariant }
-			onClick={ handleClick }
+			onClick={ isLiveModeWithoutSSL ? undefined : handleClick }
 			text={ buttonText }
-			disabled={ isLoading || disabled || isLiveModeWithoutSSL }
+			disabled={ isLoading || disabled }
+			// A disabled button cannot take focus, so keyboard users could
+			// not open the tooltip that explains why it is unavailable.
+			aria-disabled={ isLiveModeWithoutSSL || undefined }
 			isBusy={ isLoading }
 		/>
 	);
@@ -96,6 +102,7 @@ const ConnectButton = ( {
 	if ( isLiveModeWithoutSSL ) {
 		return (
 			<Tooltip
+				hasInteractiveChildren
 				content={ __(
 					'Live mode requires a valid SSL certificate. Please enable SSL on your site to connect a live Stripe account.',
 					'woocommerce-gateway-stripe'

@@ -279,48 +279,49 @@ class WC_Stripe_Customer {
 	/**
 	 * Validate that we have valid data before we try to create a customer.
 	 *
-	 * @param array       $create_customer_request The base data to build the customer request.
-	 * @param null|string $current_context         Flag to indicate whether we are in a context where limited details are permitted.
+	 * @param array         $create_customer_request The base data to build the customer request.
+	 * @param null|string   $current_context         Flag to indicate whether we are in a context where limited details are permitted.
+	 * @param WC_Order|null $order                   The order the customer is being created for, if any.
 	 *
 	 * @throws WC_Stripe_Exception
 	 */
-	private function validate_create_customer_request( $create_customer_request, ?string $current_context = null ) {
+	private function validate_create_customer_request( $create_customer_request, ?string $current_context = null, $order = null ) {
 		/**
 		 * Filters the required customer fields when creating a customer in Stripe.
 		 *
 		 * @since 9.7.0
 		 * @since 10.2.0 Added the $create_customer_request parameter.
 		 *
-		 * @param array $required_fields         The required customer fields as derived from the required billing fields in checkout. In some contexts, like adding a payment method, we allow minimal details to be provided.
+		 * @param array $required_fields         The required customer fields as derived from the required billing fields in checkout. For orders paid through the Store API (block and express checkout), they are derived from the billing country's address locale instead. In some contexts, like adding a payment method, we allow minimal details to be provided.
 		 * @param array $create_customer_request The initial data to build the customer request. This can be used to provide country-specific conditions.
 		 */
-		$required_fields = apply_filters( 'wc_stripe_create_customer_required_fields', $this->get_create_customer_required_fields( $current_context ), $create_customer_request );
+		$required_fields = apply_filters( 'wc_stripe_create_customer_required_fields', $this->get_create_customer_required_fields( $current_context, $order ), $create_customer_request );
 
 		foreach ( $required_fields as $field => $field_requirements ) {
 			if ( true === $field_requirements ) {
 				if ( empty( trim( $create_customer_request[ $field ] ?? '' ) ) ) {
 					throw new WC_Stripe_Exception(
-						sprintf( 'missing_required_customer_field: %s', $field ),
+						sprintf( 'missing_required_customer_field: %s', $field ), // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 						/* translators: %s is a field name, e.g. 'email' or 'name'. */
-						sprintf( __( 'Missing required customer field: %s', 'woocommerce-gateway-stripe' ), $field )
+						sprintf( __( 'Missing required customer field: %s', 'woocommerce-gateway-stripe' ), $field ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 					);
 				}
 			}
 			if ( is_array( $field_requirements ) ) {
 				if ( ! isset( $create_customer_request[ $field ] ) || ! is_array( $create_customer_request[ $field ] ) ) {
 					throw new WC_Stripe_Exception(
-						sprintf( 'missing_required_customer_field: %s', $field ),
+						sprintf( 'missing_required_customer_field: %s', $field ), // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 						/* translators: %s is a field name, e.g. 'email' or 'name'. */
-						sprintf( __( 'Missing required customer field: %s', 'woocommerce-gateway-stripe' ), $field )
+						sprintf( __( 'Missing required customer field: %s', 'woocommerce-gateway-stripe' ), $field ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 					);
 				}
 
 				foreach ( $field_requirements as $sub_field => $sub_field_requirements ) {
 					if ( true === $sub_field_requirements && empty( trim( $create_customer_request[ $field ][ $sub_field ] ?? '' ) ) ) {
 						throw new WC_Stripe_Exception(
-							sprintf( 'missing_required_customer_field: %s->%s', $field, $sub_field ),
+							sprintf( 'missing_required_customer_field: %s->%s', $field, $sub_field ), // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 							/* translators: %1$s is a field name, e.g. address, and %2$s is a secondary field name, e.g. line1 or city. */
-							sprintf( __( 'Missing required customer field: %1$s->%2$s', 'woocommerce-gateway-stripe' ), $field, $sub_field )
+							sprintf( __( 'Missing required customer field: %1$s->%2$s', 'woocommerce-gateway-stripe' ), $field, $sub_field ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 						);
 					}
 				}
@@ -331,11 +332,15 @@ class WC_Stripe_Customer {
 	/**
 	 * Get the list of required fields for the create customer request.
 	 *
-	 * @param string|null $current_context The context we are creating the customer in.
+	 * Orders paid through the Store API (block and express checkout) use the billing country's address locale,
+	 * as that is what the Store API validated them against. Everything else uses the classic checkout fields.
+	 *
+	 * @param string|null   $current_context The context we are creating the customer in.
+	 * @param WC_Order|null $order           The order the customer is being created for, if any.
 	 *
 	 * @return array
 	 */
-	private function get_create_customer_required_fields( ?string $current_context = null ) {
+	private function get_create_customer_required_fields( ?string $current_context = null, $order = null ) {
 		if ( in_array( $current_context, self::MINIMAL_BILLING_DETAILS_CONTEXTS, true ) ) {
 			return [
 				'email' => true,
@@ -349,6 +354,12 @@ class WC_Stripe_Customer {
 				return $field_data['required'] ?? false;
 			}
 		);
+
+		if ( $order instanceof WC_Order && woocommerce_gateway_stripe()->get_checkout_state()->is_store_api_checkout( $order->get_id() ) ) {
+			// The request's country can come from the customer's saved address, which WooCommerce did not validate this order against.
+			$billing_country         = $order->get_billing_country();
+			$required_billing_fields = $this->get_store_api_required_billing_fields( is_string( $billing_country ) ? $billing_country : '' );
+		}
 
 		$required_fields = [];
 
@@ -379,6 +390,47 @@ class WC_Stripe_Customer {
 		if ( [] !== $required_address_fields ) {
 			$required_fields['address'] = $required_address_fields;
 		}
+
+		return $required_fields;
+	}
+
+	/**
+	 * Get the billing fields the Store API requires: the country's address locale fields, plus the email.
+	 *
+	 * @since 11.3.0
+	 *
+	 * @param string $country The billing country code.
+	 *
+	 * @return array<string, true> Required fields keyed like checkout fields, e.g. `[ 'billing_city' => true ]`.
+	 */
+	private function get_store_api_required_billing_fields( string $country ): array {
+		$countries      = WC()->countries;
+		$all_locales    = $countries->get_country_locale();
+		$country_locale = $all_locales[ $country ] ?? [];
+		$default_locale = $all_locales['default'] ?? null;
+
+		// A locale filter callback can drop or replace the default entry, so fall back to the unfiltered default fields.
+		if ( ! is_array( $default_locale ) ) {
+			$default_locale = $countries->get_default_address_fields();
+		}
+
+		$required_fields = [];
+		foreach ( $default_locale as $field_key => $default_field ) {
+			$field = ! empty( $country_locale[ $field_key ] ) && is_array( $country_locale[ $field_key ] ) && is_array( $default_field )
+				? wp_parse_args( $country_locale[ $field_key ], $default_field )
+				: $default_field;
+
+			if (
+				is_array( $field ) &&
+				wc_string_to_bool( $field['required'] ?? false ) &&
+				! wc_string_to_bool( $field['hidden'] ?? false )
+			) {
+				$required_fields[ 'billing_' . $field_key ] = true;
+			}
+		}
+
+		// Email is not an address field, so the address locale does not list it, but the Store API always requires it.
+		$required_fields['billing_email'] = true;
 
 		return $required_fields;
 	}
@@ -473,7 +525,7 @@ class WC_Stripe_Customer {
 				return $this->recreate_customer( [], $current_context );
 			}
 
-			throw new WC_Stripe_Exception( print_r( $response, true ), $response->error->message );
+			throw new WC_Stripe_Exception( print_r( $response, true ), $response->error->message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 		}
 
 		return $response->id;
@@ -482,11 +534,15 @@ class WC_Stripe_Customer {
 	/**
 	 * Search for an existing customer in Stripe account by email and name.
 	 *
+	 * @deprecated 10.9.0 No longer used internally and no replacement is provided.
+	 *
 	 * @param string $email Customer email.
 	 * @param string $name  Customer name.
 	 * @return array
 	 */
 	public function get_existing_customer( $email, $name ) {
+		wc_deprecated_function( __METHOD__, '10.9.0' );
+
 		$search_query    = [ 'query' => 'name:\'' . $name . '\' AND email:\'' . $email . '\'' ];
 		$search_response = WC_Stripe_API::request( $search_query, 'customers/search', 'GET' );
 
@@ -509,39 +565,34 @@ class WC_Stripe_Customer {
 	 * @throws WC_Stripe_Exception
 	 */
 	public function create_customer( $args = [], $current_context = null, $order = null ) {
-		$args = $this->generate_customer_request( $args, $order );
-
-		// For guest users, check if a customer already exists with the same email and name in Stripe account before creating a new one.
-		if ( ! $this->get_id() && 0 === $this->get_user_id() && ! empty( $args['email'] ) && ! empty( $args['name'] ) ) {
-			$response = $this->get_existing_customer( $args['email'], $args['name'] );
+		// Callers from before 10.2.0 pass the order in `$args['order']`.
+		if ( null === $order && isset( $args['order'] ) && $args['order'] instanceof WC_Order ) {
+			$order = $args['order'];
 		}
+
+		$args = $this->generate_customer_request( $args, $order );
 
 		// $current_context was initially introduced as a boolean flag, so check for old callers.
 		$current_context = $this->normalize_current_context( $current_context );
 
-		if ( empty( $response ) ) {
-			/**
-			 * Filters the arguments used to create a customer.
-			 *
-			 * @since 4.0.0
-			 *
-			 * @param array $args The arguments used to create a customer.
-			 */
-			$create_customer_args = apply_filters( 'wc_stripe_create_customer_args', $args );
+		// Logged-in customers should already be resolved by ID.
+		// Guests always get a fresh customer.
 
-			$this->validate_create_customer_request( $create_customer_args, $current_context );
+		/**
+		 * Filters the arguments used to create a customer.
+		 *
+		 * @since 4.0.0
+		 *
+		 * @param array $args The arguments used to create a customer.
+		 */
+		$create_customer_args = apply_filters( 'wc_stripe_create_customer_args', $args );
 
-			$response = WC_Stripe_API::request( $create_customer_args, 'customers' );
-		} else {
-			/**
-			 * This filter is documented in includes/class-wc-stripe-customer.php.
-			 */
-			$update_customer_args = apply_filters( 'wc_stripe_update_customer_args', $args );
-			$response             = WC_Stripe_API::request( $update_customer_args, 'customers/' . $response->id );
-		}
+		$this->validate_create_customer_request( $create_customer_args, $current_context, $order );
+
+		$response = WC_Stripe_API::request( $create_customer_args, 'customers' );
 
 		if ( ! empty( $response->error ) ) {
-			throw new WC_Stripe_Exception( print_r( $response, true ), $response->error->message );
+			throw new WC_Stripe_Exception( print_r( $response, true ), $response->error->message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 		}
 
 		$this->set_id( $response->id );
@@ -576,7 +627,7 @@ class WC_Stripe_Customer {
 	 */
 	public function update_customer( $args = [], $is_retry = false, $order = null ) {
 		if ( empty( $this->get_id() ) ) {
-			throw new WC_Stripe_Exception( 'id_required_to_update_user', __( 'Attempting to update a Stripe customer without a customer ID.', 'woocommerce-gateway-stripe' ) );
+			throw new WC_Stripe_Exception( 'id_required_to_update_user', __( 'Attempting to update a Stripe customer without a customer ID.', 'woocommerce-gateway-stripe' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 		}
 
 		$args = $this->generate_customer_request( $args, $order );
@@ -595,11 +646,11 @@ class WC_Stripe_Customer {
 			if ( $this->is_no_such_customer_error( $response->error ) && ! $is_retry ) {
 				// This can happen when switching the main Stripe account or importing users from another site.
 				// If not already retrying, recreate the customer and then try updating it again.
-				$this->recreate_customer();
-				return $this->update_customer( $args, true );
+				$this->recreate_customer( [], null, $order );
+				return $this->update_customer( $args, true, $order );
 			}
 
-			throw new WC_Stripe_Exception( print_r( $response, true ), $response->error->message );
+			throw new WC_Stripe_Exception( print_r( $response, true ), $response->error->message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 		}
 
 		$this->clear_cache();
@@ -665,11 +716,22 @@ class WC_Stripe_Customer {
 	 * error and it is no such customer.
 	 *
 	 * @since 4.1.2
-	 * @param array $error
+	 * @param \stdClass|null $error The error object from a Stripe API response.
+	 * @return bool
 	 */
 	public function is_no_such_customer_error( $error ) {
+		if ( ! $error ) {
+			return false;
+		}
+
+		// Some endpoints reference the customer as a request param and return the
+		// code/param pair; others only carry the message, so both shapes identify
+		// a missing customer.
+		if ( isset( $error->code, $error->param ) && 'resource_missing' === $error->code && 'customer' === $error->param ) {
+			return true;
+		}
+
 		return (
-			$error &&
 			'invalid_request_error' === $error->type &&
 			preg_match( '/No such customer/i', $error->message )
 		);
@@ -680,7 +742,7 @@ class WC_Stripe_Customer {
 	 * error and it is no such customer.
 	 *
 	 * @since 4.5.6
-	 * @param array $error
+	 * @param \stdClass|null $error The error object from a Stripe API response.
 	 * @return bool
 	 */
 	public function is_source_already_attached_error( $error ) {
@@ -886,9 +948,11 @@ class WC_Stripe_Customer {
 	 *
 	 * @param string[] $payment_method_types The payment method types to look for using Stripe method IDs. If the array is empty, it implies all payment method types.
 	 * @param int      $limit                The maximum number of payment methods to return. If the value is -1, no limit is applied.
+	 * @param bool     $throw_on_error       Throw on generic API errors instead of returning []. A missing customer still returns [].
 	 * @return array
+	 * @throws WC_Stripe_Exception When $throw_on_error is true and the error is not a missing customer.
 	 */
-	public function get_all_payment_methods( array $payment_method_types = [], int $limit = -1 ) {
+	public function get_all_payment_methods( array $payment_method_types = [], int $limit = -1, bool $throw_on_error = false ) {
 		if ( ! $this->get_id() ) {
 			return [];
 		}
@@ -913,14 +977,21 @@ class WC_Stripe_Customer {
 				$response = WC_Stripe_API::request( $request_params, 'payment_methods?expand[]=data.sepa_debit.generated_from.charge&expand[]=data.sepa_debit.generated_from.setup_attempt', 'GET' );
 
 				if ( ! empty( $response->error ) ) {
-					if (
-						isset( $response->error->param, $response->error->code )
-						&& 'customer' === $response->error->param
-						&& 'resource_missing' === $response->error->code
-					) {
+					if ( $this->is_no_such_customer_error( $response->error ) ) {
 						// If the customer doesn't exist, cache an empty array.
 						set_transient( $cache_key, [], DAY_IN_SECONDS );
+						return [];
 					}
+
+					// A generic error is not proof the payment methods are gone; callers reconciling
+					// local tokens must be able to tell it apart from a genuinely empty list.
+					if ( $throw_on_error ) {
+						throw new WC_Stripe_Exception(
+							print_r( $response->error, true ), // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+							__( 'There was a problem retrieving data from the Stripe API endpoint.', 'woocommerce-gateway-stripe' ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+						);
+					}
+
 					return [];
 				}
 

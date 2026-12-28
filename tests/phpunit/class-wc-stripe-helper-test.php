@@ -22,6 +22,94 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	}
 
 	/**
+	 * Rendering can differ from post content, and Stripe may become available only after an address update.
+	 *
+	 * @since x.x.x
+	 * @dataProvider provide_classic_checkout_script_contexts
+	 * @param string $content Page content.
+	 * @param bool   $form_rendered Whether the classic form has been rendered.
+	 * @param bool   $expected Whether classic checkout scripts are required.
+	 * @return void
+	 */
+	public function test_should_load_classic_checkout_scripts( string $content, bool $form_rendered, bool $expected ): void {
+		$page = self::factory()->post->create(
+			[
+				'post_type'    => 'page',
+				'post_content' => $content,
+			]
+		);
+		$this->go_to( get_permalink( $page ) );
+		$original_render_count                                     = $GLOBALS['wp_actions']['woocommerce_before_checkout_form'] ?? 0;
+		$GLOBALS['wp_actions']['woocommerce_before_checkout_form'] = (int) $form_rendered; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Isolate the render signal between page fixtures.
+		add_filter( 'woocommerce_available_payment_gateways', '__return_empty_array' );
+
+		try {
+			$this->assertSame( $expected, WC_Stripe_Helper::should_load_classic_checkout_scripts() );
+		} finally {
+			$GLOBALS['wp_actions']['woocommerce_before_checkout_form'] = $original_render_count; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Isolate the render signal between page fixtures.
+			remove_filter( 'woocommerce_available_payment_gateways', '__return_empty_array' );
+		}
+	}
+
+	/**
+	 * @since x.x.x
+	 * @return array
+	 */
+	public function provide_classic_checkout_script_contexts(): array {
+		return [
+			'plain page without a form'       => [ '', false, false ],
+			'classic cart'                    => [ '[woocommerce_cart]', false, false ],
+			'Blocks checkout'                 => [ '<!-- wp:woocommerce/checkout /-->', false, false ],
+			'unrendered checkout shortcode'   => [ '[woocommerce_checkout]', false, false ],
+			'rendered checkout shortcode'     => [ '[woocommerce_checkout]', true, true ],
+			'custom rendered checkout form'   => [ '', true, true ],
+			'rendered form with a stale post' => [ '<!-- wp:woocommerce/checkout /-->', true, true ],
+		];
+	}
+
+	/**
+	 * The available store currencies always contain the normalized base currency
+	 * and only valid strings added through the public filter.
+	 *
+	 * @param mixed    $filtered_currencies Filter return value.
+	 * @param string[] $expected_currencies Expected normalized currencies.
+	 * @return void
+	 * @dataProvider provide_available_store_currencies
+	 */
+	public function test_get_available_store_currencies( $filtered_currencies, array $expected_currencies ): void {
+		$store_currency_filter       = static function () {
+			return 'USD';
+		};
+		$available_currencies_filter = static function ( $currencies ) use ( $filtered_currencies ) {
+			return null === $filtered_currencies ? $currencies : $filtered_currencies;
+		};
+
+		add_filter( 'woocommerce_currency', $store_currency_filter );
+		add_filter( 'wc_stripe_available_store_currencies', $available_currencies_filter );
+
+		try {
+			$this->assertSame( $expected_currencies, WC_Stripe_Helper::get_available_store_currencies() );
+		} finally {
+			remove_filter( 'woocommerce_currency', $store_currency_filter );
+			remove_filter( 'wc_stripe_available_store_currencies', $available_currencies_filter );
+		}
+	}
+
+	/**
+	 * Data provider for test_get_available_store_currencies().
+	 *
+	 * @return array<string, array{mixed, string[]}>
+	 */
+	public function provide_available_store_currencies(): array {
+		return [
+			'normalizes and deduplicates currencies'  => [ [ 'eur', ' usd ', '', null, 123 ], [ 'USD', 'EUR' ] ],
+			'keeps the base currency'                 => [ [ 'EUR' ], [ 'USD', 'EUR' ] ],
+			'falls back when the filter is invalid'   => [ false, [ 'USD' ] ],
+			'keeps the supplied value when unchanged' => [ null, [ 'USD' ] ],
+		];
+	}
+
+	/**
 	 * Test for `get_transaction_url_for_id`.
 	 *
 	 * @param string $id           The Stripe object ID.
@@ -43,6 +131,174 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		return [
 			'live mode' => [ 'pi_123', false, 'https://dashboard.stripe.com/payments/pi_123' ],
 			'test mode' => [ 'ch_456', true, 'https://dashboard.stripe.com/test/payments/ch_456' ],
+		];
+	}
+
+	/**
+	 * Test for `get_external_link_open_tag`.
+	 *
+	 * @param string $url       The URL to link to.
+	 * @param string $css_class The CSS class for the anchor.
+	 * @param string $title     The title for the anchor.
+	 * @param string $expected  The expected opening tag.
+	 * @return void
+	 * @dataProvider provide_get_external_link_open_tag
+	 */
+	public function test_get_external_link_open_tag( string $url, string $css_class, string $title, string $expected ) {
+		$this->assertSame( $expected, WC_Stripe_Helper::get_external_link_open_tag( $url, $css_class, $title ) );
+	}
+
+	/**
+	 * Data provider for `test_get_external_link_open_tag`.
+	 *
+	 * @return array
+	 */
+	public function provide_get_external_link_open_tag(): array {
+		return [
+			'plain URL'                  => [
+				'https://dashboard.stripe.com/payments/pi_123',
+				'',
+				'',
+				'<a href="https://dashboard.stripe.com/payments/pi_123" target="_blank" rel="noopener noreferrer">',
+			],
+			'URL with a class'           => [
+				'https://dashboard.stripe.com/account/payments/settings',
+				'button',
+				'',
+				'<a href="https://dashboard.stripe.com/account/payments/settings" class="button" target="_blank" rel="noopener noreferrer">',
+			],
+			'URL with a title'           => [
+				'https://dashboard.stripe.com/account/payments/settings',
+				'',
+				'Stripe Dashboard',
+				'<a href="https://dashboard.stripe.com/account/payments/settings" title="Stripe Dashboard" target="_blank" rel="noopener noreferrer">',
+			],
+			'URL with a class and title' => [
+				'https://dashboard.stripe.com/account/payments/settings',
+				'button',
+				'Stripe Dashboard',
+				'<a href="https://dashboard.stripe.com/account/payments/settings" class="button" title="Stripe Dashboard" target="_blank" rel="noopener noreferrer">',
+			],
+			// esc_url() encodes "&" as "&#038;" and drops unsupported protocols entirely.
+			'URL with a query'           => [
+				'https://dashboard.stripe.com/logs/req_123?t=1&span=2',
+				'',
+				'',
+				'<a href="https://dashboard.stripe.com/logs/req_123?t=1&#038;span=2" target="_blank" rel="noopener noreferrer">',
+			],
+			'javascript: scheme'         => [
+				'javascript:alert(1)',
+				'',
+				'',
+				'<a href="" target="_blank" rel="noopener noreferrer">',
+			],
+		];
+	}
+
+	/**
+	 * Test for `get_external_link`.
+	 *
+	 * @param string $url      The URL to link to.
+	 * @param string $text     The link text.
+	 * @param string $expected The expected anchor.
+	 * @return void
+	 * @dataProvider provide_get_external_link
+	 */
+	public function test_get_external_link( string $url, string $text, string $expected ) {
+		$this->assertSame( $expected, WC_Stripe_Helper::get_external_link( $url, $text ) );
+	}
+
+	/**
+	 * Data provider for `test_get_external_link`.
+	 *
+	 * @return array
+	 */
+	public function provide_get_external_link(): array {
+		return [
+			'text defaults to the URL'   => [
+				'https://dashboard.stripe.com/logs/req_123?t=1&span=2',
+				'',
+				'<a href="https://dashboard.stripe.com/logs/req_123?t=1&#038;span=2" target="_blank" rel="noopener noreferrer">https://dashboard.stripe.com/logs/req_123?t=1&amp;span=2</a>',
+			],
+			'custom text is escaped'     => [
+				'https://dashboard.stripe.com/customers/cus_123',
+				'<b>Stripe</b> customer page',
+				'<a href="https://dashboard.stripe.com/customers/cus_123" target="_blank" rel="noopener noreferrer">&lt;b&gt;Stripe&lt;/b&gt; customer page</a>',
+			],
+			'existing entities are kept' => [
+				'https://dashboard.stripe.com/customers/cus_123',
+				'Stripe customer page &rarr;',
+				'<a href="https://dashboard.stripe.com/customers/cus_123" target="_blank" rel="noopener noreferrer">Stripe customer page &rarr;</a>',
+			],
+		];
+	}
+
+	/**
+	 * Test for `is_valid_stripe_id`.
+	 *
+	 * @param mixed             $id       The value to validate.
+	 * @param string|array|null $prefixes Allowed prefix(es).
+	 * @param bool              $expected Whether the value should be considered a valid Stripe ID.
+	 * @return void
+	 * @dataProvider provide_is_valid_stripe_id
+	 */
+	public function test_is_valid_stripe_id( $id, $prefixes, bool $expected ) {
+		$this->assertSame( $expected, WC_Stripe_Helper::is_valid_stripe_id( $id, $prefixes ) );
+	}
+
+	/**
+	 * Data provider for `test_is_valid_stripe_id`.
+	 *
+	 * Covers the payment-method grammar used at the checkout boundary as well as the structural
+	 * delimiters that must never be accepted, since the value is concatenated into Stripe API paths.
+	 *
+	 * @return array
+	 */
+	public function provide_is_valid_stripe_id(): array {
+		$pm_prefixes = [ 'pm', 'src', 'card' ];
+
+		return [
+			// Valid identifiers.
+			'valid pm'                     => [ 'pm_1MqLiJLkdIwHu7ixUEgbFdYF', $pm_prefixes, true ],
+			'valid src'                    => [ 'src_1AbCdEfGhIjKlMnO', $pm_prefixes, true ],
+			'valid legacy card'            => [ 'card_1AbCdEfGhIjKlMnO', $pm_prefixes, true ],
+			'valid with any prefix'        => [ 'cus_1AbCdEfG', null, true ],
+			'valid explicit single prefix' => [ 'seti_1AbCdEfG', 'seti', true ],
+			'minimum valid token'          => [ 'pm_a', $pm_prefixes, true ],
+			'underscores within token'     => [ 'pm_a_b_c', $pm_prefixes, true ],
+
+			// Wrong prefix for the allowed set.
+			'disallowed prefix'            => [ 'cus_1AbCdEfG', $pm_prefixes, false ],
+			'prefix mismatch'              => [ 'seti_1AbCdEfG', 'pm', false ],
+
+			// An empty allow-list (or empty prefix string) must validate nothing, not accept "_token".
+			'empty prefix array'           => [ '_x', [], false ],
+			'empty explicit prefix'        => [ '_x', '', false ],
+
+			// Structural delimiters that survive sanitize_text_field() but must be rejected.
+			'path traversal / attach'      => [ 'pm_1AbC/../setup_intents', $pm_prefixes, false ],
+			'slash'                        => [ 'pm_1AbC/extra', $pm_prefixes, false ],
+			'dot segment'                  => [ 'pm_1AbC.setup', $pm_prefixes, false ],
+			'query delimiter'              => [ 'pm_1AbC?foo=bar', $pm_prefixes, false ],
+			'ampersand'                    => [ 'pm_1AbC&foo=bar', $pm_prefixes, false ],
+			'equals'                       => [ 'pm_1AbC=bar', $pm_prefixes, false ],
+			'fragment'                     => [ 'pm_1AbC#frag', $pm_prefixes, false ],
+			'bracket'                      => [ 'pm_1AbC[0]', $pm_prefixes, false ],
+			'full retargeting payload'     => [ '../setup_intents?payment_method_types[]=card&usage=on_session#', $pm_prefixes, false ],
+			'newline control char'         => [ "pm_1AbC\nfoo", $pm_prefixes, false ],
+			'trailing newline'             => [ "pm_1AbC\n", $pm_prefixes, false ],
+
+			// Malformed shapes.
+			'empty string'                 => [ '', $pm_prefixes, false ],
+			'no prefix separator'          => [ 'pm1AbC', $pm_prefixes, false ],
+			'prefix only'                  => [ 'pm_', $pm_prefixes, false ],
+			'non-string'                   => [ 12345, $pm_prefixes, false ],
+			'null value'                   => [ null, $pm_prefixes, false ],
+			'pm max length (255 total)'    => [ 'pm_' . str_repeat( 'a', 252 ), $pm_prefixes, true ],
+			'src max length (255 total)'   => [ 'src_' . str_repeat( 'a', 251 ), $pm_prefixes, true ],
+			'card max length (255 total)'  => [ 'card_' . str_repeat( 'a', 250 ), $pm_prefixes, true ],
+			'over length (256 total)'      => [ 'pm_' . str_repeat( 'a', 253 ), $pm_prefixes, false ],
+			'long prefix over 255'         => [ str_repeat( 'a', 260 ) . '_x', null, false ],
 		];
 	}
 
@@ -386,6 +642,118 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	}
 
 	/**
+	 * Test for `get_order_by_refund_id`.
+	 *
+	 * The lookup must always resolve to the PARENT order: the refund ID may live on the
+	 * parent's meta (historical orders) or on the refund record's meta (per-refund storage).
+	 *
+	 * @param string $target         Which object carries the refund ID meta. One of 'order', 'refund', or 'none'.
+	 * @param bool   $use_hpos       Whether to enable or disable HPOS.
+	 * @param bool   $expect_success Whether the parent order should be returned.
+	 * @dataProvider provide_test_get_order_by_refund_id
+	 */
+	public function test_get_order_by_refund_id( string $target, bool $use_hpos, bool $expect_success ): void {
+		$previous_hpos_setting = get_option( 'woocommerce_custom_orders_table_enabled', 'no' );
+		$new_hpos_setting      = $use_hpos ? 'yes' : 'no';
+
+		try {
+			// Allow HPOS to be toggled regardless of database state.
+			add_filter( 'wc_allow_changing_orders_storage_while_sync_is_pending', '__return_true' );
+
+			if ( $new_hpos_setting !== $previous_hpos_setting ) {
+				update_option( 'woocommerce_custom_orders_table_enabled', $new_hpos_setting );
+			}
+
+			$order           = WC_Helper_Order::create_order();
+			$order_id        = $order->get_id();
+			$refund_id       = 're_lookup_mock';
+			$refund_meta_key = WC_Stripe_Test_Helper::get_class_const_value( WC_Stripe_Order_Helper::class, 'META_STRIPE_REFUND_ID', 'string' );
+
+			if ( 'order' === $target ) {
+				WC_Stripe_Order_Helper::get_instance()->update_stripe_refund_id( $order, $refund_id );
+				$order->save_meta_data();
+			} elseif ( 'refund' === $target ) {
+				$refund = wc_create_refund(
+					[
+						'amount'   => $order->get_total(),
+						'order_id' => $order_id,
+						'reason'   => 'Test refund',
+					]
+				);
+
+				$refund->update_meta_data( $refund_meta_key, $refund_id );
+				$refund->save_meta_data();
+			}
+
+			$found = WC_Stripe_Helper::get_order_by_refund_id( $refund_id );
+
+			if ( $expect_success ) {
+				$this->assertInstanceOf( WC_Order::class, $found );
+				$this->assertSame( $order_id, $found->get_id() );
+			} else {
+				$this->assertFalse( $found );
+			}
+		} finally {
+			if ( $new_hpos_setting !== $previous_hpos_setting ) {
+				update_option( 'woocommerce_custom_orders_table_enabled', $previous_hpos_setting );
+			}
+			remove_filter( 'wc_allow_changing_orders_storage_while_sync_is_pending', '__return_true' );
+		}
+	}
+
+	/**
+	 * An empty refund ID must return `false` early, even when an order carries an
+	 * empty-string `_stripe_refund_id` meta value that a meta query would match.
+	 */
+	public function test_get_order_by_refund_id_returns_false_for_empty_id(): void {
+		$order = WC_Helper_Order::create_order();
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_refund_id( $order, '' );
+		$order->save_meta_data();
+
+		$this->assertFalse( WC_Stripe_Helper::get_order_by_refund_id( '' ) );
+	}
+
+	/**
+	 * Data provider for `test_get_order_by_refund_id`.
+	 *
+	 * @return array
+	 */
+	public function provide_test_get_order_by_refund_id(): array {
+		return [
+			'meta on parent, legacy'        => [
+				'target'         => 'order',
+				'use_hpos'       => false,
+				'expect_success' => true,
+			],
+			'meta on parent, HPOS'          => [
+				'target'         => 'order',
+				'use_hpos'       => true,
+				'expect_success' => true,
+			],
+			'meta on refund record, legacy' => [
+				'target'         => 'refund',
+				'use_hpos'       => false,
+				'expect_success' => true,
+			],
+			'meta on refund record, HPOS'   => [
+				'target'         => 'refund',
+				'use_hpos'       => true,
+				'expect_success' => true,
+			],
+			'unknown refund id, legacy'     => [
+				'target'         => 'none',
+				'use_hpos'       => false,
+				'expect_success' => false,
+			],
+			'unknown refund id, HPOS'       => [
+				'target'         => 'none',
+				'use_hpos'       => true,
+				'expect_success' => false,
+			],
+		];
+	}
+
+	/**
 	 * Test for `get_order_by_setup_intent_id`.
 	 *
 	 * @param string|null $intent_target  Which object to save the SetupIntent ID on. One of null, 'refund', or 'order'.
@@ -490,18 +858,18 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	/**
 	 * Test for `get_stripe_amount`
 	 *
-	 * @param int    $total    The total amount.
-	 * @param string $currency The currency.
-	 * @param int    $expected The expected amount.
+	 * @param float|int|string $total    The total amount.
+	 * @param string           $currency The currency.
+	 * @param int              $expected The expected amount.
 	 * @dataProvider provide_test_get_stripe_amount
 	 */
-	public function test_get_stripe_amount( int $total, string $currency, int $expected, int $price_decimals_setting = 2 ): void {
+	public function test_get_stripe_amount( $total, string $currency, int $expected, int $price_decimals_setting = 2 ): void {
 		if ( 2 !== $price_decimals_setting ) {
 			update_option( 'woocommerce_price_num_decimals', $price_decimals_setting );
 		}
 
 		$amount = WC_Stripe_Helper::get_stripe_amount( $total, $currency );
-		$this->assertEquals( $expected, $amount );
+		$this->assertSame( $expected, $amount );
 	}
 
 	/**
@@ -510,7 +878,21 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	 * @return array
 	 */
 	public function provide_test_get_stripe_amount(): array {
+		$maximum = min( 999999999999, PHP_INT_MAX );
+
 		return [
+			'zero total'                                              => [ 0, 'USD', 0 ],
+			'fractional cents round up'                               => [ '19.995', 'USD', 2000 ],
+			'fractional cents round down'                             => [ 19.994, 'USD', 1999 ],
+			'binary floating point precision'                         => [ 0.58, 'USD', 58 ],
+			'negative amount'                                         => [ -12.34, 'USD', 1234 ],
+			'zero decimal truncation'                                 => [ '100.99', 'JPY', 100 ],
+			'three decimal truncation'                                => [ '12.345', 'BHD', 12340, 3 ],
+			'three decimal negative amount'                           => [ '-12.345', 'BHD', 12340, 3 ],
+			'largest portable integer amount'                         => [ 2147483646, 'JPY', 2147483646 ],
+			'zero decimal maximum'                                    => [ $maximum, 'JPY', $maximum ],
+			'two decimal maximum'                                     => [ $maximum / 100, 'USD', $maximum ],
+			'three decimal maximum'                                   => [ $maximum / 1000, 'BHD', $maximum - ( $maximum % 10 ) ],
 			WC_Stripe_Currency_Code::UNITED_STATES_DOLLAR             => [
 				'total'    => 100,
 				'currency' => WC_Stripe_Currency_Code::UNITED_STATES_DOLLAR,
@@ -548,6 +930,39 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 				'expected' => 100,
 			],
 		];
+	}
+
+	/**
+	 * Amounts above Stripe's or PHP's limit must fail before integer conversion.
+	 *
+	 * @dataProvider provide_oversized_stripe_amounts
+	 */
+	public function test_get_stripe_amount_rejects_oversized_totals( $total, string $currency ): void {
+		$this->expectException( WC_Stripe_Exception::class );
+		$this->expectExceptionMessage( 'Amount exceeds the supported payment range.' );
+		WC_Stripe_Helper::get_stripe_amount( $total, $currency );
+	}
+
+	public function provide_oversized_stripe_amounts(): array {
+		$cases = [];
+		foreach ( [
+			'USD' => 100,
+			'JPY' => 1,
+			'BHD' => 1000,
+		] as $currency => $multiplier ) {
+			foreach ( [
+				'Stripe maximum'   => 1000000000000 / $multiplier,
+				'integer boundary' => ( PHP_INT_MAX + 1.0 ) / $multiplier,
+				'wraps to zero'    => ( 2 ** 64 ) / $multiplier,
+				'wraps to small'   => ( 2 ** 64 + 8192 ) / $multiplier,
+				'negative total'   => -( 2 ** 64 ) / $multiplier,
+			] as $name => $total ) {
+				$cases[ "$currency $name" ] = [ $total, $currency ];
+			}
+			$cases[ "$currency numeric string" ] = [ '18446744073709551616.00', $currency ];
+		}
+
+		return $cases;
 	}
 
 	/**
@@ -774,6 +1189,37 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	}
 
 	/**
+	 * Test for `order_supports_level3_data` with invalid order data.
+	 *
+	 * @dataProvider provide_invalid_order_for_order_supports_level3_data
+	 * @param mixed $order The invalid order data.
+	 * @return void
+	 */
+	public function test_order_supports_level3_data_with_invalid_order( $order ): void {
+		$this->assertFalse( WC_Stripe_Helper::order_supports_level3_data( $order ) );
+	}
+
+	/**
+	 * Data provider for {@see test_order_supports_level3_data_with_invalid_order()}.
+	 *
+	 * @return array
+	 */
+	public function provide_invalid_order_for_order_supports_level3_data(): array {
+		return [
+			'null'            => [ null ],
+			'false'           => [ false ],
+			'string'          => [ 'invalid' ],
+			'int'             => [ 123 ],
+			'float'           => [ 123.45 ],
+			'true'            => [ true ],
+			'array'           => [ [ 'invalid' ] ],
+			'object'          => [ new stdClass() ],
+			'WP_Error'        => [ new WP_Error( 'invalid', 'Invalid order data' ) ],
+			'WC_Order_Refund' => [ $this->getMockBuilder( WC_Order_Refund::class )->disableOriginalConstructor()->getMock() ],
+		];
+	}
+
+	/**
 	 * Provider for `test_payment_method_allows_manual_capture`
 	 *
 	 * @return array
@@ -807,39 +1253,6 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		];
 	}
 
-	public function provide_is_wallet_payment_method(): array {
-		return [
-			'Apple Pay'  => [
-				'apple_pay',
-				false,
-			],
-			'Google Pay' => [
-				'google_pay',
-				false,
-			],
-			'Alipay'     => [
-				WC_Stripe_Payment_Methods::ALIPAY,
-				false,
-			],
-			'Klarna'     => [
-				WC_Stripe_Payment_Methods::KLARNA,
-				false,
-			],
-			'EPS'        => [
-				WC_Stripe_Payment_Methods::EPS,
-				false,
-			],
-			'WeChat'     => [
-				WC_Stripe_Payment_Methods::WECHAT_PAY,
-				true,
-			],
-			'Cash App'   => [
-				WC_Stripe_Payment_Methods::CASHAPP_PAY,
-				true,
-			],
-		];
-	}
-
 	/**
 	 * Test for `update_main_stripe_settings`, `get_stripe_settings` and `delete_main_stripe_settings`.
 	 *
@@ -853,6 +1266,24 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		WC_Stripe_Helper::delete_main_stripe_settings();
 		$current_settings = WC_Stripe_Helper::get_stripe_settings();
 		$this->assertSame( [], $current_settings );
+	}
+
+	/**
+	 * get_stripe_settings( $method ) reads the raw per-method option and always
+	 * returns an array, including when the option is missing or malformed.
+	 *
+	 * @return void
+	 */
+	public function test_get_stripe_settings_reads_per_method_option() {
+		update_option( 'woocommerce_stripe_boleto_settings', [ 'foo' => 'bar' ] );
+		$this->assertEquals( [ 'foo' => 'bar' ], WC_Stripe_Helper::get_stripe_settings( WC_Stripe_Payment_Methods::BOLETO ) );
+
+		delete_option( 'woocommerce_stripe_boleto_settings' );
+		$this->assertSame( [], WC_Stripe_Helper::get_stripe_settings( WC_Stripe_Payment_Methods::BOLETO ) );
+
+		update_option( 'woocommerce_stripe_boleto_settings', 'not-an-array' );
+		$this->assertSame( [], WC_Stripe_Helper::get_stripe_settings( WC_Stripe_Payment_Methods::BOLETO ) );
+		delete_option( 'woocommerce_stripe_boleto_settings' );
 	}
 
 	/**
@@ -1784,10 +2215,11 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	 * @param bool   $expected           Expected result.
 	 * @param string $account_country    Two-letter ISO country code for the Stripe account. Defaults to 'US'.
 	 * @param bool   $webhook_enabled    Whether the Stripe webhook endpoint is enabled. Defaults to true.
+	 * @param bool   $customer_mismatch  Whether the current customer session is flagged for a Checkout Session amount mismatch. Defaults to false.
 	 * @return void
 	 * @dataProvider provide_is_adaptive_pricing_supported
 	 */
-	public function test_is_adaptive_pricing_supported( bool $is_checkout, bool $has_block, string $adaptive_pricing, ?array $cart_product_types, bool $expected, string $account_country = 'US', bool $webhook_enabled = true ): void {
+	public function test_is_adaptive_pricing_supported( bool $is_checkout, bool $has_block, string $adaptive_pricing, ?array $cart_product_types, bool $expected, string $account_country = 'US', bool $webhook_enabled = true, bool $customer_mismatch = false ): void {
 		$original_stripe_settings                          = WC_Stripe_Helper::get_stripe_settings();
 		$new_stripe_settings                               = $original_stripe_settings;
 		$new_stripe_settings['adaptive_pricing']           = $adaptive_pricing;
@@ -1806,13 +2238,27 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		}
 		WC_Stripe_Helper::update_main_stripe_settings( $new_stripe_settings );
 
+		$webhook_status_cache_key = WC_Stripe_Webhook_Settings::WEBHOOK_STATUS_CACHE_KEY;
+
 		// is_webhook_enabled() short-circuits on a cached status, so we don't hit the Stripe API here.
 		if ( $webhook_enabled ) {
-			set_transient( WC_Stripe_Account::LIVE_WEBHOOK_STATUS_OPTION, 'enabled', HOUR_IN_SECONDS );
-			set_transient( WC_Stripe_Account::TEST_WEBHOOK_STATUS_OPTION, 'enabled', HOUR_IN_SECONDS );
+			WC_Stripe_Database_Cache::set_with_mode( $webhook_status_cache_key, 'enabled', HOUR_IN_SECONDS, 'live' );
+			WC_Stripe_Database_Cache::set_with_mode( $webhook_status_cache_key, 'enabled', HOUR_IN_SECONDS, 'test' );
 		} else {
-			delete_transient( WC_Stripe_Account::LIVE_WEBHOOK_STATUS_OPTION );
-			delete_transient( WC_Stripe_Account::TEST_WEBHOOK_STATUS_OPTION );
+			WC_Stripe_Database_Cache::delete_with_mode( $webhook_status_cache_key, 'live' );
+			WC_Stripe_Database_Cache::delete_with_mode( $webhook_status_cache_key, 'test' );
+		}
+
+		if ( $customer_mismatch ) {
+			WC()->session->init();
+			$amount_mismatch_session_key = WC_Stripe_Test_Helper::get_class_const_value( WC_Stripe_Checkout_Session_Context::class, 'AMOUNT_MISMATCH_SESSION_KEY', 'string' );
+			WC()->session->set( $amount_mismatch_session_key, 'yes' );
+		}
+
+		if ( $customer_mismatch ) {
+			WC()->session->init();
+			$amount_mismatch_session_key = WC_Stripe_Test_Helper::get_class_const_value( WC_Stripe_Checkout_Session_Context::class, 'AMOUNT_MISMATCH_SESSION_KEY', 'string' );
+			WC()->session->set( $amount_mismatch_session_key, 'yes' );
 		}
 
 		$is_checkout_filter = function () use ( $is_checkout ) {
@@ -1872,8 +2318,13 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 
 		remove_filter( 'woocommerce_is_checkout', $is_checkout_filter );
 		WC_Stripe_Helper::update_main_stripe_settings( $original_stripe_settings );
-		delete_transient( WC_Stripe_Account::LIVE_WEBHOOK_STATUS_OPTION );
-		delete_transient( WC_Stripe_Account::TEST_WEBHOOK_STATUS_OPTION );
+		$webhook_status_cache_key = WC_Stripe_Webhook_Settings::WEBHOOK_STATUS_CACHE_KEY;
+		WC_Stripe_Database_Cache::delete_with_mode( $webhook_status_cache_key, 'live' );
+		WC_Stripe_Database_Cache::delete_with_mode( $webhook_status_cache_key, 'test' );
+		if ( WC()->session ) {
+			$amount_mismatch_session_key = WC_Stripe_Test_Helper::get_class_const_value( WC_Stripe_Checkout_Session_Context::class, 'AMOUNT_MISMATCH_SESSION_KEY', 'string' );
+			WC()->session->set( $amount_mismatch_session_key, null );
+		}
 		\WC_Subscriptions_Product::set_is_subscription( false );
 		\WC_Subscriptions_Product::set_subscription_product_ids( [] );
 		\WC_Pre_Orders_Product::set_is_pre_order_charged_upon_release( false );
@@ -1889,6 +2340,65 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		}
 
 		$this->assertSame( $expected, $actual );
+	}
+
+	/**
+	 * A remote disable of Optimized Checkout must also disable Adaptive Pricing.
+	 *
+	 * @return void
+	 */
+	public function test_is_adaptive_pricing_supported_respects_remote_oc_disable(): void {
+		$original_stripe_settings = WC_Stripe_Helper::get_stripe_settings();
+
+		$new_stripe_settings = array_merge(
+			is_array( $original_stripe_settings ) ? $original_stripe_settings : [],
+			[
+				'testmode'                   => 'no',
+				'adaptive_pricing'           => 'yes',
+				'optimized_checkout_element' => 'yes',
+				'capture'                    => 'yes',
+				'pmc_enabled'                => 'yes',
+				'webhook_data'               => [
+					'id'     => 'we_live',
+					'secret' => 'whsec_live',
+				],
+			]
+		);
+		WC_Stripe_Helper::update_main_stripe_settings( $new_stripe_settings );
+
+		// is_webhook_enabled() short-circuits on a cached status, so we don't hit the Stripe API here.
+		$webhook_status_cache_key = WC_Stripe_Webhook_Settings::WEBHOOK_STATUS_CACHE_KEY;
+		WC_Stripe_Database_Cache::set_with_mode( $webhook_status_cache_key, 'enabled', HOUR_IN_SECONDS, 'live' );
+
+		add_filter( 'woocommerce_is_checkout', '__return_true' );
+		update_option( '_wcstripe_remote_config_enabled', 'yes' );
+		WC_Stripe_Remote_Config::reset_in_memory_cache();
+		delete_option( '_wcstripe_remote_config_live' );
+
+		WC()->cart->empty_cart();
+		$this->set_stripe_account_data( [ 'country' => 'US' ] );
+
+		try {
+			// Baseline: with no remote flag cached, all local conditions pass.
+			$this->assertTrue( WC_Stripe_Helper::is_adaptive_pricing_supported(), 'AP must be supported before the remote disable' );
+
+			WC_Stripe_Remote_Config::get_instance()->apply(
+				'live',
+				[
+					'flags'        => [ 'optimized_checkout' => false ],
+					'generated_at' => '2026-05-09T12:00:00Z',
+				]
+			);
+
+			$this->assertFalse( WC_Stripe_Helper::is_adaptive_pricing_supported(), 'AP must be disabled by the remote OC disable' );
+		} finally {
+			remove_filter( 'woocommerce_is_checkout', '__return_true' );
+			delete_option( '_wcstripe_remote_config_enabled' );
+			WC_Stripe_Remote_Config::reset_in_memory_cache();
+			delete_option( '_wcstripe_remote_config_live' );
+			WC_Stripe_Database_Cache::delete_with_mode( $webhook_status_cache_key, 'live' );
+			WC_Stripe_Helper::update_main_stripe_settings( $original_stripe_settings );
+		}
 	}
 
 	/**
@@ -2000,18 +2510,30 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 				'account_country'    => 'US',
 				'webhook_enabled'    => false,
 			],
+			'customer hit an amount mismatch'           => [
+				'is_checkout'        => true,
+				'has_block'          => false,
+				'adaptive_pricing'   => 'yes',
+				'cart_product_types' => [ 'simple' ],
+				'expected'           => false,
+				'account_country'    => 'US',
+				'webhook_enabled'    => true,
+				'customer_mismatch'  => true,
+			],
 		];
 	}
 
 	/**
 	 * Tests for `build_line_items`.
 	 *
-	 * @param bool  $itemized       Whether itemized line items are enabled.
-	 * @param array $expected_items The expected line items.
+	 * @param bool       $itemized       Whether itemized line items are enabled.
+	 * @param array      $expected_items The expected line items.
+	 * @param ?float     $fee_amount     Optional cart fee amount to add (negative for a discount-as-fee, positive for a surcharge).
+	 * @param string     $fee_name       Name for the optional cart fee.
 	 * @return void
 	 * @dataProvider provide_test_build_line_items
 	 */
-	public function test_build_line_items( bool $itemized = false, array $expected_items = [] ): void {
+	public function test_build_line_items( bool $itemized = false, array $expected_items = [], ?float $fee_amount = null, string $fee_name = 'Cart fee' ): void {
 		update_option( 'woocommerce_calc_taxes', 'yes' );
 
 		$product = WC_Helper_Product::create_simple_product();
@@ -2028,6 +2550,12 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 
 		WC()->cart->add_to_cart( $product->get_id(), 1 );
 		WC()->cart->add_discount( 'TESTDISCOUNT' );
+
+		if ( null !== $fee_amount ) {
+			// Mirrors how third-party discount extensions (e.g. Discount Rules "apply as fee")
+			// add a negative cart fee instead of a coupon.
+			WC()->cart->add_fee( $fee_name, $fee_amount );
+		}
 
 		$actual = WC_Stripe_Helper::build_line_items( $itemized );
 
@@ -2048,7 +2576,7 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	 * @param string  $store_currency           WooCommerce store currency code.
 	 * @param ?string $expected                 Expected return value.
 	 * @param bool    $webhook_enabled          Whether the Stripe webhook endpoint is enabled. Defaults to true.
-	 * @param bool    $amount_mismatch_detected Whether Adaptive Pricing was disabled due to amount mismatches. Defaults to false.
+	 * @param bool    $amount_mismatch_detected Whether the legacy amount-mismatch marker option is set. Defaults to false.
 	 * @param bool    $manual_capture           Whether manual capture is enabled. Defaults to false.
 	 * @return void
 	 * @dataProvider provide_test_get_adaptive_pricing_account_unavailable_reason
@@ -2078,13 +2606,15 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		}
 		WC_Stripe_Helper::update_main_stripe_settings( $settings );
 
+		$webhook_status_cache_key = WC_Stripe_Webhook_Settings::WEBHOOK_STATUS_CACHE_KEY;
+
 		// is_webhook_enabled() short-circuits on a cached status, so we don't hit the Stripe API here.
 		if ( $webhook_enabled ) {
-			set_transient( WC_Stripe_Account::LIVE_WEBHOOK_STATUS_OPTION, 'enabled', HOUR_IN_SECONDS );
-			set_transient( WC_Stripe_Account::TEST_WEBHOOK_STATUS_OPTION, 'enabled', HOUR_IN_SECONDS );
+			WC_Stripe_Database_Cache::set_with_mode( $webhook_status_cache_key, 'enabled', HOUR_IN_SECONDS, 'live' );
+			WC_Stripe_Database_Cache::set_with_mode( $webhook_status_cache_key, 'enabled', HOUR_IN_SECONDS, 'test' );
 		} else {
-			delete_transient( WC_Stripe_Account::LIVE_WEBHOOK_STATUS_OPTION );
-			delete_transient( WC_Stripe_Account::TEST_WEBHOOK_STATUS_OPTION );
+			WC_Stripe_Database_Cache::delete_with_mode( $webhook_status_cache_key, 'live' );
+			WC_Stripe_Database_Cache::delete_with_mode( $webhook_status_cache_key, 'test' );
 		}
 
 		if ( $amount_mismatch_detected ) {
@@ -2104,8 +2634,10 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		update_option( 'woocommerce_currency', $original_currency );
 		delete_option( 'wc_stripe_adaptive_pricing_session_amount_mismatch_detected' );
 		WC_Stripe_Helper::update_main_stripe_settings( $original_settings );
-		delete_transient( WC_Stripe_Account::LIVE_WEBHOOK_STATUS_OPTION );
-		delete_transient( WC_Stripe_Account::TEST_WEBHOOK_STATUS_OPTION );
+
+		$webhook_status_cache_key = WC_Stripe_Webhook_Settings::WEBHOOK_STATUS_CACHE_KEY;
+		WC_Stripe_Database_Cache::delete_with_mode( $webhook_status_cache_key, 'live' );
+		WC_Stripe_Database_Cache::delete_with_mode( $webhook_status_cache_key, 'test' );
 
 		$this->assertSame( $expected, $actual );
 	}
@@ -2270,7 +2802,7 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 				'expected'        => 'webhooks-disabled',
 				'webhook_enabled' => false,
 			],
-			'Live mode, disabled due to amount mismatch → amount-mismatch-detected'         => [
+			'Live mode, stale amount-mismatch marker is ignored → null'                     => [
 				'account_data'             => [
 					'country'           => 'US',
 					'external_accounts' => [
@@ -2281,11 +2813,11 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 				],
 				'test_mode'                => false,
 				'store_currency'           => 'USD',
-				'expected'                 => 'amount-mismatch-detected',
+				'expected'                 => null,
 				'webhook_enabled'          => true,
 				'amount_mismatch_detected' => true,
 			],
-			'Test mode, disabled due to amount mismatches → amount-mismatches-encountered (gate applies before test mode)' => [
+			'Test mode, stale amount-mismatch marker is ignored → null'                     => [
 				'account_data'             => [
 					'country'           => 'US',
 					'external_accounts' => [
@@ -2294,37 +2826,7 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 				],
 				'test_mode'                => true,
 				'store_currency'           => 'USD',
-				'expected'                 => 'amount-mismatch-detected',
-				'webhook_enabled'          => true,
-				'amount_mismatch_detected' => true,
-			],
-			'Webhooks disabled takes precedence over amount mismatches → webhooks-disabled' => [
-				'account_data'             => [
-					'country'           => 'US',
-					'external_accounts' => [
-						'data' => [
-							[ 'currency' => 'usd' ],
-						],
-					],
-				],
-				'test_mode'                => false,
-				'store_currency'           => 'USD',
-				'expected'                 => 'webhooks-disabled',
-				'webhook_enabled'          => false,
-				'amount_mismatch_detected' => true,
-			],
-			'India account takes precedence over amount mismatches → account-country'       => [
-				'account_data'             => [
-					'country'           => 'IN',
-					'external_accounts' => [
-						'data' => [
-							[ 'currency' => 'inr' ],
-						],
-					],
-				],
-				'test_mode'                => false,
-				'store_currency'           => 'USD',
-				'expected'                 => 'account-country',
+				'expected'                 => null,
 				'webhook_enabled'          => true,
 				'amount_mismatch_detected' => true,
 			],
@@ -2338,7 +2840,7 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	 */
 	public function provide_test_build_line_items(): array {
 		return [
-			'itemized'     => [
+			'itemized'                                                          => [
 				'itemized'       => true,
 				'expected items' => [
 					[
@@ -2361,7 +2863,7 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 					],
 				],
 			],
-			'non-itemized' => [
+			'non-itemized'                                                      => [
 				'itemized'       => false,
 				'expected items' => array_merge(
 					[
@@ -2380,6 +2882,62 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 						],
 					],
 				),
+			],
+			// A negative cart fee (e.g. a discount extension applying its discount as a cart
+			// fee instead of a coupon) must be tagged the same way the coupon discount item
+			// is, so the express checkout client re-applies the sign. Without the `key`, the
+			// item stays positive and the summed display items exceed the cart total, which
+			// Stripe rejects. See https://github.com/woocommerce/woocommerce-gateway-stripe/issues/5926.
+			'non-itemized with a negative cart fee (discount applied as a fee)' => [
+				'itemized'       => false,
+				'expected items' => [
+					[
+						'label'  => 'Subtotal',
+						'amount' => 1000,
+					],
+					[
+						'label'  => 'Tax',
+						'amount' => 0,
+					],
+					[
+						'key'    => 'total_discount',
+						'label'  => 'Discount',
+						'amount' => 100,
+					],
+					[
+						'key'    => 'total_discount',
+						'label'  => 'Cart fee',
+						'amount' => 500,
+					],
+				],
+				'fee_amount'     => -5.0,
+				'fee_name'       => 'Cart fee',
+			],
+			// A positive cart fee (e.g. a surcharge) is not a discount and must not be
+			// negated or tagged; it is summed into the total like any other line item.
+			'non-itemized with a positive cart fee (surcharge)'                 => [
+				'itemized'       => false,
+				'expected items' => [
+					[
+						'label'  => 'Subtotal',
+						'amount' => 1000,
+					],
+					[
+						'label'  => 'Tax',
+						'amount' => 0,
+					],
+					[
+						'key'    => 'total_discount',
+						'label'  => 'Discount',
+						'amount' => 100,
+					],
+					[
+						'label'  => 'Cart fee',
+						'amount' => 500,
+					],
+				],
+				'fee_amount'     => 5.0,
+				'fee_name'       => 'Cart fee',
 			],
 		];
 	}
@@ -2448,6 +3006,35 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 				false,
 			],
 		];
+	}
+
+	/**
+	 * The three Customize express checkouts controllers share these gate params; assert the shape
+	 * and that the connection gate tracks the saved keys.
+	 *
+	 * @return void
+	 */
+	public function test_get_express_checkout_simulator_gate_params(): void {
+		$settings                         = WC_Stripe_Helper::get_stripe_settings();
+		$settings['testmode']             = 'yes';
+		$settings['test_publishable_key'] = 'pk_test_123';
+		$settings['test_secret_key']      = 'sk_test_123';
+		WC_Stripe_Helper::update_main_stripe_settings( $settings );
+
+		$params = WC_Stripe_Helper::get_express_checkout_simulator_gate_params();
+
+		$this->assertArrayHasKey( 'is_account_connected', $params );
+		$this->assertArrayHasKey( 'is_https', $params );
+		$this->assertArrayHasKey( 'is_test_mode', $params );
+		$this->assertTrue( $params['is_account_connected'] );
+		$this->assertTrue( $params['is_test_mode'] );
+
+		// Dropping a key flips the connection gate, so the simulator reflects a disconnected account.
+		$settings['test_secret_key'] = '';
+		WC_Stripe_Helper::update_main_stripe_settings( $settings );
+
+		$params = WC_Stripe_Helper::get_express_checkout_simulator_gate_params();
+		$this->assertFalse( $params['is_account_connected'] );
 	}
 
 	/**
@@ -2528,6 +3115,62 @@ class WC_Stripe_Helper_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 				'automatic capture' => false,
 				'expected'          => false,
 			],
+		];
+	}
+
+	/**
+	 * The shared helper must produce the canonical 'stripe' handle.
+	 *
+	 * @return void
+	 */
+	public function test_register_stripe_js_registers_the_stripe_handle() {
+		wp_deregister_script( 'stripe' );
+
+		WC_Stripe_Helper::register_stripe_js();
+
+		$this->assertTrue( wp_script_is( 'stripe', 'registered' ) );
+		$registered = wp_scripts()->registered['stripe'];
+		$this->assertSame( 'https://js.stripe.com/dahlia/stripe.js', $registered->src );
+		$this->assertSame( 1, wp_scripts()->get_data( 'stripe', 'group' ), 'Stripe.js must load in the footer.' );
+	}
+
+	/**
+	 * The script gate honors the stored locations: an absent option means the default
+	 * placement and a non-array value means every location was unchecked.
+	 *
+	 * @param array|string|null $locations Stored locations value; null omits the key.
+	 * @param bool              $expected  Whether product-page scripts should load.
+	 * @return void
+	 * @dataProvider provide_should_load_scripts_location_shapes
+	 */
+	public function test_should_load_scripts_honors_stored_locations( $locations, bool $expected ) {
+		$settings = [ 'express_checkout' => 'yes' ];
+		if ( null !== $locations ) {
+			$settings['express_checkout_button_locations'] = $locations;
+		}
+		update_option( 'woocommerce_stripe_settings', $settings );
+
+		// The filter default would mask a gate miss; force it off.
+		add_filter( 'wc_stripe_load_scripts_on_product_page_when_prbs_disabled', '__return_false' );
+
+		try {
+			$this->assertSame( $expected, WC_Stripe_Helper::should_load_scripts_on_product_page() );
+		} finally {
+			remove_filter( 'wc_stripe_load_scripts_on_product_page_when_prbs_disabled', '__return_false' );
+		}
+	}
+
+	/**
+	 * Data provider for `test_should_load_scripts_honors_stored_locations`.
+	 *
+	 * @return array
+	 */
+	public function provide_should_load_scripts_location_shapes(): array {
+		return [
+			'list with product'              => [ [ 'product', 'cart' ], true ],
+			'list without product'           => [ [ 'cart' ], false ],
+			'non-array stored value'         => [ 'invalid_value', false ],
+			'absent option uses the default' => [ null, true ],
 		];
 	}
 }

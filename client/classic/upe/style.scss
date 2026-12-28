@@ -96,9 +96,8 @@
 // like Storefront give to the checkout payment area. Show the fieldset border so
 // the notice doesn't appear to float in empty space.
 //
-// Scoped to `form.woocommerce-checkout` so the override only applies to the
-// classic/shortcode checkout form — this stylesheet (upe-classic.css) is also
-// enqueued on the Blocks checkout page, and Blocks doesn't render this form.
+// Scope the override to the classic form so other payment notices on the same
+// page retain their own styling.
 body:has( > .wp-site-blocks ) form.woocommerce-checkout .wc-stripe-redirect-notice {
 	min-inline-size: min-content;
 	margin-inline: 2px;
@@ -130,4 +129,17 @@ body:has( > .wp-site-blocks ) form.woocommerce-checkout #wc-stripe_acss_debit-up
  */
 body.wc-stripe-hide-save-checkbox .woocommerce-SavedPaymentMethods-saveNew {
 	display: none !important;
+}
+
+/*
+ * Scripts (WC core's tokenization form, our Link/OC handling, the PHP guest
+ * render) hide only the inner row, and the empty fieldset left behind draws its
+ * border/padding/background as an empty box. Matches the canonical
+ * "display: none" spelling both the CSSOM serializer and
+ * save_payment_method_checkbox() emit; :only-child keeps the fieldset visible
+ * when third-party content is added inside it.
+ */
+body.wc-stripe-hide-save-checkbox #payment .payment_box[class*='payment_method_stripe'] > fieldset:has( > .woocommerce-SavedPaymentMethods-saveNew:only-child ),
+#payment .payment_box[class*='payment_method_stripe'] > fieldset:has( > .woocommerce-SavedPaymentMethods-saveNew:only-child[style*='display: none'] ) {
+	display: none;
 }

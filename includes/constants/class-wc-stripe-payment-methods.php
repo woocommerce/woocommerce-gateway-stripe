@@ -23,20 +23,31 @@ class WC_Stripe_Payment_Methods {
 	public const CARD_PRESENT      = 'card_present';
 	public const CASHAPP_PAY       = 'cashapp';
 	public const EPS               = 'eps';
-	public const GIROPAY           = 'giropay';
-	public const IDEAL             = 'ideal';
-	public const KLARNA            = 'klarna';
-	public const MULTIBANCO        = 'multibanco';
-	public const OXXO              = 'oxxo';
-	public const P24               = 'p24';
-	public const PAY_BY_BANK       = 'pay_by_bank';
-	public const SEPA              = 'sepa';
-	public const SEPA_DEBIT        = 'sepa_debit';
-	public const SOFORT            = 'sofort';
-	public const WECHAT_PAY        = 'wechat_pay';
-	public const OC                = 'card'; // This is a special case for the Optimized Checkout
+	/**
+	 * The giropay method ID.
+	 *
+	 * @deprecated 11.1.0 giropay is discontinued; still needed to read historical order data.
+	 */
+	public const GIROPAY    = 'giropay';
+	public const IDEAL      = 'ideal';
+	public const KLARNA     = 'klarna';
+	public const MULTIBANCO = 'multibanco';
+	public const OXXO       = 'oxxo';
+	public const P24        = 'p24';
+	public const SEPA       = 'sepa';
+	public const SEPA_DEBIT = 'sepa_debit';
+	/**
+	 * The Sofort method ID.
+	 *
+	 * @deprecated 11.1.0 Sofort is discontinued; still needed to read historical order data.
+	 */
+	public const SOFORT     = 'sofort';
+	public const WECHAT_PAY = 'wechat_pay';
+	public const OC         = 'card'; // This is a special case for the Optimized Checkout
 
 	public const LEGACY_SEPA = 'stripe_sepa'; // Sepa method identifier for the legacy checkout (now removed)
+
+	public const PAY_BY_BANK = 'pay_by_bank';
 
 	// Express method constants
 	public const AMAZON_PAY = 'amazon_pay';
@@ -70,6 +81,40 @@ class WC_Stripe_Payment_Methods {
 	 * @var array
 	 */
 	public const VOUCHER_PAYMENT_METHODS = [
+		self::BOLETO,
+		self::MULTIBANCO,
+		self::OXXO,
+	];
+
+	/**
+	 * Payment methods whose intent must not be confirmed immediately: the voucher/QR code is shown
+	 * to the customer first and confirmation happens from the front-end afterwards.
+	 *
+	 * @var array
+	 */
+	public const DELAYED_CONFIRMATION_PAYMENT_METHODS = [
+		self::BOLETO,
+		self::OXXO,
+		self::MULTIBANCO,
+		self::CASHAPP_PAY,
+	];
+
+	/**
+	 * Payment methods that Stripe confirms days after checkout ("delayed notification"): bank debits,
+	 * and vouchers the customer pays later. Their PaymentIntents stay `processing` or `requires_action`
+	 * until Stripe knows the outcome.
+	 *
+	 * Not to be confused with DELAYED_CONFIRMATION_PAYMENT_METHODS, which is about when the front-end
+	 * confirms the intent.
+	 *
+	 * @var array
+	 */
+	public const DELAYED_NOTIFICATION_PAYMENT_METHODS = [
+		self::ACH,
+		self::ACSS_DEBIT,
+		self::BACS_DEBIT,
+		self::BECS_DEBIT,
+		self::SEPA_DEBIT,
 		self::BOLETO,
 		self::MULTIBANCO,
 		self::OXXO,

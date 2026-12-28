@@ -50,6 +50,15 @@ class WC_Stripe_Payment_Method_Configurations {
 	public const FETCH_COOLDOWN_OPTION_KEY = 'wcstripe_payment_method_config_fetch_cooldown';
 
 	/**
+	 * The cache key tracking whether the latest PMC fetch failed during the active cooldown window.
+	 *
+	 * @since 11.3.0
+	 * @version 11.3.0
+	 * @var string
+	 */
+	public const FETCH_FAILURE_COOLDOWN_CACHE_KEY = 'payment_method_config_fetch_failure_cooldown';
+
+	/**
 	 * Get the merchant payment method configuration in Stripe.
 	 *
 	 * @param bool $force_refresh Whether to force a refresh of the payment method configuration from Stripe.
@@ -58,21 +67,29 @@ class WC_Stripe_Payment_Method_Configurations {
 	private static function get_primary_configuration( $force_refresh = false ) {
 		// Only allow fetching payment configuration once per minute.
 		// Even when $force_refresh is true, we will not fetch the configuration from Stripe more than once per minute.
-		$fetch_cooldown = get_option( self::FETCH_COOLDOWN_OPTION_KEY, 0 );
+		$raw_cooldown   = get_option( self::FETCH_COOLDOWN_OPTION_KEY, 0 );
+		$fetch_cooldown = is_numeric( $raw_cooldown ) ? (int) $raw_cooldown : 0;
 		$is_in_cooldown = $fetch_cooldown > time();
 		if ( ! $force_refresh || $is_in_cooldown ) {
 			$cached_primary_configuration = self::get_payment_method_configuration_from_cache();
 			if ( $cached_primary_configuration ) {
+				self::sync_payment_methods_to_settings( $cached_primary_configuration );
 				return $cached_primary_configuration;
 			}
 
+			if ( null !== WC_Stripe_Database_Cache::get( self::FETCH_FAILURE_COOLDOWN_CACHE_KEY ) ) {
+				return null;
+			}
+
 			// Intentionally fall through to fetching the data from Stripe if we don't have it locally,
-			// even when $force_refresh == false and/or $is_in_cooldown is true.
+			// even when $force_refresh == false and/or $is_in_cooldown is true, unless a prior fetch
+			// in this cooldown window failed.
 			// We _need_ the payment method configuration for things to work as expected,
 			// so we will fetch it if we don't have anything locally.
 		}
 
 		update_option( self::FETCH_COOLDOWN_OPTION_KEY, time() + MINUTE_IN_SECONDS );
+		WC_Stripe_Database_Cache::delete( self::FETCH_FAILURE_COOLDOWN_CACHE_KEY );
 
 		return self::get_payment_method_configuration_from_stripe();
 	}
@@ -97,11 +114,38 @@ class WC_Stripe_Payment_Method_Configurations {
 	}
 
 	/**
+	 * Checks whether a payment method configuration is currently available in cache.
+	 *
+	 * @since 11.3.0
+	 * @version 11.3.0
+	 *
+	 * @return bool
+	 */
+	public static function has_cached_configuration(): bool {
+		return null !== self::get_payment_method_configuration_from_cache();
+	}
+
+	/**
 	 * Clear the payment method configuration from cache.
+	 *
+	 * @return void
 	 */
 	public static function clear_payment_method_configuration_cache() {
-		self::$primary_configuration = null;
+		self::clear_in_memory_payment_method_configuration_cache();
 		WC_Stripe_Database_Cache::delete( self::CONFIGURATION_CACHE_KEY );
+		WC_Stripe_Database_Cache::delete( self::FETCH_FAILURE_COOLDOWN_CACHE_KEY );
+	}
+
+	/**
+	 * Clear the in-memory payment method configuration cache.
+	 * Used when we switch between test and live modes, as we
+	 * don't need to invalidate the database cache.
+	 * Most callers should call {@see clear_payment_method_configuration_cache()} instead.
+	 *
+	 * @since 11.1.0
+	 */
+	public static function clear_in_memory_payment_method_configuration_cache(): void {
+		self::$primary_configuration = null;
 	}
 
 	/**
@@ -112,6 +156,45 @@ class WC_Stripe_Payment_Method_Configurations {
 	private static function set_payment_method_configuration_cache( $configuration ) {
 		self::$primary_configuration = $configuration;
 		WC_Stripe_Database_Cache::set( self::CONFIGURATION_CACHE_KEY, $configuration, self::CONFIGURATION_CACHE_EXPIRATION );
+		WC_Stripe_Database_Cache::delete( self::FETCH_FAILURE_COOLDOWN_CACHE_KEY );
+		self::sync_payment_methods_to_settings( $configuration );
+	}
+
+	/**
+	 * Keep the fallback selections current without overwriting edits awaiting migration.
+	 *
+	 * @since 11.3.0
+	 * @version 11.3.0
+	 * @param mixed $configuration Payment method configuration returned by Stripe.
+	 */
+	private static function sync_payment_methods_to_settings( $configuration ): void {
+		$settings = WC_Stripe::get_instance()->get_settings();
+		if ( 'yes' !== ( $settings['pmc_enabled'] ?? '' ) || ! is_object( $configuration ) || is_wp_error( $configuration )
+			|| ! empty( $configuration->error )
+			|| WC_Stripe_Mode::is_live() !== ( $configuration->livemode ?? null )
+			|| ! in_array( $configuration->card->display_preference->value ?? null, [ 'on', 'off' ], true ) ) {
+			return;
+		}
+
+		$enabled_methods = [];
+		foreach ( (array) $configuration as $id => $method ) {
+			if ( 'on' === ( $method->display_preference->value ?? null ) ) {
+				$enabled_methods[] = $id;
+			}
+		}
+		$express_checkout = array_intersect( [ WC_Stripe_Payment_Methods::APPLE_PAY, WC_Stripe_Payment_Methods::GOOGLE_PAY ], $enabled_methods ) ? 'yes' : 'no';
+		$enabled_methods  = array_values( array_intersect( array_keys( WC_Stripe_UPE_Payment_Gateway::UPE_AVAILABLE_METHODS ), $enabled_methods ) );
+		$saved_methods    = (array) ( $settings['upe_checkout_experience_accepted_payments'] ?? [ WC_Stripe_Payment_Methods::CARD ] );
+		sort( $enabled_methods );
+		sort( $saved_methods );
+
+		if ( $enabled_methods === $saved_methods && ( $settings['express_checkout'] ?? '' ) === $express_checkout ) {
+			return;
+		}
+
+		$settings['upe_checkout_experience_accepted_payments'] = $enabled_methods;
+		$settings['express_checkout']                          = $express_checkout;
+		WC_Stripe::get_instance()->update_settings( $settings );
 	}
 
 	/**
@@ -122,53 +205,154 @@ class WC_Stripe_Payment_Method_Configurations {
 	private static function get_payment_method_configuration_from_stripe() {
 		$is_test_mode = WC_Stripe_Mode::is_test();
 
+		$preselected_pmc = self::get_preselected_pmc( $is_test_mode );
+
+		if ( null !== $preselected_pmc['pmc_id'] ) {
+			if ( null !== $preselected_pmc['error'] ) {
+				WC_Stripe_Logger::error(
+					'Error retrieving preselected Payment Method Configuration',
+					[
+						'pmc_id' => $preselected_pmc['pmc_id'],
+						'error'  => $preselected_pmc['error'],
+					]
+				);
+			} elseif ( ! empty( $preselected_pmc['configuration'] ) ) {
+				self::set_payment_method_configuration_cache( $preselected_pmc['configuration'] );
+				return $preselected_pmc['configuration'];
+			}
+			// If the preselected Payment Method Configuration is not found, we continue with the default logic below.
+		}
+
+		$result = WC_Stripe_API::get_instance()->get_payment_method_configurations();
+
+		// `WC_Stripe_API::get_payment_method_configurations()` returns null on invalid keys,
+		// WP_Error on transport failures, and an object with `->error` set on Stripe API errors.
+		// Bail without mutating pmc_enabled or the stored fallback ID when the response is failed or malformed.
+		$configurations = is_object( $result ) && ! is_wp_error( $result ) && empty( $result->error )
+			? ( $result->data ?? null )
+			: null;
+
+		if ( ! is_array( $configurations ) || ! self::are_all_configuration_objects( $configurations ) ) {
+			WC_Stripe_Logger::error(
+				'Error retrieving Payment Method Configurations',
+				[
+					'response'    => $result,
+					'stripe_mode' => $is_test_mode ? 'test' : 'live',
+				]
+			);
+			WC_Stripe_Database_Cache::set( self::FETCH_FAILURE_COOLDOWN_CACHE_KEY, true, MINUTE_IN_SECONDS );
+			return null;
+		}
+
+		[
+			'pmc'    => $pmc,
+			'reason' => $reason,
+		] = self::select_platform_or_fallback_pmc( $configurations );
+
+		if ( null === $pmc ) {
+			// If we can't find a usable Payment Method Configuration, disable Payment Method Configuration sync.
+			WC_Stripe_Logger::error(
+				'No usable Payment Method Configuration found; disabling Payment Method Configuration sync',
+				[
+					'reason'      => $reason,
+					'stripe_mode' => $is_test_mode ? 'test' : 'live',
+				]
+			);
+			self::disable_payment_method_configuration_sync();
+			return null;
+		}
+
+		self::set_payment_method_configuration_cache( $pmc );
+		return $pmc;
+	}
+
+	/**
+	 * Checks whether every member of a Stripe configuration list response is an object with a configuration ID.
+	 *
+	 * @param array $configurations List entries returned by Stripe.
+	 * @return bool
+	 */
+	private static function are_all_configuration_objects( array $configurations ): bool {
+		foreach ( $configurations as $configuration ) {
+			$configuration_id = is_object( $configuration ) ? ( $configuration->id ?? null ) : null;
+			if ( ! is_string( $configuration_id ) || '' === trim( $configuration_id ) ) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Gets the merchant-selected Payment Method Configuration when the preselect filter is set.
+	 *
+	 * @param bool $is_test_mode Whether the site is in test mode.
+	 * @return array {
+	 *     @type string|null $pmc_id        The preselected Payment Method Configuration ID.
+	 *     @type mixed       $configuration The retrieved Payment Method Configuration, if available.
+	 *     @type mixed       $error         The normalized retrieval error, if any.
+	 * }
+	 */
+	private static function get_preselected_pmc( bool $is_test_mode ): array {
 		/**
 		 * Allows merchants to specify the ID of a Payment Method Configuration to use. This makes it possible for
 		 * merchants to create configurations for specific sites, e.g. when they operate sites in different countries
 		 * with different local payment methods.
+		 *
+		 * @since 10.1.0
 		 *
 		 * @param string|null $preselected_pmc_id The ID of the Payment Method Configuration to use. Null by default, but a string value may be returned.
 		 * @param bool        $is_test_mode       Whether the site is in test mode.
 		 */
 		$preselected_pmc_id = apply_filters( 'wc_stripe_preselect_payment_method_configuration', null, $is_test_mode );
 
-		if ( is_string( $preselected_pmc_id ) && str_starts_with( $preselected_pmc_id, 'pmc_' ) ) {
-			$configuration = WC_Stripe_API::retrieve( 'payment_method_configurations/' . $preselected_pmc_id );
-			$error         = null;
-			if ( is_wp_error( $configuration ) ) {
-				$error = $configuration;
-			} elseif ( ! empty( $configuration->error ) ) {
-				$error = $configuration->error;
-			}
-
-			if ( null !== $error ) {
-				WC_Stripe_Logger::error(
-					'Error retrieving preselected Payment Method Configuration',
-					[
-						'pmc_id' => $preselected_pmc_id,
-						'error'  => $error,
-					]
-				);
-			} elseif ( ! empty( $configuration ) ) {
-				self::set_payment_method_configuration_cache( $configuration );
-				return $configuration;
-			}
-			// If the preselected Payment Method Configuration is not found, we continue with the default logic below.
+		if ( ! is_string( $preselected_pmc_id ) || ! str_starts_with( $preselected_pmc_id, 'pmc_' ) ) {
+			return [
+				'pmc_id'        => null,
+				'configuration' => null,
+				'error'         => null,
+			];
 		}
 
-		$result         = WC_Stripe_API::get_instance()->get_payment_method_configurations();
-		$configurations = $result->data ?? [];
+		$response = WC_Stripe_API::retrieve( 'payment_method_configurations/' . $preselected_pmc_id );
+		$error    = null;
+		if ( is_wp_error( $response ) ) {
+			$error = $response;
+		} elseif ( is_object( $response ) && ! empty( $response->error ) ) {
+			$error = $response->error;
+		}
 
+		return [
+			'pmc_id'        => $preselected_pmc_id,
+			'configuration' => null === $error ? $response : null,
+			'error'         => $error,
+		];
+	}
+
+	/**
+	 * Selects a usable Payment Method Configuration from a Stripe configurations list:
+	 * the platform-child PMC if present, otherwise the fallback PMC.
+	 *
+	 * @param array $configurations The list of payment method configurations returned from Stripe.
+	 * @return array {
+	 *     @type object|null $pmc    The selected Payment Method Configuration, or null if none is usable.
+	 *     @type string|null $reason The reason for the selection (or for not finding one).
+	 * }
+	 */
+	private static function select_platform_or_fallback_pmc( array $configurations ): array {
+		$is_test_mode     = WC_Stripe_Mode::is_test();
 		$fallback_pmc_key = $is_test_mode ? 'woocommerce_stripe_pmc_fallback_id_test' : 'woocommerce_stripe_pmc_fallback_id_live';
 
 		// When connecting to the WooCommerce Platform account a new payment method configuration is created for the merchant.
 		// This new payment method configuration has the WooCommerce Platform payment method configuration as parent, and inherits it's default payment methods.
 		foreach ( $configurations as $configuration ) {
 			// The API returns data for the corresponding mode of the api keys used, so we'll get either test or live PMCs, but never both.
-			if ( $configuration->parent && ( self::LIVE_MODE_CONFIGURATION_PARENT_ID === $configuration->parent || self::TEST_MODE_CONFIGURATION_PARENT_ID === $configuration->parent ) ) {
-				self::set_payment_method_configuration_cache( $configuration );
+			if ( ( $configuration->parent ?? null ) && ( self::LIVE_MODE_CONFIGURATION_PARENT_ID === $configuration->parent || self::TEST_MODE_CONFIGURATION_PARENT_ID === $configuration->parent ) ) {
 				delete_option( $fallback_pmc_key );
-				return $configuration;
+				return [
+					'pmc'    => $configuration,
+					'reason' => 'platform_child_used',
+				];
 			}
 		}
 
@@ -179,33 +363,24 @@ class WC_Stripe_Payment_Method_Configurations {
 			'reason' => $fallback_reason,
 		] = self::get_fallback_payment_method_configuration( $configurations );
 
-		if ( null === $fallback_pmc ) {
-			// If we can't find a usable Payment Method Configuration, disable Payment Method Configuration sync.
-			WC_Stripe_Logger::error(
-				'No usable Payment Method Configuration found; disabling Payment Method Configuration sync',
+		if ( null !== $fallback_pmc ) {
+			WC_Stripe_Logger::debug(
+				'Using fallback Payment Method Configuration',
 				[
+					'pmc_id'      => $fallback_pmc->id,
 					'reason'      => $fallback_reason,
+					'name'        => $fallback_pmc->name ?? null,
+					'livemode'    => $fallback_pmc->livemode ?? null,
 					'stripe_mode' => $is_test_mode ? 'test' : 'live',
+					'option_name' => $fallback_pmc_key,
 				]
 			);
-			self::disable_payment_method_configuration_sync();
-			return null;
 		}
 
-		WC_Stripe_Logger::debug(
-			'Using fallback Payment Method Configuration',
-			[
-				'pmc_id'      => $fallback_pmc->id,
-				'reason'      => $fallback_reason,
-				'name'        => $fallback_pmc->name ?? null,
-				'livemode'    => $fallback_pmc->livemode ?? null,
-				'stripe_mode' => $is_test_mode ? 'test' : 'live',
-				'option_name' => $fallback_pmc_key,
-			]
-		);
-
-		self::set_payment_method_configuration_cache( $fallback_pmc );
-		return $fallback_pmc;
+		return [
+			'pmc'    => $fallback_pmc,
+			'reason' => $fallback_reason,
+		];
 	}
 
 	/**
@@ -406,6 +581,34 @@ class WC_Stripe_Payment_Method_Configurations {
 	}
 
 	/**
+	 * Get the UPE enabled payment method IDs stored in local plugin settings.
+	 *
+	 * @param bool $include_express_checkout Whether to include Apple Pay and Google Pay when express checkout is enabled locally.
+	 * @return array
+	 */
+	private static function get_saved_upe_enabled_payment_method_ids( bool $include_express_checkout = false ): array {
+		$stripe_settings = WC_Stripe_Helper::get_stripe_settings();
+		if ( ! empty( $stripe_settings['upe_checkout_experience_accepted_payments'] ) && is_array( $stripe_settings['upe_checkout_experience_accepted_payments'] ) ) {
+			$enabled_methods = $stripe_settings['upe_checkout_experience_accepted_payments'];
+		} else {
+			$enabled_methods = [ WC_Stripe_Payment_Methods::CARD ];
+		}
+
+		if ( $include_express_checkout && 'yes' === ( $stripe_settings['express_checkout'] ?? '' ) ) {
+			$enabled_methods = array_values(
+				array_unique(
+					array_merge(
+						$enabled_methods,
+						[ WC_Stripe_Payment_Methods::APPLE_PAY, WC_Stripe_Payment_Methods::GOOGLE_PAY ]
+					)
+				)
+			);
+		}
+
+		return $enabled_methods;
+	}
+
+	/**
 	 * Get the UPE enabled payment method IDs.
 	 *
 	 * @param bool $force_refresh Whether to force a refresh of the payment method configuration from Stripe.
@@ -414,23 +617,21 @@ class WC_Stripe_Payment_Method_Configurations {
 	public static function get_upe_enabled_payment_method_ids( $force_refresh = false ) {
 		// If the payment method configurations API is not enabled, we fallback to the enabled payment methods stored in the DB.
 		if ( ! self::is_enabled() ) {
-			$stripe_settings = WC_Stripe_Helper::get_stripe_settings();
-			return isset( $stripe_settings['upe_checkout_experience_accepted_payments'] ) && ! empty( $stripe_settings['upe_checkout_experience_accepted_payments'] )
-				? $stripe_settings['upe_checkout_experience_accepted_payments']
-				: [ WC_Stripe_Payment_Methods::CARD ];
+			return self::get_saved_upe_enabled_payment_method_ids();
 		}
 
 		// Migrate payment methods from DB to Stripe PMC if needed
 		self::maybe_migrate_payment_methods_from_db_to_pmc();
 
-		$enabled_payment_method_ids            = [];
 		$merchant_payment_method_configuration = self::get_primary_configuration( $force_refresh );
+		if ( ! $merchant_payment_method_configuration ) {
+			return self::get_saved_upe_enabled_payment_method_ids( self::is_enabled() );
+		}
 
-		if ( $merchant_payment_method_configuration ) {
-			foreach ( $merchant_payment_method_configuration as $payment_method_id => $payment_method ) {
-				if ( isset( $payment_method->display_preference->value ) && 'on' === $payment_method->display_preference->value ) {
-					$enabled_payment_method_ids[] = $payment_method_id;
-				}
+		$enabled_payment_method_ids = [];
+		foreach ( $merchant_payment_method_configuration as $payment_method_id => $payment_method ) {
+			if ( isset( $payment_method->display_preference->value ) && 'on' === $payment_method->display_preference->value ) {
+				$enabled_payment_method_ids[] = $payment_method_id;
 			}
 		}
 
@@ -442,6 +643,7 @@ class WC_Stripe_Payment_Method_Configurations {
 	 *
 	 * @param array $enabled_payment_method_ids
 	 * @param array $available_payment_method_ids
+	 * @return true|\WP_Error True on success, WP_Error on failure.
 	 */
 	public static function update_payment_method_configuration( $enabled_payment_method_ids, $available_payment_method_ids ) {
 		$payment_method_configuration         = self::get_primary_configuration();
@@ -451,7 +653,7 @@ class WC_Stripe_Payment_Method_Configurations {
 
 		if ( ! $payment_method_configuration ) {
 			WC_Stripe_Logger::error( 'No primary payment method configuration found while updating payment method configuration' );
-			return;
+			return new WP_Error( 'pmc_not_found', __( 'No primary payment method configuration found.', 'woocommerce-gateway-stripe' ) );
 		}
 
 		foreach ( $available_payment_method_ids as $stripe_id ) {
@@ -485,11 +687,14 @@ class WC_Stripe_Payment_Method_Configurations {
 					'response'      => $response,
 				]
 			);
+			return new WP_Error( 'pmc_update_failed', __( 'Unable to update payment method configuration.', 'woocommerce-gateway-stripe' ) );
 		}
 
-		self::clear_payment_method_configuration_cache();
+		self::set_payment_method_configuration_cache( $response );
 
 		self::record_payment_method_settings_event( $newly_enabled_methods, $newly_disabled_methods );
+
+		return true;
 	}
 
 	/**
@@ -505,29 +710,24 @@ class WC_Stripe_Payment_Method_Configurations {
 			return;
 		}
 
-		$is_test_mode = WC_Stripe_Mode::is_test();
+		// Get the default event properties once and then re-use in the loops below.
+		$default_event_properties = WC_Stripe_Tracks::get_default_event_properties();
 
 		// Track the events for both arrays.
 		array_map(
-			function ( $id ) use ( $is_test_mode ) {
+			function ( $id ) use ( $default_event_properties ) {
 				wc_admin_record_tracks_event(
 					'wcstripe_payment_method_settings_enabled',
-					[
-						'is_test_mode'   => $is_test_mode,
-						'payment_method' => $id,
-					]
+					array_merge( $default_event_properties, [ 'payment_method' => $id ] )
 				);
 			},
 			$enabled_methods
 		);
 		array_map(
-			function ( $id ) use ( $is_test_mode ) {
+			function ( $id ) use ( $default_event_properties ) {
 				wc_admin_record_tracks_event(
 					'wcstripe_payment_method_settings_disabled',
-					[
-						'is_test_mode'   => $is_test_mode,
-						'payment_method' => $id,
-					]
+					array_merge( $default_event_properties, [ 'payment_method' => $id ] )
 				);
 			},
 			$disabled_methods
@@ -538,6 +738,7 @@ class WC_Stripe_Payment_Method_Configurations {
 	 * Check if the payment method configurations API can be used to store enabled payment methods.
 	 * This requires the Stripe account to be connected to Stripe.
 	 *
+	 * @phpstan-impure Reads Stripe settings that may be mutated during PMC synchronization.
 	 * @return bool
 	 */
 	public static function is_enabled() {
@@ -555,6 +756,108 @@ class WC_Stripe_Payment_Method_Configurations {
 		}
 
 		return true;
+	}
+
+	/**
+	 * Re-evaluates whether the merchant has a usable Payment Method Configuration in Stripe and
+	 * updates the `pmc_enabled` setting accordingly.
+	 *
+	 * Fetches directly from Stripe, bypassing the configuration cache, so an explicit caller (e.g. the
+	 * "Refresh account details" admin action) forces a reconciliation. On transport or Stripe API
+	 * errors `pmc_enabled` is left untouched so a transient failure can't flip the merchant into the
+	 * DB-only fallback path.
+	 *
+	 * Selection follows the same precedence as the normal fetch path: the
+	 * `wc_stripe_preselect_payment_method_configuration` filter takes priority, then the
+	 * platform-child PMC, then the fallback PMC.
+	 *
+	 * Outcomes:
+	 *   - No usable PMC found: delegates to {@see self::disable_payment_method_configuration_sync()} ('no').
+	 *   - Usable PMC + `pmc_enabled` already 'yes': updates the local fallback selections.
+	 *   - Usable PMC + `pmc_enabled` empty or 'no': runs the DB-to-PMC migration to reconcile any
+	 *     payment methods edited while the flag was 'no', and the migration sets 'yes' on success.
+	 *
+	 * Note: when recovering from 'no', the union behavior of the migration may re-enable methods the
+	 * merchant disabled during the 'no' window. Disables made during that window are not preserved.
+	 *
+	 * @return void
+	 */
+	public static function refresh_pmc_availability() {
+		// Re-arm the cooldown instead of clearing it: this admin action triggers a forced settings
+		// re-fetch (get_upe_enabled_payment_method_ids( true )), which would otherwise bypass the PMC
+		// we cache below and make a redundant Stripe call — one that, on a transient failure, could
+		// flip pmc_enabled to 'no' and undo the protection this method provides.
+		update_option( self::FETCH_COOLDOWN_OPTION_KEY, time() + MINUTE_IN_SECONDS );
+		WC_Stripe_Database_Cache::delete( self::FETCH_FAILURE_COOLDOWN_CACHE_KEY );
+
+		$usable_pmc   = null;
+		$is_test_mode = WC_Stripe_Mode::is_test();
+
+		$preselected_pmc = self::get_preselected_pmc( $is_test_mode );
+		if ( null !== $preselected_pmc['pmc_id'] ) {
+			// A pinned PMC is authoritative during refresh, so lookup failures must not fall
+			// through to a different PMC or the DB-only fallback path.
+			if ( null !== $preselected_pmc['error'] || ! is_object( $preselected_pmc['configuration'] ) ) {
+				WC_Stripe_Logger::warning(
+					'Skipping PMC availability refresh: preselected Payment Method Configuration could not be retrieved',
+					[
+						'pmc_id' => $preselected_pmc['pmc_id'],
+						'error'  => $preselected_pmc['error'],
+					]
+				);
+				WC_Stripe_Database_Cache::set( self::FETCH_FAILURE_COOLDOWN_CACHE_KEY, true, MINUTE_IN_SECONDS );
+				return;
+			}
+			$usable_pmc = $preselected_pmc['configuration'];
+		}
+
+		if ( null === $usable_pmc ) {
+			$api_response = WC_Stripe_API::get_instance()->get_payment_method_configurations();
+
+			// `WC_Stripe_API::get_payment_method_configurations()` returns null on invalid keys,
+			// WP_Error on transport failures, and an object with `->error` set on Stripe API errors.
+			// Bail without mutating pmc_enabled so a transient failure can't flip the merchant into
+			// the DB-only fallback path.
+			if ( ! is_object( $api_response ) || is_wp_error( $api_response ) || ! empty( $api_response->error ) ) {
+				WC_Stripe_Logger::warning(
+					'Skipping PMC availability refresh because the Stripe API call failed',
+					[ 'response' => $api_response ]
+				);
+				WC_Stripe_Database_Cache::set( self::FETCH_FAILURE_COOLDOWN_CACHE_KEY, true, MINUTE_IN_SECONDS );
+				return;
+			}
+
+			$configurations = is_array( $api_response->data ?? null ) ? $api_response->data : [];
+
+			[ 'pmc' => $usable_pmc ] = self::select_platform_or_fallback_pmc( $configurations );
+		}
+
+		if ( ! $usable_pmc ) {
+			WC_Stripe_Logger::warning(
+				'No usable Payment Method Configuration found during account refresh; disabling Payment Method Configuration sync',
+				[ 'stripe_mode' => $is_test_mode ? 'test' : 'live' ]
+			);
+			self::disable_payment_method_configuration_sync();
+			return;
+		}
+
+		self::set_payment_method_configuration_cache( $usable_pmc );
+
+		$stripe_settings    = WC_Stripe_Helper::get_stripe_settings();
+		$previous_pmc_state = $stripe_settings['pmc_enabled'] ?? '';
+
+		if ( 'yes' === $previous_pmc_state ) {
+			return;
+		}
+
+		if ( 'no' === $previous_pmc_state ) {
+			// Reset the flag so the migration's is_enabled() short-circuit doesn't block it.
+			// The migration will set 'yes' once it finishes.
+			unset( $stripe_settings['pmc_enabled'] );
+			WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+		}
+
+		self::maybe_migrate_payment_methods_from_db_to_pmc();
 	}
 
 	/**
@@ -642,6 +945,8 @@ class WC_Stripe_Payment_Method_Configurations {
 			);
 		}
 
+		$stripe_settings = WC_Stripe::get_instance()->get_settings();
+
 		// If there is no payment method order defined, set it to the default order
 		if ( empty( $stripe_settings['stripe_upe_payment_method_order'] ) ) {
 			$stripe_settings['stripe_upe_payment_method_order'] = array_keys( WC_Stripe_UPE_Payment_Gateway::UPE_AVAILABLE_METHODS );
@@ -650,6 +955,7 @@ class WC_Stripe_Payment_Method_Configurations {
 		// Mark migration as complete in stripe settings
 		$stripe_settings['pmc_enabled'] = 'yes';
 		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+		self::sync_payment_methods_to_settings( self::get_payment_method_configuration_from_cache() );
 	}
 
 	/**
@@ -660,5 +966,6 @@ class WC_Stripe_Payment_Method_Configurations {
 		$stripe_settings                = WC_Stripe_Helper::get_stripe_settings();
 		$stripe_settings['pmc_enabled'] = 'no';
 		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+		WC_Stripe_Database_Cache::delete( self::FETCH_FAILURE_COOLDOWN_CACHE_KEY );
 	}
 }

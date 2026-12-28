@@ -45,7 +45,6 @@ class WC_Stripe_Ability_Base_Test_Fixture extends WC_Stripe_Ability_Base {
 class WC_Stripe_Ability_Base_Test extends WP_UnitTestCase {
 
 	public function tearDown(): void {
-		remove_all_filters( 'pre_http_request' );
 		if ( class_exists( 'WC_Stripe_Database_Cache' ) && defined( 'WC_Stripe_API::INVALID_API_KEY_ERROR_COUNT_CACHE_KEY' ) ) {
 			WC_Stripe_Database_Cache::delete( WC_Stripe_API::INVALID_API_KEY_ERROR_COUNT_CACHE_KEY );
 		}
@@ -65,88 +64,83 @@ class WC_Stripe_Ability_Base_Test extends WP_UnitTestCase {
 		// on null to render the connect-keys state). The ability layer must
 		// surface that as a typed WP_Error rather than leaking the null
 		// upstream.
-		if ( ! class_exists( 'WC_Stripe_API' ) ) {
-			$this->markTestSkipped( 'WC_Stripe_API not loaded in this environment.' );
+		$mock_unauthorized_filter = function () {
+			return [
+				'response' => [
+					'code'    => 401,
+					'message' => 'Unauthorized',
+				],
+				'body'     => '{"error":{"message":"Invalid API key"}}',
+				'headers'  => [],
+			];
+		};
+		add_filter( 'pre_http_request', $mock_unauthorized_filter );
+
+		try {
+			$result = WC_Stripe_Ability_Base_Test_Fixture::call_retrieve( 'balance' );
+
+			$this->assertInstanceOf(
+				WP_Error::class,
+				$result,
+				'retrieve_from_stripe() must convert a null WC_Stripe_API response into a WP_Error rather than leaking the null upstream.'
+			);
+			$this->assertSame( 'wc_stripe_api_unauthenticated', $result->get_error_code() );
+			$this->assertSame( 401, $result->get_error_data()['status'] ?? null );
+		} finally {
+			remove_filter( 'pre_http_request', $mock_unauthorized_filter );
 		}
-
-		add_filter(
-			'pre_http_request',
-			function () {
-				return [
-					'response' => [
-						'code'    => 401,
-						'message' => 'Unauthorized',
-					],
-					'body'     => '{"error":{"type":"invalid_request_error","message":"Invalid API Key provided"}}',
-					'headers'  => [],
-					'cookies'  => [],
-				];
-			}
-		);
-
-		$result = WC_Stripe_Ability_Base_Test_Fixture::call_retrieve( 'balance' );
-
-		$this->assertInstanceOf(
-			WP_Error::class,
-			$result,
-			'retrieve_from_stripe() must convert a null WC_Stripe_API response into a WP_Error rather than leaking the null upstream.'
-		);
-		$this->assertSame( 'wc_stripe_api_unauthenticated', $result->get_error_code() );
-		$this->assertSame( 401, $result->get_error_data()['status'] ?? null );
 	}
 
 	public function test_retrieve_surfaces_stripe_api_error_payload() {
-		if ( ! class_exists( 'WC_Stripe_API' ) ) {
-			$this->markTestSkipped( 'WC_Stripe_API not loaded in this environment.' );
+		$mock_payment_required_filter = function () {
+			return [
+				'response' => [
+					'code'    => 402,
+					'message' => 'Payment Required',
+				],
+				'body'     => '{"error":{"code":"card_declined","message":"Your card was declined."}}',
+				'headers'  => [],
+				'cookies'  => [],
+			];
+		};
+
+		add_filter( 'pre_http_request', $mock_payment_required_filter );
+
+		try {
+			$result = WC_Stripe_Ability_Base_Test_Fixture::call_retrieve( 'charges/ch_test_xxx' );
+
+			$this->assertInstanceOf( WP_Error::class, $result );
+			$this->assertSame( 'card_declined', $result->get_error_code() );
+			$this->assertSame( 'Your card was declined.', $result->get_error_message() );
+		} finally {
+			remove_filter( 'pre_http_request', $mock_payment_required_filter );
 		}
-
-		add_filter(
-			'pre_http_request',
-			function () {
-				return [
-					'response' => [
-						'code'    => 402,
-						'message' => 'Payment Required',
-					],
-					'body'     => '{"error":{"code":"card_declined","message":"Your card was declined."}}',
-					'headers'  => [],
-					'cookies'  => [],
-				];
-			}
-		);
-
-		$result = WC_Stripe_Ability_Base_Test_Fixture::call_retrieve( 'charges/ch_test_xxx' );
-
-		$this->assertInstanceOf( WP_Error::class, $result );
-		$this->assertSame( 'card_declined', $result->get_error_code() );
-		$this->assertSame( 'Your card was declined.', $result->get_error_message() );
 	}
 
 	public function test_retrieve_returns_array_on_success() {
-		if ( ! class_exists( 'WC_Stripe_API' ) ) {
-			$this->markTestSkipped( 'WC_Stripe_API not loaded in this environment.' );
+		$mock_successful_response_filter = function () {
+			return [
+				'response' => [
+					'code'    => 200,
+					'message' => 'OK',
+				],
+				'body'     => '{"id":"acct_123","object":"account","email":"test@example.com"}',
+				'headers'  => [],
+				'cookies'  => [],
+			];
+		};
+
+		add_filter( 'pre_http_request', $mock_successful_response_filter );
+
+		try {
+			$result = WC_Stripe_Ability_Base_Test_Fixture::call_retrieve( 'account' );
+
+			$this->assertIsArray( $result );
+			$this->assertSame( 'acct_123', $result['id'] );
+			$this->assertSame( 'account', $result['object'] );
+		} finally {
+			remove_filter( 'pre_http_request', $mock_successful_response_filter );
 		}
-
-		add_filter(
-			'pre_http_request',
-			function () {
-				return [
-					'response' => [
-						'code'    => 200,
-						'message' => 'OK',
-					],
-					'body'     => '{"id":"acct_123","object":"account","email":"test@example.com"}',
-					'headers'  => [],
-					'cookies'  => [],
-				];
-			}
-		);
-
-		$result = WC_Stripe_Ability_Base_Test_Fixture::call_retrieve( 'account' );
-
-		$this->assertIsArray( $result );
-		$this->assertSame( 'acct_123', $result['id'] );
-		$this->assertSame( 'account', $result['object'] );
 	}
 
 	public function test_build_query_string_filters_null_and_empty_values_and_keeps_brackets() {

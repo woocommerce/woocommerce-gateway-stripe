@@ -11,15 +11,16 @@ import {
 	showErrorCheckout,
 	showErrorPaymentMethod,
 	appendSetupIntentToForm,
-	unblockBlockCheckout,
-	resetBlockCheckoutPaymentState,
 	getAdditionalSetupIntentData,
 	validateBlikCode,
-	getExcludedPaymentMethodTypes,
+	getExcludedPaymentMethodTypesForBillingCountry,
+	getCurrentBillingCountry,
 	getUserDataForCheckoutSession,
 	getBillingDetailsForDeferredFlow,
 	normalizeReturnUrl,
 	getStaleCheckoutTotalMessage,
+	clearStaleCheckoutTotalNotice,
+	stripeJsSupportsCheckoutSessions,
 } from '../../stripe-utils';
 import {
 	initializeUPEAppearance,
@@ -27,32 +28,40 @@ import {
 } from '../../stripe-utils/upe-appearance';
 import { getFontRulesFromPage, sampleFontFamily } from '../../styles/upe';
 import { getPaymentMethodRadioStyles } from '../../styles/upe/utils';
+import {
+	blockCheckoutForm,
+	unblockCheckoutForm,
+} from '../../stripe-utils/checkout-form';
+import { navigateTo } from 'wcstripe/utils/navigation';
 import { __, sprintf } from '@wordpress/i18n';
 import {
 	OPTIMIZED_CHECKOUT_DEFAULT_LAYOUT,
-	PAYMENT_INTENT_STATUS_REQUIRES_ACTION,
 	PAYMENT_METHOD_BLIK,
-	PAYMENT_METHOD_BOLETO,
 	PAYMENT_METHOD_CARD,
-	PAYMENT_METHOD_CASHAPP,
-	PAYMENT_METHOD_MULTIBANCO,
-	PAYMENT_METHOD_WECHAT_PAY,
 } from 'wcstripe/stripe-utils/constants';
 import { handleDisplayOfPaymentInstructions } from 'wcstripe/optimized-checkout/handle-display-of-payment-instructions';
 import { handleDisplayOfSavingCheckbox } from 'wcstripe/optimized-checkout/handle-display-of-saving-checkbox';
+import { getAlreadyPaidOrderUrl } from 'wcstripe/stripe-utils/get-already-paid-order-url';
+
+export {
+	confirmVoucherPayment,
+	confirmWalletPayment,
+} from '../../stripe-utils/voucher-wallet-confirmation';
 
 /**
  * @typedef {Object} UPEComponent
- * @property {string|null}          intentId          The ID of the intent.
- * @property {string|null}          checkoutSessionId Stripe Checkout Session id (cs_…) from create session; same value passed to initCheckoutElementsSdk as clientSecret.
- * @property {Object|null}          elements          The Stripe elements object.
- * @property {Object|null}          upeElement        The Stripe payment element.
- * @property {boolean}              hasLoadError      Whether the payment element has a load error.
- * @property {Promise<Object|null>} upeElementPromise Promise that resolves to the Stripe payment element.
- * @property {Promise<Object>|null} mountPromise      Promise that resolves once the element is fully (re)mounted, or null when no mount is in flight.
- * @property {Object|null}          mountTarget       The DOM node the in-flight mount targets, used to dedupe concurrent mounts of the same element.
- * @property {number}               mountToken        Monotonic id of the latest mount; an older mount whose token no longer matches skips its side-effects.
- * @property {boolean}              listenersAttached Whether the one-time element listeners (loaderror/change) have been wired, so remounts don't stack duplicates on the cached element.
+ * @property {string|null}          intentId                The ID of the intent.
+ * @property {string|null}          checkoutSessionId       Stripe Checkout Session id (cs_…) embedded by WooCommerce.
+ * @property {string}               checkoutSessionRevision Revision token embedded by the native WooCommerce checkout response.
+ * @property {Object|null}          elements                The Stripe elements object.
+ * @property {Object|null}          upeElement              The Stripe payment element.
+ * @property {boolean}              hasLoadError            Whether the payment element has a load error.
+ * @property {Promise<Object|null>} upeElementPromise       Promise that resolves to the Stripe payment element.
+ * @property {Promise<Object>|null} mountPromise            Promise that resolves once the element is fully (re)mounted, or null when no mount is in flight.
+ * @property {Object|null}          mountTarget             The DOM node the in-flight mount targets, used to dedupe concurrent mounts of the same element.
+ * @property {number}               mountToken              Monotonic id of the latest mount; an older mount whose token no longer matches skips its side-effects.
+ * @property {boolean}              listenersAttached       Whether the one-time element listeners (loaderror/change) have been wired, so remounts don't stack duplicates on the cached element.
+ * @property {Function|null}        detachPageListeners     Removes the listeners the element's handlers added to nodes outside the Payment Element, which outlive the element itself.
  */
 
 /**
@@ -60,6 +69,26 @@ import { handleDisplayOfSavingCheckbox } from 'wcstripe/optimized-checkout/handl
  */
 const gatewayUPEComponents = {};
 let hasCheckoutCompleted = false;
+
+/**
+ * Clears the one-shot completion flag when a later checkout check blocks the
+ * programmatic submit before processPayment can consume it.
+ */
+export function resetCheckoutCompletionState() {
+	hasCheckoutCompleted = false;
+}
+
+/**
+ * OC exclusions last applied to each Elements instance (as a sorted key), so
+ * redundant `elements.update()` calls can be skipped. Keyed by instance: a
+ * re-mounted element starts fresh and stale state can't leak across mounts.
+ *
+ * @type {WeakMap<Object, string>}
+ */
+const appliedOptimizedCheckoutExclusions = new WeakMap();
+
+const getExclusionsKey = ( excludedPaymentMethodTypes ) =>
+	[ ...excludedPaymentMethodTypes ].sort().join( ',' );
 
 /**
  * Tracks an in-flight Payment Element (re)mount.
@@ -118,6 +147,7 @@ export function initializeUPEComponents() {
 		gatewayUPEComponents[ paymentMethodType ] = {
 			intentId: null,
 			checkoutSessionId: null,
+			checkoutSessionRevision: '',
 			elements: null,
 			upeElement: null,
 			hasLoadError: false,
@@ -126,6 +156,7 @@ export function initializeUPEComponents() {
 			mountTarget: null,
 			mountToken: 0,
 			listenersAttached: false,
+			detachPageListeners: null,
 		};
 	}
 	// Reset so processPayment runs fully when called again (e.g. after re-init or in tests).
@@ -136,31 +167,65 @@ export function initializeUPEComponents() {
 }
 
 /**
- * After classic checkout AJAX refresh (e.g. shipping or coupon), sync line items on the Stripe Checkout Session
- * so the Payment Element amount matches the cart. Uses checkoutSessionId from the create-session response.
+ * After WooCommerce refreshes classic checkout, notify Stripe.js that the native response finished synchronizing
+ * the Checkout Session. The PHP lifecycle hook has already applied WooCommerce's current cart to Stripe.
  *
  * Wraps the server request in Stripe Custom Checkout {@link https://docs.stripe.com/js/custom_checkout/run_server_update runServerUpdate}
  * when available so the embedded session state stays consistent after the update.
  *
- * @param {Object} api WCStripeAPI instance.
  * @return {Promise<void>}
  */
-export async function maybeUpdateAdaptivePricingCheckoutSession( api ) {
+export async function maybeUpdateAdaptivePricingCheckoutSession() {
 	if ( ! getStripeServerData()?.isAdaptivePricingEnabled ) {
 		return;
 	}
 
 	const generation = ++adaptivePricingSyncGeneration;
+	// WooCommerce's expired-session response removes the form, so there is nothing to resync.
+	// Checked after the bump so an in-flight resync is discarded too.
+	if ( ! document.querySelector( 'form.checkout' ) ) {
+		return;
+	}
+
+	const nativeSession = getNativeCheckoutSessionData();
+	// Only an element that actually holds a session can go stale. A store that fell back to
+	// standard elements has nothing to resync, so it must not be warned about a stale total.
 	let resyncFailed = false;
 
 	const seen = new Set();
 	for ( const paymentMethodType of Object.keys( gatewayUPEComponents ) ) {
 		const component = gatewayUPEComponents[ paymentMethodType ];
 		const sessionId = component?.checkoutSessionId;
-		if ( ! sessionId || seen.has( sessionId ) ) {
+		if ( ! sessionId ) {
+			continue;
+		}
+
+		// A mounted element stays bound to the session it was created with, so a session the
+		// server replaced (e.g. after a billing country change altered the excluded payment
+		// methods, which Stripe only accepts at creation) needs a new element. Discarding the
+		// old one lets the mount that follows every updated_checkout build it. This runs for
+		// every component, as several can share the replaced session.
+		if (
+			nativeSession?.status === 'success' &&
+			nativeSession?.session_id &&
+			nativeSession.session_id !== sessionId
+		) {
+			discardCheckoutSessionElement( component );
+			continue;
+		}
+
+		if ( seen.has( sessionId ) ) {
 			continue;
 		}
 		seen.add( sessionId );
+
+		if (
+			nativeSession?.status !== 'success' ||
+			! nativeSession?.session_id
+		) {
+			resyncFailed = true;
+			continue;
+		}
 
 		const checkout = component?.elements;
 
@@ -172,19 +237,18 @@ export async function maybeUpdateAdaptivePricingCheckoutSession( api ) {
 					typeof loadResult.actions?.runServerUpdate === 'function'
 				) {
 					try {
-						blockUI( jQuery( 'form.checkout #payment' ) );
+						blockCheckoutForm( jQuery( 'form.checkout #payment' ) );
 						const updateResult =
 							await loadResult.actions.runServerUpdate(
-								async () => {
-									await api.checkoutSessionsUpdateSession(
-										sessionId
-									);
-								}
+								async () => {}
 							);
 						if ( updateResult.type === 'error' ) {
 							resyncFailed = true;
 							// eslint-disable-next-line no-console
 							console.error( updateResult.error );
+						} else {
+							component.checkoutSessionRevision =
+								nativeSession.revision;
 						}
 					} catch ( error ) {
 						resyncFailed = true;
@@ -198,17 +262,17 @@ export async function maybeUpdateAdaptivePricingCheckoutSession( api ) {
 				// eslint-disable-next-line no-console
 				console.error( error );
 			} finally {
-				unblockUI( jQuery( 'form.checkout #payment' ) );
+				// A superseded resync must not lift the block a newer, still
+				// in-flight resync is holding on the payment area.
+				if ( generation === adaptivePricingSyncGeneration ) {
+					unblockCheckoutForm( jQuery( 'form.checkout #payment' ) );
+				}
 			}
 		}
 
-		try {
-			await api.checkoutSessionsUpdateSession( sessionId );
-		} catch ( error ) {
-			resyncFailed = true;
-			// eslint-disable-next-line no-console
-			console.error( error );
-		}
+		// initCheckoutElementsSdk exposes runServerUpdate; without it Stripe.js cannot be told
+		// to fetch the session revision that WooCommerce just synchronized.
+		resyncFailed = true;
 	}
 
 	// A newer resync started while we were awaiting; let it own the result.
@@ -216,35 +280,76 @@ export async function maybeUpdateAdaptivePricingCheckoutSession( api ) {
 		return;
 	}
 
+	// Clear any overlay a superseded resync left up; as the current generation
+	// with none newer in flight, this can't lift a block still in use.
+	unblockCheckoutForm( jQuery( 'form.checkout #payment' ) );
+
 	adaptivePricingSyncFailed = resyncFailed;
 
 	if ( resyncFailed ) {
 		showErrorCheckout( getStaleCheckoutTotalMessage() );
+	} else {
+		// Retract the notice a prior failed resync left behind now that totals sync.
+		clearStaleCheckoutTotalNotice();
 	}
 }
 
 /**
- * Block UI to indicate processing and avoid duplicate submission.
+ * Tears down the element bound to a replaced Checkout Session and clears the cached
+ * one, so the next mount builds it from the session in the latest fragment.
  *
- * @param {Object} jQueryForm The jQuery object for the form.
+ * @param {UPEComponent} component The component holding the replaced session.
  */
-function blockUI( jQueryForm ) {
-	jQueryForm.addClass( 'processing' ).block( {
-		message: null,
-		overlayCSS: {
-			background: '#fff',
-			opacity: 0.6,
-		},
-	} );
+function discardCheckoutSessionElement( component ) {
+	try {
+		component.upeElement?.destroy?.();
+	} catch ( error ) {
+		// eslint-disable-next-line no-console
+		console.error(
+			'Failed to destroy the payment element of a replaced Checkout Session.',
+			error
+		);
+	}
+
+	// destroy() only removes what lives inside the element; the create-account checkbox
+	// survives checkout refreshes, so its listener would otherwise pile up per replacement.
+	component.detachPageListeners?.();
+	component.detachPageListeners = null;
+
+	// Supersede any in-flight mount so it can't mount the discarded element.
+	component.mountToken += 1;
+	component.mountPromise = null;
+	component.checkoutSessionId = null;
+	component.checkoutSessionRevision = '';
+	component.elements = null;
+	component.upeElement = null;
+	component.upeElementPromise = null;
+	component.hasLoadError = false;
+	// Listeners belong to the discarded element and must be wired again on the new one.
+	component.listenersAttached = false;
 }
 
 /**
- * Unblock UI to remove the processing state from the element of the form.
+ * Read Checkout Session data embedded in the latest native checkout fragment.
  *
- * @param {Object} jQueryForm The jQuery object for the form.
+ * @return {Object|null} Parsed session data.
  */
-function unblockUI( jQueryForm ) {
-	jQueryForm.removeClass( 'processing' ).unblock();
+function getNativeCheckoutSessionData() {
+	const dataElement = document.getElementById(
+		'wc-stripe-checkout-session-data'
+	);
+	const serializedData = dataElement?.dataset?.checkoutSession;
+	if ( ! serializedData ) {
+		return null;
+	}
+
+	try {
+		return JSON.parse( serializedData );
+	} catch ( error ) {
+		// eslint-disable-next-line no-console
+		console.error( error );
+		return null;
+	}
 }
 
 /**
@@ -368,8 +473,11 @@ async function createStripePaymentElement( api, paymentMethodType ) {
 				...options,
 				paymentMethodConfiguration:
 					stripeServerData?.paymentMethodConfigurationId,
-				// Exclude unsupported payment methods - calculated dynamically on server side
-				excludedPaymentMethodTypes: getExcludedPaymentMethodTypes(),
+				// Server exclusions plus country-restricted methods; refreshed on country change.
+				excludedPaymentMethodTypes:
+					getExcludedPaymentMethodTypesForBillingCountry(
+						getCurrentBillingCountry()
+					),
 			};
 
 			const setupFutureUsage =
@@ -396,14 +504,24 @@ async function createStripePaymentElement( api, paymentMethodType ) {
 	if (
 		stripeServerData?.isAdaptivePricingEnabled &&
 		supportsDeferredIntent &&
-		typeof stripe?.initCheckoutElementsSdk === 'function'
+		stripeJsSupportsCheckoutSessions(
+			stripe,
+			stripeServerData?.stripeJsVersion
+		)
 	) {
+		// The session this call binds the component to, so a replacement that arrives while
+		// Stripe initializes can be detected afterwards.
+		let boundSessionId = null;
 		try {
-			const response = await api.checkoutSessionsCreateSession();
-			const clientSecret = response?.data?.client_secret;
-			const sessionId = response?.data?.session_id;
+			const nativeSession = getNativeCheckoutSessionData();
+			const clientSecret = nativeSession?.client_secret;
+			const sessionId = nativeSession?.session_id;
 
-			if ( ! clientSecret || ! sessionId ) {
+			if (
+				! clientSecret ||
+				! sessionId ||
+				nativeSession?.status !== 'success'
+			) {
 				throw new Error(
 					__(
 						'Failed to load payment method due to missing client secret or session id.',
@@ -412,8 +530,11 @@ async function createStripePaymentElement( api, paymentMethodType ) {
 				);
 			}
 
+			boundSessionId = sessionId;
 			gatewayUPEComponents[ paymentMethodType ].checkoutSessionId =
 				sessionId;
+			gatewayUPEComponents[ paymentMethodType ].checkoutSessionRevision =
+				nativeSession.revision;
 
 			elements = await stripe.initCheckoutElementsSdk( {
 				clientSecret,
@@ -432,9 +553,32 @@ async function createStripePaymentElement( api, paymentMethodType ) {
 				},
 			} );
 
+			// The session was replaced while Stripe initialized; drop this element so it can't
+			// overwrite the component a newer mount builds from the replacement.
+			if (
+				gatewayUPEComponents[ paymentMethodType ].checkoutSessionId !==
+				boundSessionId
+			) {
+				return null;
+			}
+
 			shouldLoadStripeElements = false;
 		} catch ( error ) {
+			if (
+				boundSessionId &&
+				gatewayUPEComponents[ paymentMethodType ].checkoutSessionId !==
+					boundSessionId
+			) {
+				// eslint-disable-next-line no-console
+				console.error(
+					'Failed to initialize the payment element for a Checkout Session that has since been replaced.',
+					error
+				);
+				return null;
+			}
 			gatewayUPEComponents[ paymentMethodType ].checkoutSessionId = null;
+			gatewayUPEComponents[ paymentMethodType ].checkoutSessionRevision =
+				'';
 			// eslint-disable-next-line no-console
 			console.error( error );
 			shouldLoadStripeElements = true;
@@ -445,7 +589,17 @@ async function createStripePaymentElement( api, paymentMethodType ) {
 	// load the Stripe elements as fallback.
 	if ( shouldLoadStripeElements ) {
 		gatewayUPEComponents[ paymentMethodType ].checkoutSessionId = null;
+		gatewayUPEComponents[ paymentMethodType ].checkoutSessionRevision = '';
 		elements = stripe.elements( options );
+
+		// Creation already applied these exclusions; seed the memo so the first
+		// `updated_checkout` doesn't re-send an identical update.
+		if ( options.excludedPaymentMethodTypes ) {
+			appliedOptimizedCheckoutExclusions.set(
+				elements,
+				getExclusionsKey( options.excludedPaymentMethodTypes )
+			);
+		}
 	}
 
 	// After web fonts finish loading, re-compute appearance with correct
@@ -812,6 +966,14 @@ async function mountStripePaymentElementImpl( api, domElement ) {
 						paymentMethodsConfig
 					);
 				};
+				component.detachPageListeners = () => {
+					document
+						.getElementById( 'createaccount' )
+						?.removeEventListener(
+							'change',
+							updateCheckboxListener
+						);
+				};
 				upeElement.on( 'change', ( { value } ) => {
 					selectedPaymentType = value.type;
 
@@ -1013,6 +1175,39 @@ export function getMountedUPEComponent( paymentMethodType ) {
 }
 
 /**
+ * Pushes recomputed country exclusions to the live OC Elements instance.
+ * No-op outside OC and on Adaptive Pricing (`initCheckout` has no `update()`).
+ */
+export function maybeUpdateOptimizedCheckoutExclusions() {
+	if ( ! getStripeServerData()?.shouldShowOptimizedCheckout ) {
+		return;
+	}
+
+	const elements = gatewayUPEComponents[ PAYMENT_METHOD_CARD ]?.elements;
+	if ( ! elements || typeof elements.update !== 'function' ) {
+		return;
+	}
+
+	const excludedPaymentMethodTypes =
+		getExcludedPaymentMethodTypesForBillingCountry(
+			getCurrentBillingCountry()
+		);
+
+	// `updated_checkout` fires for many unrelated changes (coupon, shipping,
+	// quantity); skip the Stripe round-trip when the exclusions are unchanged.
+	const exclusionsKey = getExclusionsKey( excludedPaymentMethodTypes );
+	if (
+		appliedOptimizedCheckoutExclusions.get( elements ) === exclusionsKey
+	) {
+		return;
+	}
+
+	elements.update( { excludedPaymentMethodTypes } );
+	// Recorded only after a successful update, so a throw doesn't poison the memo.
+	appliedOptimizedCheckoutExclusions.set( elements, exclusionsKey );
+}
+
+/**
  * Gets the Stripe payment element for a payment method type.
  *
  * @param {string} paymentMethodType The payment method type.
@@ -1052,17 +1247,19 @@ export const processPayment = (
 		return;
 	}
 
+	const genericErrorMessage = __(
+		'Payment failed. Please try again.',
+		'woocommerce-gateway-stripe'
+	);
+
 	if ( ! gatewayUPEComponents[ paymentMethodType ] ) {
-		return;
+		showErrorCheckout( genericErrorMessage );
+		return false;
 	}
 
-	blockUI( jQueryForm );
+	blockCheckoutForm( jQueryForm );
 
 	const getErrorMessage = ( err ) => {
-		const genericErrorMessage = __(
-			'Payment failed. Please try again.',
-			'woocommerce-gateway-stripe'
-		);
 		if ( ! err ) {
 			return genericErrorMessage;
 		}
@@ -1171,7 +1368,7 @@ export const processPayment = (
 				if ( checkoutResponse.result !== 'success' ) {
 					// WC core unblocks in its checkout AJAX complete handler; this path
 					// uses a direct jQuery.ajax call, so we must unblock explicitly.
-					jQueryForm.removeClass( 'processing' ).unblock();
+					unblockCheckoutForm( jQueryForm );
 					const messages = checkoutResponse.messages;
 					if (
 						typeof messages === 'string' &&
@@ -1189,6 +1386,16 @@ export const processPayment = (
 					return;
 				}
 
+				// An earlier attempt already paid for this order, so confirming the
+				// session would charge the shopper a second time.
+				if (
+					checkoutResponse.wc_stripe_checkout_session_already_paid ===
+					'yes'
+				) {
+					navigateTo( checkoutResponse.redirect );
+					return;
+				}
+
 				// Confirm payment with the order-received page as return URL
 				// so redirect-based methods (iDEAL, Bancontact, etc.) return
 				// the customer to the thank-you page instead of checkout.
@@ -1198,7 +1405,12 @@ export const processPayment = (
 					redirect: 'if_required',
 				};
 
-				if ( getStripeServerData()?.isLoggedIn ) {
+				// Stripe rejects savePaymentMethod when the session was created
+				// without save support (e.g. as a guest), so gate on the session,
+				// not the login state.
+				if (
+					getNativeCheckoutSessionData()?.save_payment_method_enabled
+				) {
 					confirmArgs.savePaymentMethod = jQueryForm
 						.find( '#wc-stripe-new-payment-method' )
 						.is( ':checked' );
@@ -1207,6 +1419,15 @@ export const processPayment = (
 				const confirmResult = await actions.confirm( confirmArgs );
 
 				if ( confirmResult.type === 'error' ) {
+					const alreadyPaidOrderUrl = await getAlreadyPaidOrderUrl(
+						checkoutResponse.redirect,
+						jQueryForm.find( '#billing_email' ).val()
+					);
+					if ( alreadyPaidOrderUrl ) {
+						navigateTo( alreadyPaidOrderUrl );
+						return;
+					}
+
 					throw new Error(
 						confirmResult.error?.message ??
 							__(
@@ -1218,7 +1439,7 @@ export const processPayment = (
 
 				// No redirect occurred (non-redirect payment method).
 				// Navigate to the order-received page.
-				window.location.href = checkoutResponse.redirect;
+				navigateTo( checkoutResponse.redirect );
 				return;
 			}
 
@@ -1267,7 +1488,7 @@ export const processPayment = (
 			submitForm( jQueryForm );
 		} catch ( err ) {
 			hasCheckoutCompleted = false;
-			jQueryForm.removeClass( 'processing' ).unblock();
+			unblockCheckoutForm( jQueryForm );
 			showErrorCheckout( getErrorMessage( err ) );
 		}
 	} )();
@@ -1301,7 +1522,7 @@ export const createAndConfirmSetupIntent = (
 			switch ( confirmedSetupIntent ) {
 				case 'incomplete':
 					// When the set up wasn't completed, we need to unlock the form and stop the process.
-					jQueryForm.removeClass( 'processing' ).unblock();
+					unblockCheckoutForm( jQueryForm );
 				// eslint-disable-next-line no-fallthrough -- intentional we need to stop the form submission on incomplete.
 				case 'redirect_to_url':
 					setStopFormSubmission();
@@ -1314,262 +1535,7 @@ export const createAndConfirmSetupIntent = (
 };
 
 /**
- * Handles displaying the Boleto or Oxxo or Multibanco voucher to the customer and then redirecting
- * them to the order received page once they close the voucher window.
- *
- * When processing a payment for one of our voucher payment methods on the checkout or order pay page,
- * the process_payment_with_deferred_intent() function redirects the customer to a URL
- * formatted with: #wc-stripe-voucher-<order_id>:<payment_method_type>:<client_secret>:<redirect_url>.
- *
- * This function, which is hooked onto the hashchanged event, checks if the URL contains the data we need to process the voucher payment.
- *
- * @param {Object} api        The API object used to create the Stripe payment method.
- * @param {Object} jQueryForm The jQuery object for the form being submitted.
- */
-export const confirmVoucherPayment = async ( api, jQueryForm ) => {
-	const stripeServerData = getStripeServerData();
-	const isOrderPay = stripeServerData?.isOrderPay;
-
-	// The Order Pay page does a hard refresh when the hash changes, so we need to block the UI again.
-	if ( isOrderPay ) {
-		blockUI( jQueryForm );
-	}
-
-	const partials = window.location.href.match(
-		/#wc-stripe-voucher-(.+):(.+):(.+):(.+)$/
-	);
-
-	if ( ! partials ) {
-		jQueryForm.removeClass( 'processing' ).unblock();
-		return;
-	}
-
-	// Remove the hash from the URL.
-	history.replaceState(
-		'',
-		document.title,
-		window.location.pathname + window.location.search
-	);
-
-	const orderId = partials[ 1 ];
-	const clientSecret = partials[ 3 ];
-
-	// Verify the request using the data added to the URL.
-	if (
-		! clientSecret ||
-		( isOrderPay && orderId !== stripeServerData?.orderId )
-	) {
-		jQueryForm.removeClass( 'processing' ).unblock();
-		return;
-	}
-
-	const paymentMethodType = partials[ 2 ];
-
-	try {
-		// Confirm the payment to tell Stripe to display the voucher to the customer.
-		let confirmPayment;
-		if ( paymentMethodType === PAYMENT_METHOD_BOLETO ) {
-			confirmPayment = await api
-				.getStripe()
-				.confirmBoletoPayment( clientSecret, {} );
-		} else if ( paymentMethodType === PAYMENT_METHOD_MULTIBANCO ) {
-			confirmPayment = await api
-				.getStripe()
-				.confirmMultibancoPayment( clientSecret, {} );
-		} else {
-			confirmPayment = await api
-				.getStripe()
-				.confirmOxxoPayment( clientSecret, {} );
-		}
-
-		if ( confirmPayment.error ) {
-			throw confirmPayment.error;
-		}
-	} catch ( error ) {
-		jQueryForm.removeClass( 'processing' ).unblock();
-		showErrorCheckout( error.message );
-		return;
-	}
-
-	let postPaymentUrl = null;
-	try {
-		postPaymentUrl = decodeURIComponent( partials[ 4 ] || '' );
-	} catch ( error ) {}
-
-	const validatedRedirectUrl = normalizeReturnUrl( postPaymentUrl );
-	if ( validatedRedirectUrl ) {
-		window.location.href = validatedRedirectUrl;
-		return;
-	}
-
-	if ( ! stripeServerData?.orderReceivedURL ) {
-		showErrorCheckout(
-			__(
-				'There was a problem processing the payment. Please refresh the page to try again.',
-				'woocommerce-gateway-stripe'
-			)
-		);
-		return;
-	}
-
-	// We didn't get a valid redirect URL, so redirect to the order received page.
-	// If we have a numeric order ID, navigate to the order received page for that order.
-	if (
-		orderId &&
-		orderId !== 'NaN' &&
-		orderId === String( parseInt( orderId, 10 ) )
-	) {
-		window.location.href =
-			stripeServerData.orderReceivedURL +
-			'/' +
-			encodeURIComponent( orderId ) +
-			'/';
-		return;
-	}
-
-	// Otherwise go to the generic page.
-	window.location.href = stripeServerData.orderReceivedURL;
-};
-
-/**
- * Handles displaying the CashApp or WeChat modal to the customer and then redirecting
- * them to the order received page once they authenticate the payment.
- *
- * When processing a payment for a wallet payment method on the checkout or order pay page,
- * the process_payment_with_deferred_intent() function redirects the customer to a URL
- * formatted with: #wc-stripe-wallet-<order_id>:<payment_method_type>:<payment_intent_type>:<client_secret>:<redirect_url>.
- *
- * This function, which is hooked onto the hashchanged event, checks if the URL contains the data we need to process the wallet payment.
- *
- * @param {Object} api        The API object used to create the Stripe payment method.
- * @param {Object} jQueryForm The jQuery object for the form being submitted.
- */
-export const confirmWalletPayment = async ( api, jQueryForm ) => {
-	const isOrderPay = getStripeServerData()?.isOrderPay;
-	const isChangingPayment = getStripeServerData()?.isChangingPayment;
-
-	// The Order Pay page does a hard refresh when the hash changes, so we need to block the UI again.
-	if ( isOrderPay ) {
-		blockUI( jQueryForm );
-	}
-
-	const partials = window.location.href.match(
-		/#wc-stripe-wallet-(.+):(.+):(.+):(.+):(.+):(.+)$/
-	);
-
-	if ( ! partials ) {
-		jQueryForm.removeClass( 'processing' ).unblock();
-		return;
-	}
-
-	// Remove the hash from the URL.
-	history.replaceState(
-		'',
-		document.title,
-		window.location.pathname + window.location.search
-	);
-
-	const orderId = partials[ 1 ];
-	const clientSecret = partials[ 4 ];
-
-	// Verify the request using the data added to the URL.
-	if (
-		! clientSecret ||
-		( isOrderPay && orderId !== getStripeServerData()?.orderId )
-	) {
-		jQueryForm.removeClass( 'processing' ).unblock();
-		return;
-	}
-
-	const paymentMethodType = partials[ 2 ];
-	const intentType = partials[ 3 ];
-	const returnURL = decodeURIComponent( partials[ 5 ] );
-
-	try {
-		// Confirm the payment to tell Stripe to display the modal to the customer.
-		let confirmPayment;
-		switch ( paymentMethodType ) {
-			case PAYMENT_METHOD_WECHAT_PAY:
-				confirmPayment = await api
-					.getStripe()
-					.confirmWechatPayPayment( clientSecret, {
-						payment_method_options: {
-							wechat_pay: {
-								client: 'web',
-							},
-						},
-					} );
-				break;
-			case PAYMENT_METHOD_CASHAPP:
-				if ( intentType === 'setup_intent' ) {
-					confirmPayment = await api
-						.getStripe()
-						.confirmCashappSetup( clientSecret, {
-							return_url: returnURL,
-						} );
-				} else {
-					confirmPayment = await api
-						.getStripe()
-						.confirmCashappPayment( clientSecret, {
-							return_url: returnURL,
-						} );
-				}
-				break;
-			default:
-				// eslint-disable-next-line no-console
-				console.error( 'Invalid wallet type:', paymentMethodType );
-				throw new Error( getStripeServerData()?.invalid_wallet_type );
-		}
-
-		if ( confirmPayment.error ) {
-			throw confirmPayment.error;
-		}
-
-		const intentObject =
-			intentType === 'setup_intent'
-				? confirmPayment.setupIntent
-				: confirmPayment.paymentIntent;
-
-		if ( intentObject.last_payment_error ) {
-			throw new Error( intentObject.last_payment_error.message );
-		}
-
-		// Do not redirect to the order received page if the modal is closed without payment.
-		// Otherwise redirect to the order received page.
-		if ( intentObject.status !== PAYMENT_INTENT_STATUS_REQUIRES_ACTION ) {
-			if ( ! isChangingPayment ) {
-				window.location.href = returnURL;
-			}
-
-			// If we're changing a subscription's payment method, there's an extra step needed.
-			// We need to confirm the change payment intent via the confirm_change_payment AJAX request and then redirect to the return URL.
-			const response = await api.request(
-				api.getAjaxUrl( 'confirm_change_payment' ),
-				{
-					order_id: orderId,
-					intent_id: intentObject.id,
-					payment_method_id: intentObject.payment_method || null,
-					_ajax_nonce: partials[ 6 ],
-				}
-			);
-
-			if ( response.success ) {
-				window.location.href = response.data.return_url;
-			} else {
-				throw new Error( response.data.error.message );
-			}
-		}
-	} catch ( error ) {
-		showErrorCheckout( error.message );
-	} finally {
-		jQueryForm.removeClass( 'processing' ).unblock();
-		unblockBlockCheckout();
-		resetBlockCheckoutPaymentState();
-	}
-};
-
-/**
- * Checks if any required checkout fields in the given list are empty.
+ * Returns the required checkout field wrappers in the given list that are empty.
  * Uses the same field selectors as WC core's checkout validation (checkout.js).
  * This is a read-only DOM check with no side effects — it does not trigger
  * validation events or add/remove CSS classes.
@@ -1578,25 +1544,66 @@ export const confirmWalletPayment = async ( api, jQueryForm ) => {
  * deferred-intent.js) since jsdom cannot compute element visibility.
  *
  * @param {NodeList|Array} requiredWrappers List of .validate-required DOM elements to check.
- * @return {boolean} True if any required field is empty.
+ * @return {Array} The subset of wrappers whose required field is empty.
  */
-export const hasEmptyRequiredFields = ( requiredWrappers ) => {
+export const getEmptyRequiredFields = ( requiredWrappers ) => {
+	const emptyWrappers = [];
+
 	for ( const wrapper of requiredWrappers ) {
-		const input = wrapper.querySelector(
-			'input.input-text, select, input[type="checkbox"]'
-		);
-		if ( ! input ) {
+		const inputs = [
+			...wrapper.querySelectorAll(
+				'input.input-text, textarea.input-text, select, input[type="checkbox"]'
+			),
+		];
+		if ( ! inputs.length ) {
 			continue;
 		}
 
-		if ( input.type === 'checkbox' ) {
-			if ( ! input.checked ) {
-				return true;
-			}
-		} else if ( ! input.value || input.value.trim() === '' ) {
-			return true;
+		const first = inputs[ 0 ];
+		let hasValue;
+
+		if ( first.type === 'checkbox' ) {
+			// A required wrapper can hold a "tick at least one" checkbox group, so the
+			// first box being unchecked does not mean the group is incomplete.
+			hasValue = inputs.some(
+				( input ) => input.type === 'checkbox' && input.checked
+			);
+		} else if ( first.type === 'select-multiple' ) {
+			// `first.value` is only the first selected option, so a selected empty
+			// placeholder would hide the real selections behind it.
+			hasValue = [ ...first.selectedOptions ].some(
+				( option ) => option.value.trim() !== ''
+			);
+		} else {
+			hasValue = first.value.trim() !== '';
+		}
+
+		if ( hasValue ) {
+			continue;
+		}
+
+		// Radios are not matched by the selector above, so a wrapper holding only
+		// radios is skipped entirely, as it is by WooCommerce core. A checked radio can
+		// still satisfy a wrapper: it is not proof the other controls are filled, but
+		// it is reason enough to let the server validate the submission rather than
+		// block it here.
+		const hasCheckedRadio = !! wrapper.querySelector(
+			'input[type="radio"]:checked'
+		);
+
+		if ( ! hasCheckedRadio ) {
+			emptyWrappers.push( wrapper );
 		}
 	}
 
-	return false;
+	return emptyWrappers;
 };
+
+/**
+ * Checks if any required checkout fields in the given list are empty.
+ *
+ * @param {NodeList|Array} requiredWrappers List of .validate-required DOM elements to check.
+ * @return {boolean} True if any required field is empty.
+ */
+export const hasEmptyRequiredFields = ( requiredWrappers ) =>
+	getEmptyRequiredFields( requiredWrappers ).length > 0;
