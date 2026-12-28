@@ -67,11 +67,23 @@ module.exports = {
 				allowedTextDomain: 'woocommerce-gateway-stripe',
 			},
 		],
+		// The package entry point bundles every icon (~94 KB), even if only one is used.
+		'no-restricted-syntax': [
+			'error',
+			{
+				selector: 'ImportDeclaration[source.value=/^gridicons$/]',
+				message:
+					"Do not import whole Gridicons, import them individually with 'gridicons/dist/icon-name'.",
+			},
+		],
 	},
 	settings: {
 		react: {
 			version: 'detect',
 		},
+		// Tests run on the Jest bundled with @wordpress/scripts, which this
+		// plugin cannot find from the project root to detect the version.
+		jest: { version: 30 },
 		'import/resolver': { webpack: {} },
 		jsdoc: { mode: 'typescript' },
 		// List of modules that are externals in our webpack config.

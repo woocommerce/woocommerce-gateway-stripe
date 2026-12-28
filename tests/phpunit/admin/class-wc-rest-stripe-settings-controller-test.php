@@ -8,6 +8,8 @@ use Automattic\WooCommerce\Blocks\Package;
  * WC_REST_Stripe_Settings_Controller_Test unit tests.
  */
 class WC_REST_Stripe_Settings_Controller_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
+	use WC_Stripe_Tracks_Capture_Trait;
+
 	/**
 	 * Tested REST route.
 	 */
@@ -68,10 +70,6 @@ class WC_REST_Stripe_Settings_Controller_Test extends WC_Mock_Stripe_API_Unit_Te
 		$wp_rest_server = null;
 
 		parent::set_up();
-
-		if ( version_compare( WC_VERSION, '3.4.0', '<' ) ) {
-			$this->markTestSkipped( 'The controller is not compatible with older WC versions, due to the missing `update_option` method on the gateway.' );
-		}
 
 		$this->upe_helper = new UPE_Test_Helper();
 
@@ -294,6 +292,120 @@ class WC_REST_Stripe_Settings_Controller_Test extends WC_Mock_Stripe_API_Unit_Te
 	}
 
 	/**
+	 * When a single request toggles the mode and changes payment methods, the PMC update must
+	 * target the initial mode, i.e. the update should run before the mode is switched.
+	 *
+	 * @param bool $start_in_test_mode Whether the store starts in test mode.
+	 *
+	 * @dataProvider provide_test_live_mode_switches
+	 */
+	public function test_update_settings_updates_pmc_before_switching_mode( bool $start_in_test_mode ): void {
+		$this->get_gateway()->update_option( 'testmode', $start_in_test_mode ? 'yes' : 'no' );
+		$initial_pmc_id = 'pmc_abcdef_' . ( $start_in_test_mode ? 'test' : 'live' );
+		$this->mock_payment_method_configurations( [ 'card' ], [ 'amazon_pay' ], $initial_pmc_id );
+
+		$is_test_mode_during_pmc_update = null;
+		$this->stripe_api->expects( $this->once() )
+			->method( 'update_payment_method_configurations' )
+			->with( $this->equalTo( $initial_pmc_id ) )
+			->willReturnCallback(
+				function () use ( &$is_test_mode_during_pmc_update ) {
+					$is_test_mode_during_pmc_update = WC_Stripe_Mode::is_test();
+					return (object) [];
+				}
+			);
+
+		$request = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		$request->set_param( 'enabled_payment_method_ids', [ 'amazon_pay', 'card' ] );
+		$request->set_param( 'is_upe_enabled', true );
+		$request->set_param( 'is_test_mode_enabled', ! $start_in_test_mode );
+
+		$response = $this->controller->update_settings( $request );
+
+		$this->assertEquals( 200, $response->get_status() );
+		$this->assertSame( $start_in_test_mode, $is_test_mode_during_pmc_update );
+		$this->assertSame( ! $start_in_test_mode, WC_Stripe_Mode::is_test() );
+	}
+
+	/**
+	 * Switching mode must drop the in-memory PMC so later reads in the same request resolve the
+	 * new mode's configuration instead of the one loaded for the previous mode.
+	 *
+	 * @param bool $start_in_test_mode Whether the store starts in test mode.
+	 *
+	 * @dataProvider provide_test_live_mode_switches
+	 */
+	public function test_update_settings_clears_in_memory_pmc_when_switching_mode( bool $start_in_test_mode ): void {
+		$this->get_gateway()->update_option( 'testmode', $start_in_test_mode ? 'yes' : 'no' );
+
+		WC_Stripe_Database_Cache::set_with_mode( WC_Stripe_Payment_Method_Configurations::CONFIGURATION_CACHE_KEY, (object) [ 'id' => 'pmc_test' ], HOUR_IN_SECONDS, 'test' );
+		WC_Stripe_Database_Cache::set_with_mode( WC_Stripe_Payment_Method_Configurations::CONFIGURATION_CACHE_KEY, (object) [ 'id' => 'pmc_live' ], HOUR_IN_SECONDS, 'live' );
+
+		// Load the starting mode's PMC into memory.
+		$this->assertSame( $start_in_test_mode ? 'pmc_test' : 'pmc_live', WC_Stripe_Payment_Method_Configurations::get_configuration_id() );
+
+		$request = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		$request->set_param( 'is_test_mode_enabled', ! $start_in_test_mode );
+
+		$response = $this->controller->update_settings( $request );
+
+		$this->assertEquals( 200, $response->get_status() );
+		$this->assertSame( $start_in_test_mode ? 'pmc_live' : 'pmc_test', WC_Stripe_Payment_Method_Configurations::get_configuration_id() );
+	}
+
+	/**
+	 * Data provider for the mode switch tests.
+	 *
+	 * @see test_update_settings_updates_pmc_before_switching_mode()
+	 * @see test_update_settings_clears_in_memory_pmc_when_switching_mode()
+	 *
+	 * @return array
+	 */
+	public function provide_test_live_mode_switches(): array {
+		return [
+			'test to live' => [ true ],
+			'live to test' => [ false ],
+		];
+	}
+
+	/**
+	 * Sending the current mode back must not touch the in-memory PMC.
+	 *
+	 * @param bool $is_test_mode Whether the store is, and stays, in test mode.
+	 *
+	 * @dataProvider provide_unchanged_modes
+	 */
+	public function test_update_settings_keeps_in_memory_pmc_when_mode_unchanged( bool $is_test_mode ): void {
+		$this->get_gateway()->update_option( 'testmode', $is_test_mode ? 'yes' : 'no' );
+
+		$primary_configuration = new ReflectionProperty( WC_Stripe_Payment_Method_Configurations::class, 'primary_configuration' );
+		$primary_configuration->setAccessible( true );
+		$cached_pmc = (object) [ 'id' => 'pmc_in_memory' ];
+		$primary_configuration->setValue( null, $cached_pmc );
+
+		$request = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		$request->set_param( 'is_test_mode_enabled', $is_test_mode );
+
+		$response = $this->controller->update_settings( $request );
+
+		$this->assertEquals( 200, $response->get_status() );
+		$this->assertSame( $is_test_mode, WC_Stripe_Mode::is_test() );
+		$this->assertSame( $cached_pmc, $primary_configuration->getValue() );
+	}
+
+	/**
+	 * Data provider for {@see test_update_settings_keeps_in_memory_pmc_when_mode_unchanged()}.
+	 *
+	 * @return array
+	 */
+	public function provide_unchanged_modes(): array {
+		return [
+			'stays in test mode' => [ true ],
+			'stays in live mode' => [ false ],
+		];
+	}
+
+	/**
 	 * Tests for boolean fields.
 	 *
 	 * @param string $rest_key    REST API key.
@@ -357,7 +469,7 @@ class WC_REST_Stripe_Settings_Controller_Test extends WC_Mock_Stripe_API_Unit_Te
 	public function test_enum_fields( $rest_key, $option_name, $original_valid_value, $new_valid_value, $new_invalid_value, $is_upe_enabled = true ) {
 		WC_Stripe::get_instance()->account = $this->getMockBuilder( 'WC_Stripe_Account' )
 			->disableOriginalConstructor()
-			->setMethods(
+			->onlyMethods(
 				[
 					'get_cached_account_data',
 				]
@@ -457,7 +569,7 @@ class WC_REST_Stripe_Settings_Controller_Test extends WC_Mock_Stripe_API_Unit_Te
 	public function test_get_settings_returns_ordered_payment_method_ids() {
 		WC_Stripe::get_instance()->account = $this->getMockBuilder( 'WC_Stripe_Account' )
 													->disableOriginalConstructor()
-													->setMethods(
+													->onlyMethods(
 														[
 															'get_cached_account_data',
 															'get_account_country',
@@ -800,6 +912,126 @@ class WC_REST_Stripe_Settings_Controller_Test extends WC_Mock_Stripe_API_Unit_Te
 	}
 
 	/**
+	 * Webhook credentials written by the settings hook must survive subsequent gateway saves.
+	 *
+	 * @dataProvider provide_webhook_reconfiguration_toggles
+	 */
+	public function test_oc_settings_preserve_reconfigured_webhooks( $oc_enabled, $ap_enabled ) {
+		$settings                               = WC_Stripe_Helper::get_stripe_settings();
+		$settings['optimized_checkout_element'] = $oc_enabled;
+		$settings['adaptive_pricing']           = $ap_enabled;
+		foreach ( [ 'live', 'test' ] as $mode ) {
+			$prefix                                 = 'test' === $mode ? 'test_' : '';
+			$settings[ $prefix . 'webhook_data' ]   = [ 'id' => 'we_' . $mode . '_old' ];
+			$settings[ $prefix . 'webhook_secret' ] = 'whsec_' . $mode . '_old';
+		}
+		WC_Stripe_Helper::update_main_stripe_settings( $settings );
+		$this->get_gateway()->init_settings();
+
+		$webhook_settings = $this->createMock( WC_Stripe_Webhook_Settings::class );
+		$webhook_settings->expects( $this->exactly( 2 ) )
+			->method( 'maybe_autoconfigure_webhooks' )->withConsecutive( [ 'live' ], [ 'test' ] )
+			->willReturnCallback(
+				static function ( $mode ) {
+					$prefix                                 = 'test' === $mode ? 'test_' : '';
+					$settings                               = WC_Stripe_Helper::get_stripe_settings();
+					$settings[ $prefix . 'webhook_data' ]   = [ 'id' => 'we_' . $mode . '_new' ];
+					$settings[ $prefix . 'webhook_secret' ] = 'whsec_' . $mode . '_new';
+					WC_Stripe_Helper::update_main_stripe_settings( $settings );
+					return null;
+				}
+			);
+		WC_Stripe::get_instance()->webhook_settings = $webhook_settings;
+
+		$request = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		$request->set_body_params(
+			[
+				'is_oc_enabled' => true,
+				'is_ap_enabled' => true,
+				'oc_layout'     => 'tabs',
+			]
+		);
+		$response = rest_do_request( $request );
+
+		$this->assertSame( 200, $response->get_status() );
+		$stored = WC_Stripe_Helper::get_stripe_settings();
+		$this->assertSame( 'tabs', $stored['optimized_checkout_layout'] );
+		foreach ( [ 'live', 'test' ] as $mode ) {
+			$prefix = 'test' === $mode ? 'test_' : '';
+			$this->assertSame( 'we_' . $mode . '_new', $stored[ $prefix . 'webhook_data' ]['id'] );
+			$this->assertSame( 'whsec_' . $mode . '_new', $stored[ $prefix . 'webhook_secret' ] );
+		}
+	}
+
+	public function provide_webhook_reconfiguration_toggles() {
+		return [
+			'enable AP with OC enabled' => [ 'yes', 'no' ],
+			'enable OC with AP enabled' => [ 'no', 'yes' ],
+		];
+	}
+
+	/**
+	 * Turning Optimized Checkout or Adaptive Pricing on or off records the matching Tracks event,
+	 * and saving the same value again records nothing.
+	 *
+	 * @dataProvider provide_oc_ap_toggle_tracks_events
+	 *
+	 * @param string      $rest_key       REST API key.
+	 * @param string      $option_name    Gateway option name.
+	 * @param string      $initial_value  Option value before the request.
+	 * @param bool        $new_value      Value sent in the request.
+	 * @param string|null $expected_event Prefixed Tracks event name, or null when no event is expected.
+	 */
+	public function test_oc_ap_toggle_records_tracks_event( string $rest_key, string $option_name, string $initial_value, bool $new_value, ?string $expected_event ): void {
+		$this->get_gateway()->update_option( $option_name, $initial_value );
+
+		$this->start_capturing_tracks_events();
+		$request = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		$request->set_param( $rest_key, $new_value );
+		$response = rest_do_request( $request );
+		$this->stop_capturing_tracks_events();
+
+		$this->assertSame( 200, $response->get_status() );
+
+		$all_toggle_events = [];
+		foreach ( [ 'wcstripe_oc_enabled', 'wcstripe_oc_disabled', 'wcstripe_ap_enabled', 'wcstripe_ap_disabled' ] as $event_name ) {
+			$events = $this->get_captured_tracks_event_properties( 'wcadmin_' . $event_name );
+			if ( ! empty( $events ) ) {
+				$all_toggle_events[ 'wcadmin_' . $event_name ] = $events;
+			}
+		}
+
+		if ( null === $expected_event ) {
+			$this->assertSame( [], $all_toggle_events );
+			return;
+		}
+
+		$this->assertSame( [ $expected_event ], array_keys( $all_toggle_events ) );
+		$this->assertCount( 1, $all_toggle_events[ $expected_event ] );
+
+		$logged_event = reset( $all_toggle_events[ $expected_event ] );
+		$this->assertSame( 'settings_rest_api', $logged_event['source'] );
+		$this->assertSame( WC_STRIPE_VERSION, $logged_event['stripe_version'] );
+		$this->assertSame( 1, $logged_event['is_test_mode'] );
+	}
+
+	/**
+	 * Data provider for `test_oc_ap_toggle_records_tracks_event`.
+	 *
+	 * @return array
+	 */
+	public function provide_oc_ap_toggle_tracks_events(): array {
+		return [
+			'OC turned on'  => [ 'is_oc_enabled', 'optimized_checkout_element', 'no', true, 'wcadmin_wcstripe_oc_enabled' ],
+			'OC turned off' => [ 'is_oc_enabled', 'optimized_checkout_element', 'yes', false, 'wcadmin_wcstripe_oc_disabled' ],
+			'OC unchanged'  => [ 'is_oc_enabled', 'optimized_checkout_element', 'yes', true, null ],
+			'AP turned on'  => [ 'is_ap_enabled', 'adaptive_pricing', 'no', true, 'wcadmin_wcstripe_ap_enabled' ],
+			'AP turned off' => [ 'is_ap_enabled', 'adaptive_pricing', 'yes', false, 'wcadmin_wcstripe_ap_disabled' ],
+			'AP unchanged'  => [ 'is_ap_enabled', 'adaptive_pricing', 'no', false, null ],
+		];
+	}
+
+	/**
 	 * Data provider for `test_boolean_fields`.
 	 *
 	 * @return array
@@ -828,55 +1060,158 @@ class WC_REST_Stripe_Settings_Controller_Test extends WC_Mock_Stripe_API_Unit_Te
 	}
 
 	/**
+	 * The deprecated per-method size params still update the (now shared) size, whichever
+	 * method's param is sent.
+	 *
+	 * @dataProvider provide_legacy_button_size_params
+	 *
+	 * @param string $legacy_param The deprecated per-method size param name.
+	 * @return void
+	 */
+	public function test_legacy_button_size_params_update_shared_size( string $legacy_param ) {
+		// Start from a known size so the assertions prove a real change, not a pre-set value.
+		$this->get_gateway()->update_option( 'express_checkout_button_size', 'small' );
+
+		$request = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		$request->set_param( 'is_upe_enabled', true );
+		$request->set_param( $legacy_param, 'large' );
+
+		$response = rest_do_request( $request );
+		$this->assertEquals( 200, $response->get_status() );
+		$this->assertSame( 'large', $this->get_gateway()->get_option( 'express_checkout_button_size' ) );
+		// The per-method options stay in step so a rollback shows the same size.
+		$this->assertSame( 'large', $this->get_gateway()->get_option( 'link_button_size' ) );
+		$this->assertSame( 'large', $this->get_gateway()->get_option( 'amazon_pay_button_size' ) );
+
+		// GET keeps exposing the deprecated fields, aliased to the shared size.
+		$data = $this->rest_get_settings()->get_data();
+		$this->assertSame( 'large', $data['link_button_size'] );
+		$this->assertSame( 'large', $data['amazon_pay_button_size'] );
+	}
+
+	/**
+	 * Data provider for test_legacy_button_size_params_update_shared_size.
+	 *
+	 * @return array
+	 */
+	public function provide_legacy_button_size_params(): array {
+		return [
+			'link'       => [ 'link_button_size' ],
+			'amazon_pay' => [ 'amazon_pay_button_size' ],
+		];
+	}
+
+	/**
+	 * When both the shared and a deprecated size param are present, the shared one wins.
+	 *
+	 * @return void
+	 */
+	public function test_shared_button_size_param_wins_over_legacy_alias() {
+		$request = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		$request->set_param( 'is_upe_enabled', true );
+		$request->set_param( 'express_checkout_button_size', 'small' );
+		$request->set_param( 'amazon_pay_button_size', 'large' );
+		$request->set_param( 'link_button_size', 'large' );
+
+		$response = rest_do_request( $request );
+		$this->assertEquals( 200, $response->get_status() );
+		$this->assertSame( 'small', $this->get_gateway()->get_option( 'express_checkout_button_size' ) );
+		$this->assertSame( 'small', $this->get_gateway()->get_option( 'amazon_pay_button_size' ) );
+		$this->assertSame( 'small', $this->get_gateway()->get_option( 'link_button_size' ) );
+	}
+
+	/**
+	 * Each method's locations are stored in its own option, so a rollback to a version
+	 * that reads those options directly keeps the merchant's choices, and GET returns
+	 * the same flat lists.
+	 *
+	 * @return void
+	 */
+	public function test_express_checkout_button_locations_are_stored_per_method() {
+		$request = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		$request->set_param( 'is_upe_enabled', true );
+		$request->set_param( 'express_checkout_button_locations', [ 'product', 'cart' ] );
+		$request->set_param( 'link_button_locations', [ 'product', 'checkout' ] );
+		$request->set_param( 'amazon_pay_button_locations', [ 'product' ] );
+
+		$response = rest_do_request( $request );
+		$this->assertEquals( 200, $response->get_status() );
+
+		$gateway = $this->get_gateway();
+		$this->assertSame( [ 'product', 'cart' ], $gateway->get_option( 'express_checkout_button_locations' ) );
+		$this->assertSame( [ 'product', 'checkout' ], $gateway->get_option( 'link_button_locations' ) );
+		$this->assertSame( [ 'product' ], $gateway->get_option( 'amazon_pay_button_locations' ) );
+
+		$data = $this->rest_get_settings()->get_data();
+		$this->assertSame( [ 'product', 'cart' ], $data['express_checkout_button_locations'] );
+		$this->assertSame( [ 'product', 'checkout' ], $data['link_button_locations'] );
+		$this->assertSame( [ 'product' ], $data['amazon_pay_button_locations'] );
+	}
+
+	/**
+	 * Saving one method's locations leaves the other methods' options alone, and an
+	 * emptied list disables that method without touching the others.
+	 *
+	 * @return void
+	 */
+	public function test_express_checkout_button_locations_partial_update_keeps_other_methods() {
+		$settings                          = WC_Stripe_Helper::get_stripe_settings();
+		$settings['link_button_locations'] = [ 'checkout' ];
+		unset( $settings['amazon_pay_button_locations'] );
+		WC_Stripe_Helper::update_main_stripe_settings( $settings );
+		// The gateway caches settings on load; reload so the removed key is really absent.
+		$gateway = $this->get_gateway();
+		$gateway->init_settings();
+
+		$request = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		$request->set_param( 'is_upe_enabled', true );
+		$request->set_param( 'express_checkout_button_locations', [] );
+
+		$response = rest_do_request( $request );
+		$this->assertEquals( 200, $response->get_status() );
+
+		$this->assertSame( [ 'checkout' ], $gateway->get_option( 'link_button_locations' ) );
+
+		$data = $this->rest_get_settings()->get_data();
+		$this->assertSame( [], $data['express_checkout_button_locations'] );
+		$this->assertSame( [ 'checkout' ], $data['link_button_locations'] );
+		// Amazon Pay was never saved, so it keeps the default placement.
+		$this->assertSame( [ 'product', 'cart' ], $data['amazon_pay_button_locations'] );
+	}
+
+	/**
 	 * Data provider for `test_enum_fields`.
 	 *
 	 * @return array
 	 */
 	public function enum_field_provider() {
 		return [
-			'express_checkout_button_theme'     => [
+			'express_checkout_button_theme' => [
 				'express_checkout_button_theme',
 				'express_checkout_button_theme',
 				'dark',
 				'light',
 				'foo',
 			],
-			'express_checkout_button_size'      => [
+			'express_checkout_button_size'  => [
 				'express_checkout_button_size',
 				'express_checkout_button_size',
 				'default',
 				'large',
 				'foo',
 			],
-			'express_checkout_button_type'      => [
+			'express_checkout_button_type'  => [
 				'express_checkout_button_type',
 				'express_checkout_button_type',
 				'buy',
 				'book',
 				'foo',
 			],
-			'express_checkout_button_locations' => [
-				'express_checkout_button_locations',
-				'express_checkout_button_locations',
-				[ 'cart' ],
-				[ 'cart', 'checkout', 'product' ],
-				[ 'foo' ],
-			],
-			'link_button_size'                  => [
-				'link_button_size',
-				'link_button_size',
-				'default',
-				'large',
-				'foo',
-			],
-			'link_button_locations'             => [
-				'link_button_locations',
-				'link_button_locations',
-				[ 'cart' ],
-				[ 'cart', 'checkout', 'product' ],
-				[ 'foo' ],
-			],
-			'optimized_checkout_layout'         => [
+			'apple_pay_button_type'         => [ 'apple_pay_button_type', 'apple_pay_button_type', 'buy', 'book', 'foo' ],
+			'apple_pay_button_theme'        => [ 'apple_pay_button_theme', 'apple_pay_button_theme', 'dark', 'light', 'foo' ],
+			'google_pay_button_type'        => [ 'google_pay_button_type', 'google_pay_button_type', 'buy', 'book', 'foo' ],
+			'google_pay_button_theme'       => [ 'google_pay_button_theme', 'google_pay_button_theme', 'dark', 'light', 'foo' ],
+			'optimized_checkout_layout'     => [
 				'oc_layout',
 				'optimized_checkout_layout',
 				'accordion',
@@ -933,5 +1268,332 @@ class WC_REST_Stripe_Settings_Controller_Test extends WC_Mock_Stripe_API_Unit_Te
 	 */
 	private function get_gateway() {
 		return self::$gateway;
+	}
+
+	/**
+	 * A repeated full-object save must not let combined echoes undo individual choices.
+	 *
+	 * @since x.x.x
+	 * @dataProvider wallet_save_provider
+	 */
+	public function test_wallet_save_precedence( ?bool $flag, array $expected_enabled, array $expected_locations ): void {
+		$settings = WC_Stripe_Helper::get_stripe_settings();
+		$settings = array_merge(
+			$settings,
+			[
+				'pmc_enabled'                       => 'no',
+				'express_checkout'                  => 'yes',
+				'express_checkout_button_locations' => [ 'product', 'cart' ],
+			]
+		);
+		unset( $settings['apple_pay_enabled'], $settings['google_pay_enabled'], $settings['apple_pay_button_locations'], $settings['google_pay_button_locations'] );
+		WC_Stripe::get_instance()->update_settings( $settings );
+		$this->get_gateway()->init_settings();
+		$request = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		foreach ( [
+			'is_express_checkout_enabled'       => false,
+			'express_checkout_button_locations' => [ 'cart' ],
+			'is_apple_pay_enabled'              => true,
+			'is_google_pay_enabled'             => false,
+			'apple_pay_button_locations'        => [ 'product' ],
+			'google_pay_button_locations'       => [],
+			'link_button_locations'             => [ 'checkout' ],
+		] as $key => $value ) {
+			$request->set_param( $key, $value );
+		}
+		if ( null !== $flag ) {
+			$request->set_param( 'uses_wallet_fields', $flag );
+		}
+		for ( $i = 0; $i < 2; ++$i ) {
+			$this->assertSame( 200, rest_do_request( $request )->get_status() );
+			$data = $this->controller->get_settings()->get_data();
+			$this->assertSame( $expected_enabled, [ $data['is_apple_pay_enabled'], $data['is_google_pay_enabled'] ] );
+			$this->assertSame( $expected_locations, [ $data['apple_pay_button_locations'], $data['google_pay_button_locations'] ] );
+			$this->assertSame( [ 'checkout' ], $data['link_button_locations'] );
+			$this->assertArrayNotHasKey( 'uses_wallet_fields', $data );
+		}
+	}
+
+	public function wallet_save_provider(): array {
+		return [
+			'modern'              => [ true, [ true, false ], [ [ 'product' ], [] ] ],
+			'legacy false flag'   => [ false, [ false, false ], [ [ 'cart' ], [ 'cart' ] ] ],
+			'legacy missing flag' => [ null, [ false, false ], [ [ 'cart' ], [ 'cart' ] ] ],
+		];
+	}
+
+	public function test_unchanged_wallet_save_does_not_seed_keys_or_apply_legacy_echoes(): void {
+		$settings                                      = WC_Stripe_Helper::get_stripe_settings();
+		$settings['pmc_enabled']                       = 'no';
+		$settings['express_checkout']                  = 'yes';
+		$settings['express_checkout_button_locations'] = [ 'product', 'cart' ];
+		$keys = [ 'apple_pay_enabled', 'google_pay_enabled', 'apple_pay_button_locations', 'google_pay_button_locations' ];
+		foreach ( $keys as $key ) {
+			unset( $settings[ $key ] );
+			$this->assertArrayNotHasKey( $key, $this->get_gateway()->get_form_fields() );
+		}
+		WC_Stripe::get_instance()->update_settings( $settings );
+		$this->get_gateway()->init_settings();
+		$request = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		$request->set_body_params(
+			[
+				'uses_wallet_fields'                => true,
+				'is_apple_pay_enabled'              => true,
+				'is_google_pay_enabled'             => true,
+				'apple_pay_button_locations'        => [ 'cart', 'product' ],
+				'google_pay_button_locations'       => [ 'product', 'cart' ],
+				'is_express_checkout_enabled'       => false,
+				'express_checkout_button_locations' => [],
+			]
+		);
+		$this->assertSame( 200, rest_do_request( $request )->get_status() );
+		$saved = WC_Stripe_Helper::get_stripe_settings();
+		foreach ( $keys as $key ) {
+			$this->assertArrayNotHasKey( $key, $saved );
+		}
+		$this->assertSame( 'yes', $saved['express_checkout'] );
+		$this->assertSame( [ 'product', 'cart' ], $saved['express_checkout_button_locations'] );
+	}
+
+	/**
+	 * Omitting a sibling or echoing a legacy aggregate must not turn on that sibling.
+	 *
+	 * @since x.x.x
+	 * @dataProvider wallet_pmc_request_provider
+	 */
+	public function test_wallet_pmc_save( array $params, array $enabled ): void {
+		$this->mock_payment_method_configurations( [ 'card', 'apple_pay' ], [ 'google_pay' ] );
+		$this->expect_payment_method_configurations_update( $enabled, array_diff( [ 'card', 'apple_pay', 'google_pay' ], $enabled ) );
+		$request = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		$request->set_body_params(
+			array_merge(
+				[
+					'enabled_payment_method_ids' => [ 'card' ],
+					'is_upe_enabled'             => true,
+				],
+				$params
+			)
+		);
+		$this->assertSame( 200, $this->controller->update_settings( $request )->get_status() );
+	}
+
+	public function wallet_pmc_request_provider(): array {
+		return [
+			'keep omitted wallets'        => [ [], [ 'card', 'apple_pay' ] ],
+			'legacy true keeps split'     => [ [ 'is_express_checkout_enabled' => true ], [ 'card', 'apple_pay' ] ],
+			'legacy false overrides echo' => [
+				[
+					'is_express_checkout_enabled' => false,
+					'is_apple_pay_enabled'        => true,
+				],
+				[ 'card' ],
+			],
+			'Google only'                 => [
+				[
+					'uses_wallet_fields'          => true,
+					'is_express_checkout_enabled' => false,
+					'is_apple_pay_enabled'        => false,
+					'is_google_pay_enabled'       => true,
+				],
+				[ 'card', 'google_pay' ],
+			],
+			'both'                        => [ [ 'is_google_pay_enabled' => true ], [ 'card', 'apple_pay', 'google_pay' ] ],
+			'neither'                     => [ [ 'is_apple_pay_enabled' => false ], [ 'card' ] ],
+			'card prerequisite'           => [
+				[
+					'enabled_payment_method_ids' => [],
+					'is_apple_pay_enabled'       => true,
+					'is_google_pay_enabled'      => true,
+				],
+				[],
+			],
+		];
+	}
+
+	public function test_failed_wallet_enable_still_saves_wallet_locations(): void {
+		$this->get_gateway()->update_option( 'express_checkout_button_locations', [ 'product', 'cart' ] );
+		$this->mock_payment_method_configurations( [ 'card', 'apple_pay' ], [ 'google_pay' ] );
+		$this->stripe_api->method( 'update_payment_method_configurations' )->willReturn( (object) [ 'error' => (object) [ 'message' => 'Rejected' ] ] );
+		$request = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		$request->set_body_params(
+			[
+				'uses_wallet_fields'         => true,
+				'enabled_payment_method_ids' => [ 'card' ],
+				'is_upe_enabled'             => true,
+				'is_apple_pay_enabled'       => false,
+				'is_google_pay_enabled'      => true,
+				'apple_pay_button_locations' => [ 'checkout' ],
+				'apple_pay_button_theme'     => 'light',
+			]
+		);
+		$this->assertSame( 502, $this->controller->update_settings( $request )->get_status() );
+		$settings = WC_Stripe_Helper::get_stripe_settings();
+		$this->assertSame( 'yes', $settings['apple_pay_enabled'] );
+		$this->assertSame( 'no', $settings['google_pay_enabled'] );
+		$this->assertSame( [ 'checkout' ], $settings['apple_pay_button_locations'] );
+		$this->assertSame( [ 'product', 'cart' ], $settings['google_pay_button_locations'] );
+		$this->assertSame( 'light', $settings['apple_pay_button_theme'] );
+	}
+
+	/**
+	 * @since x.x.x
+	 * @dataProvider wallet_appearance_save_provider
+	 */
+	public function test_wallet_appearance_save( string $attribute, array $overrides, array $params, array $expected_overrides, string $expected_shared ): void {
+		$settings                                  = WC_Stripe::get_instance()->get_settings();
+		$settings['express_checkout_button_type']  = 'buy';
+		$settings['express_checkout_button_theme'] = 'dark';
+		$settings['express_checkout_button_size']  = 'large';
+		$other_attribute                           = 'type' === $attribute ? 'theme' : 'type';
+		$other_value                               = 'type' === $attribute ? 'light' : 'book';
+		foreach ( [ 'apple_pay', 'google_pay' ] as $wallet ) {
+			$key = $wallet . '_button_' . $attribute;
+			unset( $settings[ $key ] );
+			if ( array_key_exists( $wallet, $overrides ) ) {
+				$settings[ $key ] = $overrides[ $wallet ];
+			}
+			$settings[ $wallet . '_button_' . $other_attribute ] = $other_value;
+			$this->assertArrayNotHasKey( $key, $this->get_gateway()->get_form_fields() );
+		}
+		WC_Stripe::get_instance()->update_settings( $settings );
+		$this->get_gateway()->init_settings();
+
+		$data = $this->rest_get_settings()->get_data();
+		foreach ( [ 'apple_pay', 'google_pay' ] as $wallet ) {
+			$this->assertSame( $overrides[ $wallet ] ?? $settings[ 'express_checkout_button_' . $attribute ], $data[ $wallet . '_button_' . $attribute ] );
+		}
+
+		$request = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		$request->set_body_params( $params );
+		$this->assertSame( 200, rest_do_request( $request )->get_status() );
+		$saved = WC_Stripe::get_instance()->get_settings();
+		$data  = $this->rest_get_settings()->get_data();
+		foreach ( [ 'apple_pay', 'google_pay' ] as $wallet ) {
+			$key = $wallet . '_button_' . $attribute;
+			if ( array_key_exists( $wallet, $expected_overrides ) ) {
+				$this->assertSame( $expected_overrides[ $wallet ], $saved[ $key ] );
+			} else {
+				$this->assertArrayNotHasKey( $key, $saved );
+			}
+			$this->assertSame( $expected_overrides[ $wallet ] ?? $expected_shared, $data[ $key ] );
+			$this->assertSame( $other_value, $saved[ $wallet . '_button_' . $other_attribute ] );
+		}
+		$this->assertSame( $expected_shared, $saved[ 'express_checkout_button_' . $attribute ] );
+		$this->assertSame( 'large', $data['express_checkout_button_size'] );
+		$this->assertSame( 'large', $data['link_button_size'] );
+		$this->assertSame( 'large', $data['amazon_pay_button_size'] );
+	}
+
+	public function wallet_appearance_save_provider(): array {
+		$cases = [];
+		foreach ( [
+			'type'  => [ 'buy', 'book', 'donate' ],
+			'theme' => [ 'dark', 'light', 'light-outline' ],
+		] as $attribute => $values ) {
+			list( $original, $apple_value, $google_value ) = $values;
+			$legacy                                        = 'express_checkout_button_' . $attribute;
+			$apple                                    = 'apple_pay_button_' . $attribute;
+			$google                                   = 'google_pay_button_' . $attribute;
+			$overrides                                = [
+				'apple_pay'  => $apple_value,
+				'google_pay' => $google_value,
+			];
+			$cases[ $attribute . ': missing fields' ] = [ $attribute, $overrides, [], $overrides, $original ];
+			$cases[ $attribute . ': unchanged modern save' ]   = [
+				$attribute,
+				[],
+				[
+					'uses_wallet_fields' => true,
+					$legacy              => $apple_value,
+					$apple               => $original,
+					$google              => $original,
+				],
+				[],
+				$original,
+			];
+			$cases[ $attribute . ': independent modern save' ] = [
+				$attribute,
+				[],
+				[
+					'uses_wallet_fields' => true,
+					$legacy              => $google_value,
+					$apple               => $apple_value,
+					$google              => $google_value,
+				],
+				$overrides,
+				$original,
+			];
+			$cases[ $attribute . ': Apple-only save' ]         = [ $attribute, [ 'google_pay' => $google_value ], [ $apple => $apple_value ], $overrides, $original ];
+			$cases[ $attribute . ': Google-only save' ]        = [ $attribute, [ 'apple_pay' => $apple_value ], [ $google => $google_value ], $overrides, $original ];
+			$cases[ $attribute . ': repeat modern save' ]      = [
+				$attribute,
+				[ 'apple_pay' => $apple_value ],
+				[
+					'uses_wallet_fields' => true,
+					$legacy              => $google_value,
+					$apple               => $apple_value,
+					$google              => $original,
+				],
+				[ 'apple_pay' => $apple_value ],
+				$original,
+			];
+			$cases[ $attribute . ': unchanged legacy save' ]   = [
+				$attribute,
+				$overrides,
+				[
+					$legacy => $original,
+					$apple  => $apple_value,
+					$google => $google_value,
+				],
+				$overrides,
+				$original,
+			];
+			$cases[ $attribute . ': changed legacy save' ]     = [
+				$attribute,
+				$overrides,
+				[
+					$legacy => $apple_value,
+					$apple  => $apple_value,
+					$google => $google_value,
+				],
+				[],
+				$apple_value,
+			];
+			$cases[ $attribute . ': explicit legacy save' ]    = [
+				$attribute,
+				$overrides,
+				[
+					'uses_wallet_fields' => false,
+					$legacy              => $google_value,
+					$apple               => $apple_value,
+					$google              => $google_value,
+				],
+				[],
+				$google_value,
+			];
+		}
+		return $cases;
+	}
+
+	public function test_full_settings_save_does_not_seed_wallet_appearance(): void {
+		$settings                = WC_Stripe::get_instance()->get_settings();
+		$settings['pmc_enabled'] = 'no';
+		$keys                    = [ 'apple_pay_button_type', 'apple_pay_button_theme', 'google_pay_button_type', 'google_pay_button_theme' ];
+		foreach ( $keys as $key ) {
+			unset( $settings[ $key ] );
+		}
+		WC_Stripe::get_instance()->update_settings( $settings );
+		$this->get_gateway()->init_settings();
+		$data                         = $this->rest_get_settings()->get_data();
+		$data['uses_wallet_fields']   = true;
+		$data['is_debug_log_enabled'] = ! $data['is_debug_log_enabled'];
+		$request                      = new WP_REST_Request( 'POST', self::SETTINGS_ROUTE );
+		$request->set_body_params( $data );
+		$this->assertSame( 200, rest_do_request( $request )->get_status() );
+		$saved = WC_Stripe::get_instance()->get_settings();
+		foreach ( $keys as $key ) {
+			$this->assertArrayNotHasKey( $key, $saved );
+		}
+		$this->assertSame( $data['is_debug_log_enabled'] ? 'yes' : 'no', $saved['logging'] );
 	}
 }

@@ -85,6 +85,11 @@ unset( $_test_token );
 
 require $_tests_dir . '/includes/bootstrap.php';
 
+// Reload roles so administrators get the capabilities WooCommerce added during its
+// install (e.g. `manage_woocommerce`). Without this, user capability checks keep
+// using the roles as they were before WooCommerce installed.
+wp_roles()->for_site();
+
 /**
  * Block outbound HTTP requests to prevent unintentional, slow API calls that will fail.
  * Return an HTTP 400 response to reflect that this was a blocked, bad request, as returning
@@ -156,6 +161,7 @@ require_once __DIR__ . '/helpers/class-pmc-test-helper.php';
 require_once __DIR__ . '/helpers/class-upe-test-helper.php';
 require_once __DIR__ . '/helpers/class-wc-stripe-test-helper.php';
 require_once __DIR__ . '/helpers/trait-wc-stripe-hook-manager-reset.php';
+require_once __DIR__ . '/helpers/trait-wc-stripe-tracks-capture.php';
 
 // Pre-create HPOS (Custom Orders Table) schema so that parallel workers don't
 // race to create it when tests toggle `woocommerce_custom_orders_table_enabled`.

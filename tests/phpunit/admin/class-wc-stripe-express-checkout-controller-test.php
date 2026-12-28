@@ -76,4 +76,32 @@ class WC_Stripe_Express_Checkout_Controller_Test extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'wc-admin-header', $output );
 		$this->assertStringContainsString( 'wc-stripe-express-checkout-settings', $output );
 	}
+	/**
+	 * The same assets serve separate wallet pages while old bookmarks remain usable.
+	 *
+	 * @since x.x.x
+	 * @dataProvider wallet_page_provider
+	 */
+	public function test_wallet_page_context( string $area, string $wallet, string $heading ): void {
+		$previous_get = $_GET;
+		try {
+			$_GET['area'] = $area;
+			ob_start();
+			$this->controller->admin_options();
+			$output = ob_get_clean();
+			$this->assertStringContainsString( 'data-wallet="' . $wallet . '"', $output );
+			$this->assertStringContainsString( $heading, $output );
+		} finally {
+			$_GET = $previous_get;
+		}
+	}
+
+	public function wallet_page_provider(): array {
+		return [
+			'Apple Pay'               => [ 'apple_pay', 'apple_pay', 'Customize Apple Pay' ],
+			'Google Pay'              => [ 'google_pay', 'google_pay', 'Customize Google Pay' ],
+			'legacy combined'         => [ 'express_checkout', '', 'Customize express checkouts' ],
+			'legacy payment requests' => [ 'payment_requests', '', 'Customize express checkouts' ],
+		];
+	}
 }

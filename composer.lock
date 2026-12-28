@@ -4,9 +4,76 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "da4b3ee0b79bfb0ab685e290c9645ddd",
+    "content-hash": "56b5ba0498aaf662d4d1826c1bb6e427",
     "packages": [],
     "packages-dev": [
+        {
+            "name": "automattic/jetpack-changelogger",
+            "version": "v7.0.6",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/Automattic/jetpack-changelogger.git",
+                "reference": "033d725b5f53ab4d5baa0f4f27e499202a5f2276"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/Automattic/jetpack-changelogger/zipball/033d725b5f53ab4d5baa0f4f27e499202a5f2276",
+                "reference": "033d725b5f53ab4d5baa0f4f27e499202a5f2276",
+                "shasum": ""
+            },
+            "require": {
+                "composer-runtime-api": "^2.2.0",
+                "php": ">=7.4",
+                "symfony/console": "^5.4 || ^6.4 || ^7.1",
+                "symfony/process": "^5.4 || ^6.4 || ^7.1"
+            },
+            "require-dev": {
+                "wikimedia/testing-access-wrapper": "^3.0 || ^4.0",
+                "yoast/phpunit-polyfills": "^4.0.0"
+            },
+            "bin": [
+                "bin/changelogger"
+            ],
+            "type": "project",
+            "extra": {
+                "mirror-repo": "Automattic/jetpack-changelogger",
+                "branch-alias": {
+                    "dev-trunk": "7.0.x-dev"
+                },
+                "changelogger": {
+                    "link-template": "https://github.com/Automattic/jetpack-changelogger/compare/${old}...${new}"
+                },
+                "dependencies": {
+                    "test-only": [
+                        "packages/phpunit-select-config"
+                    ]
+                },
+                "version-constants": {
+                    "::VERSION": "src/Application.php"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Automattic\\Jetpack\\Changelog\\": "lib",
+                    "Automattic\\Jetpack\\Changelogger\\": "src"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "GPL-2.0-or-later"
+            ],
+            "description": "Jetpack Changelogger tool. Allows for managing changelogs by dropping change files into a changelog directory with each PR.",
+            "keywords": [
+                "changelog",
+                "cli",
+                "dev",
+                "keepachangelog"
+            ],
+            "support": {
+                "source": "https://github.com/Automattic/jetpack-changelogger/tree/v7.0.6"
+            },
+            "time": "2026-11-02T18:04:56+00:00"
+        },
         {
             "name": "brianium/paratest",
             "version": "v6.11.1",
@@ -2309,11 +2376,11 @@
         },
         {
             "name": "phpstan/phpstan",
-            "version": "2.1.33",
+            "version": "2.3.4",
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/phpstan/phpstan/zipball/9e800e6bee7d5bd02784d4c6069b48032d16224f",
-                "reference": "9e800e6bee7d5bd02784d4c6069b48032d16224f",
+                "url": "https://api.github.com/repos/phpstan/phpstan/zipball/f20ce6f3c82556cfcfc086b152445a12d1d64fff",
+                "reference": "f20ce6f3c82556cfcfc086b152445a12d1d64fff",
                 "shasum": ""
             },
             "require": {
@@ -2335,6 +2402,17 @@
             "notification-url": "https://packagist.org/downloads/",
             "license": [
                 "MIT"
+            ],
+            "authors": [
+                {
+                    "name": "Ondřej Mirtes"
+                },
+                {
+                    "name": "Markus Staab"
+                },
+                {
+                    "name": "Vincent Langlet"
+                }
             ],
             "description": "PHPStan - PHP Static Analysis Tool",
             "keywords": [
@@ -2358,7 +2436,7 @@
                     "type": "github"
                 }
             ],
-            "time": "2025-12-05T10:24:31+00:00"
+            "time": "2026-10-28T22:38:53+00:00"
         },
         {
             "name": "phpunit/php-code-coverage",
@@ -5462,6 +5540,41 @@
             "time": "2025-11-17T20:03:58+00:00"
         },
         {
+            "name": "woocommerce/php-stubs",
+            "version": "v2026.12.21.11",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/woocommerce/php-stubs.git",
+                "reference": "808f6b707009c5ca6633c605b1f0019a79fee214"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/woocommerce/php-stubs/zipball/808f6b707009c5ca6633c605b1f0019a79fee214",
+                "reference": "808f6b707009c5ca6633c605b1f0019a79fee214",
+                "shasum": ""
+            },
+            "type": "library",
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "PHP stub declarations of WooCommerce extensions, for static analysis of code that integrates with them.",
+            "homepage": "https://github.com/woocommerce/php-stubs",
+            "keywords": [
+                "PHPStan",
+                "static analysis",
+                "stubs",
+                "woocommerce",
+                "wordpress"
+            ],
+            "support": {
+                "issues": "https://github.com/woocommerce/php-stubs/issues",
+                "source": "https://github.com/woocommerce/php-stubs/tree/v2026.12.21.11"
+            },
+            "time": "2026-12-21T14:27:54+00:00",
+            "published-time": "2026-12-21T14:28:01+00:00"
+        },
+        {
             "name": "woocommerce/qit-cli",
             "version": "1.2.4",
             "source": {
@@ -7924,5 +8037,5 @@
     "platform-overrides": {
         "php": "7.4"
     },
-    "plugin-api-version": "2.9.0"
+    "plugin-api-version": "2.11.0"
 }

@@ -228,9 +228,15 @@ class WC_Stripe_OCS_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			]
 		);
 
+		PMC_Test_Helper::cache_mocked_configuration();
+
 		$get_config = new ReflectionMethod( WC_Stripe_OCS_Payment_Gateway::class, 'get_enabled_payment_method_config' );
 		$get_config->setAccessible( true );
-		$config = $get_config->invoke( $gateway );
+		try {
+			$config = $get_config->invoke( $gateway );
+		} finally {
+			WC_Stripe_Payment_Method_Configurations::clear_payment_method_configuration_cache();
+		}
 
 		$this->assertIsArray( $config[ WC_Stripe_Payment_Methods::CARD ]['showSaveOptionByMethod'] ?? null );
 		$by_method = $config[ WC_Stripe_Payment_Methods::CARD ]['showSaveOptionByMethod'];
@@ -292,9 +298,15 @@ class WC_Stripe_OCS_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		// only after the stub above is configured, or it reads null and fatals.
 		( new ReflectionClass( WC_Stripe_OCS_Payment_Gateway::class ) )->getConstructor()->invoke( $gateway );
 
+		PMC_Test_Helper::cache_mocked_configuration();
+
 		$get_config = new ReflectionMethod( WC_Stripe_OCS_Payment_Gateway::class, 'get_enabled_payment_method_config' );
 		$get_config->setAccessible( true );
-		$config = $get_config->invoke( $gateway );
+		try {
+			$config = $get_config->invoke( $gateway );
+		} finally {
+			WC_Stripe_Payment_Method_Configurations::clear_payment_method_configuration_cache();
+		}
 
 		$by_method = $config[ WC_Stripe_Payment_Methods::CARD ]['showSaveOptionByMethod'] ?? [];
 
@@ -308,6 +320,41 @@ class WC_Stripe_OCS_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			$this->assertArrayNotHasKey( WC_Stripe_Payment_Methods::IDEAL, $by_method );
 		}
 		$this->assertTrue( $by_method[ WC_Stripe_Payment_Methods::CARD ] );
+	}
+
+	/**
+	 * Non-deferred-intent methods (e.g. BLIK) can't render inside the OC Payment
+	 * Element, so the config must keep a separate entry for them alongside the
+	 * OC container, marked as not supporting deferred intent.
+	 */
+	public function test_get_enabled_payment_method_config_keeps_non_deferred_methods(): void {
+		$gateway = $this->getMockBuilder( WC_Stripe_OCS_Payment_Gateway::class )
+			->onlyMethods( [ 'is_valid_optimized_checkout_page', 'is_adaptive_pricing_supported', 'get_upe_enabled_at_checkout_payment_method_ids' ] )
+			->getMock();
+		$gateway->method( 'is_valid_optimized_checkout_page' )->willReturn( true );
+		$gateway->method( 'is_adaptive_pricing_supported' )->willReturn( false );
+		$gateway->method( 'get_upe_enabled_at_checkout_payment_method_ids' )->willReturn(
+			[
+				WC_Stripe_Payment_Methods::CARD,
+				WC_Stripe_Payment_Methods::BLIK,
+			]
+		);
+
+		PMC_Test_Helper::cache_mocked_configuration();
+
+		$get_config = new ReflectionMethod( WC_Stripe_OCS_Payment_Gateway::class, 'get_enabled_payment_method_config' );
+		$get_config->setAccessible( true );
+		try {
+			$config = $get_config->invoke( $gateway );
+		} finally {
+			WC_Stripe_Payment_Method_Configurations::clear_payment_method_configuration_cache();
+		}
+
+		// The OC container is present, and BLIK keeps its own entry rather than
+		// being folded into it.
+		$this->assertArrayHasKey( WC_Stripe_UPE_Payment_Method_OC::STRIPE_ID, $config );
+		$this->assertArrayHasKey( WC_Stripe_Payment_Methods::BLIK, $config );
+		$this->assertFalse( $config[ WC_Stripe_Payment_Methods::BLIK ]['supportsDeferredIntent'] );
 	}
 
 	/**
@@ -392,6 +439,121 @@ class WC_Stripe_OCS_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$this->assertSame( $resolved_type, $payment_information['selected_payment_type'] );
 		$this->assertSame( $expected_save_flag, $payment_information['save_payment_method_to_store'] );
+	}
+
+	/**
+	 * A non-deferred method (BLIK, ACSS) surfaces as its own entry under OCS, but its type is also
+	 * in the Payment Element exclusion list. When the shopper submits that standalone entry, the
+	 * intent's `excluded_payment_method_types` must not exclude the very method being confirmed, or
+	 * Stripe rejects the confirmation. Deferred methods keep the full exclusion list unchanged.
+	 *
+	 * @dataProvider provide_test_prepare_payment_information_drops_selected_method_from_exclusion
+	 *
+	 * @param string   $selected_type Stripe id of the submitted method.
+	 * @param string[] $excluded      List returned by get_excluded_payment_method_types().
+	 * @param string[] $expected      Expected excluded_payment_method_types on the intent.
+	 */
+	public function test_prepare_payment_information_drops_selected_method_from_exclusion( string $selected_type, array $excluded, array $expected ): void {
+		$order             = WC_Helper_Order::create_order();
+		$payment_method_id = 'pm_test_' . $selected_type;
+
+		// Return a usable PMC so any configuration fetch during the flow is benign.
+		$this->mock_payment_method_configurations(
+			[
+				WC_Stripe_Payment_Methods::CARD,
+				WC_Stripe_Payment_Methods::BLIK,
+				WC_Stripe_Payment_Methods::ACSS_DEBIT,
+				WC_Stripe_Payment_Methods::SOFORT,
+			]
+		);
+
+		$gateway = $this->getMockBuilder( WC_Stripe_OCS_Payment_Gateway::class )
+			->setConstructorArgs( [] )
+			->onlyMethods( [ 'get_stripe_customer_id', 'get_excluded_payment_method_types' ] )
+			->getMock();
+		$gateway->method( 'get_stripe_customer_id' )->willReturn( 'cus_mock' );
+		$gateway->method( 'get_excluded_payment_method_types' )->willReturn( $excluded );
+
+		// Automatic payment methods eligibility requires OC on plus a connected, PMC-enabled account.
+		$gateway->oc_enabled = true;
+
+		$method_stub = $this->getMockBuilder( WC_Stripe_UPE_Payment_Method::class )
+			->disableOriginalConstructor()
+			->onlyMethods( [ 'is_reusable' ] )
+			->getMockForAbstractClass();
+		$method_stub->method( 'is_reusable' )->willReturn( false );
+		$gateway->payment_methods[ $selected_type ] = $method_stub;
+
+		$_POST = [
+			'payment_method'               => 'stripe_' . $selected_type,
+			'wc-stripe-payment-method'     => $payment_method_id,
+			'wc-stripe-new-payment-method' => 'true',
+		];
+
+		$payment_method_pre_http_filter = function ( $result, $args, $url ) use ( $payment_method_id, $selected_type ) {
+			if ( false !== strpos( $url, 'payment_methods/' . $payment_method_id ) ) {
+				return [
+					'response' => [
+						'code'    => 200,
+						'message' => 'OK',
+					],
+					'body'     => wp_json_encode(
+						[
+							'id'     => $payment_method_id,
+							'object' => 'payment_method',
+							'type'   => $selected_type,
+						]
+					),
+				];
+			}
+			return $result;
+		};
+		add_filter( 'pre_http_request', $payment_method_pre_http_filter, 10, 3 );
+
+		$reflection = new \ReflectionClass( WC_Stripe_UPE_Payment_Gateway::class );
+		$method     = $reflection->getMethod( 'prepare_payment_information_from_request' );
+		$method->setAccessible( true );
+
+		// Constructing the gateway runs a PMC reconcile that flips pmc_enabled to 'no'; restore it
+		// so the eligibility check reads a connected, PMC-enabled account.
+		$settings                = WC_Stripe_Helper::get_stripe_settings();
+		$settings['pmc_enabled'] = 'yes';
+		WC_Stripe_Helper::update_main_stripe_settings( $settings );
+
+		try {
+			$payment_information = $method->invoke( $gateway, $order );
+		} finally {
+			remove_filter( 'pre_http_request', $payment_method_pre_http_filter, 10 );
+			$_POST = [];
+		}
+
+		$this->assertTrue( $payment_information['automatic_payment_methods'] );
+		$this->assertSame( $expected, $payment_information['excluded_payment_method_types'] );
+	}
+
+	/**
+	 * Provider for `test_prepare_payment_information_drops_selected_method_from_exclusion`.
+	 *
+	 * @return array<string, array{string, string[], string[]}>
+	 */
+	public function provide_test_prepare_payment_information_drops_selected_method_from_exclusion(): array {
+		return [
+			'BLIK standalone: its own type is not excluded from the intent' => [
+				WC_Stripe_Payment_Methods::BLIK,
+				[ WC_Stripe_Payment_Methods::BLIK, WC_Stripe_Payment_Methods::SOFORT ],
+				[ WC_Stripe_Payment_Methods::SOFORT ],
+			],
+			'ACSS standalone: its own type is not excluded from the intent' => [
+				WC_Stripe_Payment_Methods::ACSS_DEBIT,
+				[ WC_Stripe_Payment_Methods::ACSS_DEBIT, WC_Stripe_Payment_Methods::SOFORT ],
+				[ WC_Stripe_Payment_Methods::SOFORT ],
+			],
+			'Card (deferred): exclusion list is left intact'                => [
+				WC_Stripe_Payment_Methods::CARD,
+				[ WC_Stripe_Payment_Methods::BLIK, WC_Stripe_Payment_Methods::SOFORT ],
+				[ WC_Stripe_Payment_Methods::BLIK, WC_Stripe_Payment_Methods::SOFORT ],
+			],
+		];
 	}
 
 	/**
@@ -506,9 +668,12 @@ class WC_Stripe_OCS_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			$GLOBALS['current_screen'] = WP_Screen::get( 'post.php' );
 		}
 
+		PMC_Test_Helper::cache_mocked_configuration();
+
 		try {
 			$this->assertSame( $expected, $gateway->should_render_optimized_checkout() );
 		} finally {
+			WC_Stripe_Payment_Method_Configurations::clear_payment_method_configuration_cache();
 			$_GET = $initial_get;
 			// phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
 			$GLOBALS['current_screen'] = $initial_current_screen;
@@ -734,9 +899,11 @@ class WC_Stripe_OCS_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 *
 	 * @dataProvider provide_test_javascript_params_ocs_keys
 	 *
-	 * @param bool $valid_oc_page Whether is_valid_optimized_checkout_page() returns true.
+	 * @param bool     $valid_oc_page   Whether is_valid_optimized_checkout_page() returns true.
+	 * @param string   $total           Cart total.
+	 * @param int|null $expected_amount Converted total, or null when the configuration must be empty.
 	 */
-	public function test_javascript_params_exposes_ocs_keys( bool $valid_oc_page ) {
+	public function test_javascript_params_exposes_ocs_keys( bool $valid_oc_page, string $total, ?int $expected_amount ) {
 		$gateway = $this->getMockBuilder( WC_Stripe_OCS_Payment_Gateway::class )
 			->setConstructorArgs( [] )
 			->onlyMethods(
@@ -762,7 +929,23 @@ class WC_Stripe_OCS_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$this->set_stripe_account_data( [ 'country' => 'US' ] );
 
-		$params = $gateway->javascript_params();
+		$original_total = WC()->cart->get_total( '' );
+		WC()->cart->set_total( $total );
+		PMC_Test_Helper::cache_mocked_configuration();
+		try {
+			$params = $gateway->javascript_params();
+		} finally {
+			WC_Stripe_Payment_Method_Configurations::clear_payment_method_configuration_cache();
+			WC()->cart->set_total( $original_total );
+		}
+
+		if ( null === $expected_amount ) {
+			$this->assertSame( [], $params );
+			return;
+		}
+
+		$this->assertSame( $expected_amount, $params['cartTotal'] );
+		$this->assertSame( 0 < $expected_amount, $params['isPaymentNeeded'] );
 
 		$this->assertSame( $valid_oc_page, $params['isOCEnabled'] );
 		$this->assertSame( $valid_oc_page, $params['shouldShowOptimizedCheckout'] );
@@ -788,8 +971,12 @@ class WC_Stripe_OCS_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 */
 	public function provide_test_javascript_params_ocs_keys(): array {
 		return [
-			'valid OC page: OCS keys present'      => [ 'valid_oc_page' => true ],
-			'not a valid OC page: OCS keys absent' => [ 'valid_oc_page' => false ],
+			'valid OC page: OCS keys present'      => [ true, '10.23', 1023 ],
+			'not a valid OC page: OCS keys absent' => [ false, '10.23', 1023 ],
+			'valid OC page: zero total'            => [ true, '0', 0 ],
+			'not a valid OC page: zero total'      => [ false, '0', 0 ],
+			'valid OC page: oversized total'       => [ true, '10000000000.00', null ],
+			'not a valid OC page: oversized total' => [ false, '10000000000.00', null ],
 		];
 	}
 }

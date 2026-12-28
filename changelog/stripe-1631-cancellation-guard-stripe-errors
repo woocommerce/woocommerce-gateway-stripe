@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Keep pending Stripe orders when a temporary Stripe error or outage stops the unpaid-order cleanup from checking their payment, instead of cancelling them or stopping the cleanup

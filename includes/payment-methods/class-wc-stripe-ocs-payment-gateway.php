@@ -58,8 +58,16 @@ class WC_Stripe_OCS_Payment_Gateway extends WC_Stripe_UPE_Payment_Gateway {
 	 * @return bool
 	 */
 	public function should_render_optimized_checkout(): bool {
-		return $this->is_valid_optimized_checkout_page()
+		$is_oc_context = $this->is_valid_optimized_checkout_page()
 			|| ( is_admin() && WC_Stripe::get_instance()->is_editing_cart_or_checkout_block() );
+
+		if ( ! $is_oc_context ) {
+			return false;
+		}
+
+		// Without a resolved PMC ID, Stripe.js and Checkout Sessions would fall back to the
+		// account-default configuration instead of the merchant's saved method selections.
+		return null !== WC_Stripe_Payment_Method_Configurations::get_configuration_id();
 	}
 
 	/**
@@ -106,6 +114,10 @@ class WC_Stripe_OCS_Payment_Gateway extends WC_Stripe_UPE_Payment_Gateway {
 	public function javascript_params(): array {
 		$stripe_params = parent::javascript_params();
 
+		if ( [] === $stripe_params ) {
+			return [];
+		}
+
 		$should_show_optimized_checkout                 = $this->should_render_optimized_checkout();
 		$stripe_params['isOCEnabled']                   = $should_show_optimized_checkout;
 		$stripe_params['shouldShowOptimizedCheckout']   = $should_show_optimized_checkout;
@@ -141,12 +153,24 @@ class WC_Stripe_OCS_Payment_Gateway extends WC_Stripe_UPE_Payment_Gateway {
 		$payment_methods         = $this->payment_methods;
 
 		if ( $this->should_render_optimized_checkout() ) {
-			$oc_method_id                     = WC_Stripe_UPE_Payment_Method_OC::STRIPE_ID;
-			$enabled_express_methods          = array_intersect(
+			$oc_method_id            = WC_Stripe_UPE_Payment_Method_OC::STRIPE_ID;
+			$enabled_express_methods = array_intersect(
 				$enabled_payment_methods,
 				WC_Stripe_Payment_Methods::EXPRESS_PAYMENT_METHODS
 			);
-			$enabled_payment_methods          = array_merge( [ $oc_method_id ], $enabled_express_methods );
+
+			// Non-deferred-intent methods (e.g. BLIK, ACSS) can't render inside the OC Payment
+			// Element, so they keep their own entries in the config alongside the OC container.
+			$non_deferred_methods = array_filter(
+				$enabled_payment_methods,
+				function ( $method_id ) use ( $payment_methods ) {
+					return isset( $payment_methods[ $method_id ] ) && ! $payment_methods[ $method_id ]->supports_deferred_intent();
+				}
+			);
+
+			// Dedupe defensively: a future method that is both express and non-deferred would
+			// otherwise appear twice. Harmless downstream (settings are keyed by id), but avoided.
+			$enabled_payment_methods          = array_values( array_unique( array_merge( [ $oc_method_id ], $enabled_express_methods, $non_deferred_methods ) ) );
 			$payment_methods[ $oc_method_id ] = new WC_Stripe_UPE_Payment_Method_OC();
 		}
 
@@ -459,6 +483,19 @@ class WC_Stripe_OCS_Payment_Gateway extends WC_Stripe_UPE_Payment_Gateway {
 			// Express paths won't have a payment method created yet; fall back to the express type.
 			if ( '' === $selected_payment_type && null !== $express_payment_type ) {
 				$selected_payment_type = $express_payment_type;
+			}
+
+			// When PMC lookup failed and checkout fell back to classic per-method elements,
+			// resolve explicit payment_method_types (including Card + Link) from the parent logic.
+			if ( null === WC_Stripe_Payment_Method_Configurations::get_configuration_id() ) {
+				return parent::resolve_intent_payment_method_types(
+					$selected_payment_type,
+					$payment_method_id,
+					$payment_method_details,
+					$order,
+					$express_payment_type,
+					$save_payment_method_to_store
+				);
 			}
 		} else {
 			$selected_payment_type = $payment_method_details->type;

@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Update subscription billing details when changing to a new Stripe payment method

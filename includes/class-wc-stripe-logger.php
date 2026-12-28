@@ -10,6 +10,9 @@ if ( ! defined( 'ABSPATH' ) ) {
  * @version 4.0.0
  */
 class WC_Stripe_Logger {
+	private static string $request_id = '';
+
+	private static int $sequence = 0;
 
 	public const WC_LOG_FILENAME = 'woocommerce-gateway-stripe';
 
@@ -17,6 +20,34 @@ class WC_Stripe_Logger {
 		'source'             => self::WC_LOG_FILENAME,
 		'stripe_version'     => WC_STRIPE_VERSION,
 		'stripe_api_version' => WC_Stripe_API::STRIPE_API_VERSION,
+	];
+
+	private const ALLOWED_LOG_URL_PARAMETERS = [
+		'wc-ajax'    => [
+			'checkout',
+			'update_order_review',
+			'wc_stripe_create_setup_intent',
+			'wc_stripe_create_checkout_session',
+			'wc_stripe_update_checkout_session',
+			'wc_stripe_create_payment_intent',
+			'wc_stripe_update_payment_intent',
+			'wc_stripe_init_setup_intent',
+			'wc_stripe_update_order_status',
+			'wc_stripe_update_failed_order',
+			'wc_stripe_confirm_change_payment',
+			'wc_stripe_verify_intent',
+			'wc_stripe_get_cart_details',
+			'wc_stripe_get_shipping_options',
+			'wc_stripe_normalize_address',
+			'wc_stripe_update_shipping_method',
+			'wc_stripe_add_to_cart',
+			'wc_stripe_get_selected_product_data',
+			'wc_stripe_clear_cart',
+			'wc_stripe_log_errors',
+			'wc_stripe_get_express_checkout_nonces',
+		],
+		'wc-api'     => [ 'wc_stripe' ],
+		'rest_route' => [ '/wc/store/v1/checkout' ],
 	];
 
 	/**
@@ -54,7 +85,7 @@ class WC_Stripe_Logger {
 			self::$logger = wc_get_logger();
 		}
 
-		self::$logger->emergency( $message, array_merge( self::LOG_CONTEXT, $context, [ 'backtrace' => true ] ) );
+		self::$logger->emergency( self::format_message( $message ), array_merge( self::get_request_context(), $context, [ 'backtrace' => true ] ) );
 	}
 
 	/**
@@ -72,7 +103,7 @@ class WC_Stripe_Logger {
 			self::$logger = wc_get_logger();
 		}
 
-		self::$logger->alert( $message, array_merge( self::LOG_CONTEXT, $context, [ 'backtrace' => true ] ) );
+		self::$logger->alert( self::format_message( $message ), array_merge( self::get_request_context(), $context, [ 'backtrace' => true ] ) );
 	}
 
 	/**
@@ -90,7 +121,7 @@ class WC_Stripe_Logger {
 			self::$logger = wc_get_logger();
 		}
 
-		self::$logger->critical( $message, array_merge( self::LOG_CONTEXT, $context, [ 'backtrace' => true ] ) );
+		self::$logger->critical( self::format_message( $message ), array_merge( self::get_request_context(), $context, [ 'backtrace' => true ] ) );
 	}
 
 	/**
@@ -108,7 +139,7 @@ class WC_Stripe_Logger {
 			self::$logger = wc_get_logger();
 		}
 
-		self::$logger->error( $message, array_merge( self::LOG_CONTEXT, $context, [ 'backtrace' => true ] ) );
+		self::$logger->error( self::format_message( $message ), array_merge( self::get_request_context(), $context, [ 'backtrace' => true ] ) );
 	}
 
 	/**
@@ -130,7 +161,7 @@ class WC_Stripe_Logger {
 			self::$logger = wc_get_logger();
 		}
 
-		self::$logger->warning( $message, array_merge( self::LOG_CONTEXT, $context, [ 'backtrace' => true ] ) );
+		self::$logger->warning( self::format_message( $message ), array_merge( self::get_request_context(), $context, [ 'backtrace' => true ] ) );
 	}
 
 	/**
@@ -152,7 +183,7 @@ class WC_Stripe_Logger {
 			self::$logger = wc_get_logger();
 		}
 
-		self::$logger->notice( $message, array_merge( self::LOG_CONTEXT, $context ) );
+		self::$logger->notice( self::format_message( $message ), array_merge( self::get_request_context(), $context ) );
 	}
 
 	/**
@@ -174,7 +205,7 @@ class WC_Stripe_Logger {
 			self::$logger = wc_get_logger();
 		}
 
-		self::$logger->info( $message, array_merge( self::LOG_CONTEXT, $context ) );
+		self::$logger->info( self::format_message( $message ), array_merge( self::get_request_context(), $context ) );
 	}
 
 	/**
@@ -196,7 +227,188 @@ class WC_Stripe_Logger {
 			self::$logger = wc_get_logger();
 		}
 
-		self::$logger->debug( $message, array_merge( self::LOG_CONTEXT, $context ) );
+		self::$logger->debug( self::format_message( $message ), array_merge( self::get_request_context(), $context ) );
+	}
+
+	/**
+	 * Redacts customer data and credentials in normal plugin logs.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param mixed $data The value to redact for logging.
+	 * @return mixed
+	 */
+	public static function redact_sensitive_data( $data ) {
+		return self::redact_data( $data, 0 );
+	}
+
+	/**
+	 * Bounds recursion because extension-provided log data can contain cycles.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param mixed $data The value to redact for logging.
+	 * @param int   $depth Current nesting depth.
+	 * @return mixed
+	 */
+	private static function redact_data( $data, int $depth ) {
+		if ( $depth >= 20 ) {
+			return '[REDACTED]';
+		}
+
+		// OAuth code/state values are handled by Connect; here they can be diagnostics.
+		$sensitive_keys = [
+			'secretKey',
+			'testSecretKey',
+			'refreshToken',
+			'refresh_token',
+			'test_refresh_token',
+			'secret',
+			'client_secret',
+			'secret_key',
+			'test_secret_key',
+			'webhook_secret',
+			'test_webhook_secret',
+			'signing_secret',
+		];
+
+		// Replaced in full, as a partial mask can still expose personal details.
+		$personal_data_keys = [
+			'billing_details',
+			'billing',
+			'shipping',
+			'shipping_address_zip',
+			'address',
+			'name',
+			'first_name',
+			'last_name',
+			'payer_name',
+			'cardholder_name',
+			'verified_name',
+			'verified_email',
+			'verified_phone',
+			'verified_address',
+			'email',
+			'payer_email',
+			'phone',
+			'receipt_email',
+			'tax_id',
+			'dob',
+			'cashtag',
+			// Customer descriptions and search queries hold the name.
+			'description',
+			'query',
+			'customer_name',
+			'customer_email',
+			'last4',
+			'iban_last4',
+			'dynamic_last4',
+			'exp_month',
+			'exp_year',
+			'fingerprint',
+			'ip_address',
+		];
+
+		// Logging can run before WordPress permits loading plugin translations.
+		if ( did_action( 'after_setup_theme' ) ) {
+			$personal_data_keys[] = __( 'customer_name', 'woocommerce-gateway-stripe' );
+			$personal_data_keys[] = __( 'customer_email', 'woocommerce-gateway-stripe' );
+		}
+
+		if ( is_object( $data ) ) {
+			// Inspect a copy without invoking serialization methods or mutating the object.
+			$data = (array) $data;
+		}
+
+		if ( is_array( $data ) ) {
+			// Handle arrays recursively
+			$redacted = [];
+			foreach ( $data as $key => $value ) {
+				// PHP prefixes non-public object properties with a NUL-delimited scope.
+				$field = is_string( $key ) ? preg_replace( '/^.*\x00/', '', $key ) : $key;
+				// Request filters can supply card fields using Stripe's bracket notation.
+				$is_card_detail = is_string( $field ) && preg_match( '/(?:^card|\[card\])\[(?:number|cvc)\]$/', $field );
+				if ( ( in_array( $field, $personal_data_keys, true ) || $is_card_detail ) && ! empty( $value ) ) {
+					$redacted[ $key ] = '[REDACTED]';
+				} elseif ( in_array( $field, $sensitive_keys, true ) && is_string( $value ) && ! empty( $value ) ) {
+					$redacted[ $key ] = self::redact_string( $value );
+				} else {
+					$redacted[ $key ] = self::redact_data( $value, $depth + 1 );
+					// Scope these names to card data so unrelated numeric diagnostics remain useful.
+					if ( is_array( $redacted[ $key ] ) && is_string( $field ) && preg_match( '/(?:^card|\[card\])$/', $field ) ) {
+						foreach ( $redacted[ $key ] as $card_key => $card_value ) {
+							$card_field = is_string( $card_key ) ? preg_replace( '/^.*\x00/', '', $card_key ) : $card_key;
+							if ( in_array( $card_field, [ 'number', 'cvc' ], true ) && ! empty( $card_value ) ) {
+								$redacted[ $key ][ $card_key ] = '[REDACTED]';
+							}
+						}
+					}
+				}
+			}
+			return $redacted;
+		}
+
+		if ( is_string( $data ) ) {
+			// Encoded form keys can contain the same nested personal fields as array payloads.
+			$data = preg_replace_callback(
+				'/((?:^|[?&])([^=\s?&#]+)=)([^&#]*)/',
+				function ( $matches ) use ( $personal_data_keys ) {
+					$field = urldecode( $matches[2] );
+					$parts = preg_split( '/[\[\]]/', $field, -1, PREG_SPLIT_NO_EMPTY );
+
+					$is_personal    = is_array( $parts ) && array_intersect( $parts, $personal_data_keys );
+					$is_card_detail = preg_match(
+						'/(?:^card|\[card\])\[(?:number|cvc)\]$/',
+						$field
+					);
+
+					if ( '' === $matches[3] || ( ! $is_personal && ! $is_card_detail ) ) {
+						return $matches[0];
+					}
+
+					return $matches[1] . '[REDACTED]';
+				},
+				$data
+			) ?? '[REDACTED]';
+
+			foreach ( $sensitive_keys as $key ) {
+				$data = preg_replace_callback(
+					'/((?:^|[?&])' . preg_quote( $key, '/' ) . '=)([^&#]*)/i',
+					function ( $matches ) {
+						$value = $matches[2];
+						if ( strlen( $value ) > 0 ) {
+							return $matches[1] . self::redact_string( $value );
+						}
+						return $matches[0];
+					},
+					$data
+				) ?? '[REDACTED]';
+			}
+		}
+
+		return $data;
+	}
+
+	/**
+	 * Keeps the existing credential fragments used to identify keys in logs.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param string $string The string to redact.
+	 * @return string
+	 */
+	private static function redact_string( $string ) {
+		$len = strlen( $string );
+		if ( $len > 15 ) {
+			return substr( $string, 0, 8 ) . '...' . substr( $string, -6 );
+		}
+		if ( $len > 9 ) {
+			// This applies only to wp nonces.
+			return substr( $string, 0, 3 ) . '...' . substr( $string, -3 );
+		}
+
+		// This should never be the case, as the shortest strings are 10 chars long (wp nonces).
+		return '[REDACTED]';
 	}
 
 	/**
@@ -252,6 +464,83 @@ class WC_Stripe_Logger {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Error payloads may omit the message.
+	 *
+	 * @param string|null $message Message to format for the log.
+	 */
+	private static function format_message( $message ): string {
+		if ( '' === self::$request_id ) {
+			self::$request_id = wp_generate_uuid4();
+		}
+
+		return sprintf( '%s-%04d %s', self::$request_id, ++self::$sequence, $message );
+	}
+
+	private static function get_request_context(): array {
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitize_log_url() validates and escapes URL components.
+		$request_uri = isset( $_SERVER['REQUEST_URI'] ) && is_string( $_SERVER['REQUEST_URI'] ) ? wp_unslash( $_SERVER['REQUEST_URI'] ) : '';
+		$uri_path    = '';
+
+		if ( '' !== $request_uri && '/' === substr( $request_uri, 0, 1 ) && '//' !== substr( $request_uri, 0, 2 ) ) {
+			$parsed_path = wp_parse_url( $request_uri, PHP_URL_PATH );
+			if ( is_string( $parsed_path ) && '/' === substr( $parsed_path, 0, 1 ) && '//' !== substr( $parsed_path, 0, 2 ) ) {
+				$uri_path = $parsed_path;
+			}
+		}
+
+		$home_url    = home_url( '/' );
+		$origin      = is_string( $home_url ) ? self::sanitize_log_url( $home_url, false ) : '';
+		$current_url = '' !== $origin && '' !== $uri_path ? self::sanitize_log_url( $origin . $request_uri ) : '';
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitize_log_url() validates and escapes URL components.
+		$referrer     = isset( $_SERVER['HTTP_REFERER'] ) && is_string( $_SERVER['HTTP_REFERER'] ) ? wp_unslash( $_SERVER['HTTP_REFERER'] ) : '';
+		$referrer_url = '' !== $referrer ? self::sanitize_log_url( $referrer ) : '';
+
+		return array_merge(
+			self::LOG_CONTEXT,
+			[
+				'request_url'  => $current_url,
+				'referrer_url' => $referrer_url,
+			]
+		);
+	}
+
+	private static function sanitize_log_url( string $url, bool $include_path = true ): string {
+		$parts = wp_parse_url( $url );
+		if ( ! is_array( $parts ) || empty( $parts['host'] ) || empty( $parts['scheme'] ) ) {
+			return '';
+		}
+
+		$scheme = strtolower( $parts['scheme'] );
+		if ( ! in_array( $scheme, [ 'http', 'https' ], true ) ) {
+			return '';
+		}
+
+		$safe_url = $scheme . '://' . $parts['host'];
+		if ( isset( $parts['port'] ) ) {
+			$safe_url .= ':' . $parts['port'];
+		}
+		if ( $include_path && isset( $parts['path'] ) ) {
+			$safe_url .= $parts['path'];
+		}
+		if ( $include_path && isset( $parts['query'] ) ) {
+			parse_str( $parts['query'], $query_parameters );
+			$safe_parameters = [];
+			foreach ( self::ALLOWED_LOG_URL_PARAMETERS as $key => $allowed_values ) {
+				if ( isset( $query_parameters[ $key ] ) && is_string( $query_parameters[ $key ] ) && in_array( $query_parameters[ $key ], $allowed_values, true ) ) {
+					$safe_parameters[ $key ] = $query_parameters[ $key ];
+				}
+			}
+			if ( ! empty( $safe_parameters ) ) {
+				$safe_url = add_query_arg( $safe_parameters, $safe_url );
+			}
+		}
+
+		// Rebuilding drops credentials and fragments, while only recognized route parameters survive.
+		$safe_url = esc_url_raw( $safe_url, [ 'http', 'https' ] );
+		return is_string( $safe_url ) ? $safe_url : '';
 	}
 
 	/**

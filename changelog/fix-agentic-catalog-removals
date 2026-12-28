@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Remove excluded, trashed, deleted, and unpublished products from the Stripe Agentic Commerce catalog instead of leaving them visible to AI agents

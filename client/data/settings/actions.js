@@ -39,13 +39,36 @@ export function* saveSettings() {
 	let error = null;
 	try {
 		const settings = select( STORE_NAME ).getSettings();
+		let payload = settings;
+		if (
+			typeof settings.is_apple_pay_enabled === 'boolean' &&
+			typeof settings.is_google_pay_enabled === 'boolean' &&
+			Array.isArray( settings.apple_pay_button_locations ) &&
+			Array.isArray( settings.google_pay_button_locations )
+		) {
+			// Older servers need the combined values when this tab survives a rollback.
+			// Keep the flag out of the store so a GET echo never opts an old client in.
+			payload = {
+				...settings,
+				uses_wallet_fields: true,
+				is_express_checkout_enabled:
+					settings.is_apple_pay_enabled ||
+					settings.is_google_pay_enabled,
+				express_checkout_button_locations: [
+					...new Set( [
+						...settings.apple_pay_button_locations,
+						...settings.google_pay_button_locations,
+					] ),
+				],
+			};
+		}
 
 		yield updateIsSavingSettings( true, null );
 
 		yield apiFetch( {
 			path: `${ NAMESPACE }/settings`,
 			method: 'post',
-			data: settings,
+			data: payload,
 		} );
 
 		// when the settings are saved, the "test mode" flag might have changed.

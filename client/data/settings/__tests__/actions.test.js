@@ -24,6 +24,7 @@ describe( 'Settings actions tests', () => {
 				createErrorNotice: jest.fn(),
 			};
 
+			apiFetch.mockReset();
 			apiFetch.mockImplementation( () => {} );
 			dispatch.mockImplementation( ( storeName ) => {
 				if ( storeName === 'core/notices' ) {
@@ -33,7 +34,7 @@ describe( 'Settings actions tests', () => {
 				return { invalidateResolutionForStoreSelector: () => null };
 			} );
 			select.mockImplementation( () => ( {
-				getSettings: jest.fn(),
+				getSettings: jest.fn().mockReturnValue( {} ),
 			} ) );
 		} );
 
@@ -56,6 +57,87 @@ describe( 'Settings actions tests', () => {
 				data: settingsMock,
 			} );
 			expect( yielded ).toContainEqual( 'api response' );
+		} );
+
+		test.each( [
+			[ true, false ],
+			[ false, true ],
+			[ false, false ],
+			[ true, true ],
+		] )(
+			'repeated wallet saves preserve the store and send rollback-compatible values (%s, %s)',
+			( apple, google ) => {
+				const settings = Object.freeze( {
+					is_apple_pay_enabled: apple,
+					is_google_pay_enabled: google,
+					apple_pay_button_locations: Object.freeze( [
+						'product',
+						'cart',
+					] ),
+					google_pay_button_locations: Object.freeze( [
+						'cart',
+						'checkout',
+					] ),
+					is_express_checkout_enabled: false,
+					express_checkout_button_locations: [],
+				} );
+				select.mockReturnValue( { getSettings: () => settings } );
+				Array.from( saveSettings() );
+				Array.from( saveSettings() );
+				for ( const [ request ] of apiFetch.mock.calls ) {
+					expect( request.data ).toEqual( {
+						...settings,
+						uses_wallet_fields: true,
+						is_express_checkout_enabled: apple || google,
+						express_checkout_button_locations: [
+							'product',
+							'cart',
+							'checkout',
+						],
+					} );
+				}
+				expect( settings.is_express_checkout_enabled ).toBe( false );
+				expect( settings.express_checkout_button_locations ).toEqual(
+					[]
+				);
+				expect( settings ).not.toHaveProperty( 'uses_wallet_fields' );
+			}
+		);
+
+		test.each( [
+			'is_apple_pay_enabled',
+			'is_google_pay_enabled',
+			'apple_pay_button_locations',
+			'google_pay_button_locations',
+		] )( 'does not opt in when %s is missing', ( key ) => {
+			const settings = {
+				is_apple_pay_enabled: false,
+				is_google_pay_enabled: false,
+				apple_pay_button_locations: [],
+				google_pay_button_locations: [],
+				is_express_checkout_enabled: true,
+			};
+			delete settings[ key ];
+			select.mockReturnValue( { getSettings: () => settings } );
+			Array.from( saveSettings() );
+			expect( apiFetch.mock.calls[ 0 ][ 0 ].data ).toBe( settings );
+		} );
+
+		test( 'accepts empty wallet locations and both wallets disabled', () => {
+			const settings = {
+				is_apple_pay_enabled: false,
+				is_google_pay_enabled: false,
+				apple_pay_button_locations: [],
+				google_pay_button_locations: [],
+			};
+			select.mockReturnValue( { getSettings: () => settings } );
+			Array.from( saveSettings() );
+			expect( apiFetch.mock.calls[ 0 ][ 0 ].data ).toEqual( {
+				...settings,
+				uses_wallet_fields: true,
+				is_express_checkout_enabled: false,
+				express_checkout_button_locations: [],
+			} );
 		} );
 
 		test( 'before saving sets isSaving to true, and after - to false', () => {
@@ -159,6 +241,7 @@ describe( 'Settings actions tests', () => {
 				createErrorNotice: jest.fn(),
 			};
 
+			apiFetch.mockReset();
 			apiFetch.mockImplementation( () => {} );
 			dispatch.mockImplementation( ( storeName ) => {
 				if ( storeName === 'core/notices' ) {

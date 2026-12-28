@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Validate payment details before creating the order on classic checkout with Adaptive Pricing

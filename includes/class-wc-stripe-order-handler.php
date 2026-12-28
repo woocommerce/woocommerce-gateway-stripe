@@ -20,6 +20,34 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	private static $_this;
 
 	/**
+	 * Stripe error types that clear up on their own, so a later check can still get an answer.
+	 *
+	 * @since 11.3.0
+	 *
+	 * @var string[]
+	 */
+	private const TEMPORARY_STRIPE_ERROR_TYPES = [ 'api_error' ];
+
+	/**
+	 * Stripe error codes that clear up on their own. Stripe sends rate limits and lock timeouts as a 429
+	 * with type invalid_request_error, the same type as permanent errors, so only the code tells them apart.
+	 *
+	 * @since 11.3.0
+	 *
+	 * @var string[]
+	 */
+	private const TEMPORARY_STRIPE_ERROR_CODES = [ 'rate_limit', 'lock_timeout' ];
+
+	/**
+	 * Open Checkout Sessions of orders the hold-stock cron is about to cancel, keyed by order ID.
+	 *
+	 * @since 11.3.0
+	 *
+	 * @var array<int, string>
+	 */
+	private $open_checkout_sessions_to_expire = [];
+
+	/**
 	 * Constructor.
 	 *
 	 * @since 4.0.0
@@ -46,8 +74,31 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 		add_filter( 'woocommerce_tracks_event_properties', [ $this, 'woocommerce_tracks_event_properties' ], 10, 2 );
 
 		add_action( 'woocommerce_cancel_unpaid_order', [ $this, 'prevent_cancelling_orders_awaiting_action' ], 10, 2 );
+		add_filter( 'woocommerce_cancel_unpaid_order', [ $this, 'expire_open_checkout_session_before_cancelling' ], PHP_INT_MAX, 2 );
 
 		add_action( 'woocommerce_admin_order_totals_after_total', [ $this, 'show_warning_for_uncaptured_orders' ] );
+
+		add_filter( 'woocommerce_email_enabled_customer_partially_refunded_order', [ $this, 'disable_refund_email_for_released_authorization' ], 10, 3 );
+	}
+
+	/**
+	 * Skips the "partially refunded" email for the refund that records a partial capture's released
+	 * authorization: the customer was never charged that amount, so there's nothing refunded to tell them about.
+	 *
+	 * @since x.x.x
+	 * @param mixed $enabled Whether the email is enabled.
+	 * @param mixed $order   The refunded order.
+	 * @param mixed $email   The email being sent.
+	 * @return mixed
+	 */
+	public function disable_refund_email_for_released_authorization( $enabled, $order = null, $email = null ) {
+		$refund = $email->refund ?? null;
+
+		if ( $refund instanceof WC_Order_Refund && WC_Stripe_Order_Helper::get_instance()->is_released_authorization_refund( $refund ) ) {
+			return false;
+		}
+
+		return $enabled;
 	}
 
 	/**
@@ -521,7 +572,9 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	 * to be processed to complete the payment.
 	 *
 	 * This function uses the _stripe_payment_awaiting_action meta to determine if the order is waiting for customer action, however if the order has
-	 * been pending for more than a day and still has this meta, we assume it's been abandoned and should be cancelled.
+	 * been pending for more than a day and still has this meta, we assume it's been abandoned and should be cancelled. That one-day cutoff is for
+	 * abandoned card authentication. A US bank PaymentIntent still in requires_action or requires_confirmation is waiting on verification, which
+	 * can take days, so it is kept until Stripe settles it or the verification itself ends.
 	 *
 	 * @since 6.9.0
 	 *
@@ -550,11 +603,32 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 			return false;
 		}
 
-		$intent = $this->get_intent_from_order( $order );
+		try {
+			$intent = $this->get_stored_intent( $order );
+		} catch ( Exception $e ) {
+			// Stripe may hold a payment the webhook never delivered, so keep the order for the next run.
+			if ( WC_Stripe_API_Outage_Status::is_in_outage() ) {
+				WC_Stripe_Logger::info( "Order {$order->get_id()} was not cancelled as unpaid: Stripe is in a recorded outage, so its intent was not checked.", [ 'order_id' => $order->get_id() ] );
+				return false;
+			}
+
+			WC_Stripe_Logger::error(
+				"Could not check the intent of order {$order->get_id()}; it was not cancelled as unpaid.",
+				[
+					'order_id'      => $order->get_id(),
+					'error_message' => $e->getMessage(),
+				]
+			);
+			return false;
+		}
 
 		// Bail if the order doesn't have an intent yet.
-		if ( ! $intent ) {
-			return $cancel_order;
+		if ( null === $intent ) {
+			return $this->is_checkout_session_order_cancellable( $order ) ? $cancel_order : false;
+		}
+
+		if ( ! empty( $intent->error ) ) {
+			return $this->is_order_with_unfetchable_intent_cancellable( $order, $intent->error ) ? $cancel_order : false;
 		}
 
 		// Before cancelling, check with Stripe if the payment intent has already been paid or
@@ -574,6 +648,13 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 		// verified payment method at Stripe and a cancelled order, because the later
 		// setup_intent.succeeded webhook skips orders that are no longer payable.
 		if ( self::is_setup_intent_awaiting_verification( $intent ) ) {
+			return false;
+		}
+
+		// ACH is a slow PaymentIntent, so the one-day cutoff could cancel an order Stripe
+		// can still debit; and Adaptive Pricing never sets _stripe_payment_awaiting_action,
+		// so it misses that cutoff anyway. Settled states are handled above.
+		if ( self::is_payment_intent_awaiting_bank_verification( $intent, $order ) ) {
 			return false;
 		}
 
@@ -607,6 +688,10 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 		$intent_status = $intent->status ?? '';
 
 		try {
+			if ( ! $order_helper->validate_successful_intent_or_hold_order( $order, $intent ) ) {
+				return;
+			}
+
 			$charge = $this->get_latest_charge_from_intent( $intent );
 
 			if ( ! is_object( $charge ) ) {
@@ -645,6 +730,273 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	}
 
 	/**
+	 * Fetches the order's stored intent from Stripe, keeping any error in the response, or null when the order has none.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $order The pending order about to be cancelled as unpaid.
+	 * @return object|null
+	 * @throws WC_Stripe_Exception When Stripe can't be reached, or during a recorded outage without calling Stripe.
+	 */
+	protected function get_stored_intent( WC_Order $order ): ?object {
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$intent_type  = 'payment_intents';
+		$intent_id    = $order_helper->get_stripe_intent_id( $order );
+		if ( ! $intent_id ) {
+			$intent_type = 'setup_intents';
+			$intent_id   = $order_helper->get_stripe_setup_intent_id( $order );
+		}
+
+		if ( ! is_string( $intent_id ) || '' === $intent_id ) {
+			return null;
+		}
+
+		// A cleanup run can reach many orders, and each lookup during an outage waits for its own timeout.
+		if ( WC_Stripe_API_Outage_Status::is_in_outage() ) {
+			throw new WC_Stripe_Exception( "Stripe is in a recorded outage, so {$intent_id} was not checked." ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+
+		// Not get_intent_from_order(): it turns every Stripe error into false, which can't tell a rate limit from a missing intent.
+		// The payment method is expanded because settling the order validates it.
+		$intent = WC_Stripe_API::request( [], "{$intent_type}/{$intent_id}?expand[]=payment_method", 'GET' );
+		if ( ! is_object( $intent ) ) {
+			throw new WC_Stripe_Exception( "Unexpected response for {$intent_id}." ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+
+		return $intent;
+	}
+
+	/**
+	 * Whether an order may be cancelled when its intent lookup failed: only a permanent error, or the stock is never released.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $order The pending order about to be cancelled as unpaid.
+	 * @param mixed    $error The error Stripe returned.
+	 * @return bool
+	 */
+	private function is_order_with_unfetchable_intent_cancellable( WC_Order $order, $error ): bool {
+		$error_type   = is_string( $error->type ?? null ) ? $error->type : '';
+		$error_code   = is_string( $error->code ?? null ) ? $error->code : '';
+		$is_temporary = self::is_temporary_stripe_error( $error_type, $error_code );
+
+		WC_Stripe_Logger::error(
+			$is_temporary
+				? "Could not check the intent of order {$order->get_id()}; it was not cancelled as unpaid."
+				: "Stripe rejected the lookup of the intent of order {$order->get_id()}; it is cancelled as unpaid.",
+			[
+				'order_id'      => $order->get_id(),
+				'error_type'    => $error_type,
+				'error_code'    => $error_code,
+				'error_message' => $error->message ?? '',
+			]
+		);
+
+		return ! $is_temporary;
+	}
+
+	/**
+	 * Whether a Stripe error may clear up on its own. An error without a type or code isn't a documented rejection.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param string $error_type The error's type, or an empty string.
+	 * @param string $error_code The error's code, or an empty string.
+	 * @return bool
+	 */
+	private static function is_temporary_stripe_error( string $error_type, string $error_code ): bool {
+		return in_array( $error_type, self::TEMPORARY_STRIPE_ERROR_TYPES, true )
+			|| in_array( $error_code, self::TEMPORARY_STRIPE_ERROR_CODES, true )
+			|| ( '' === $error_type && '' === $error_code );
+	}
+
+	/**
+	 * Whether an order with no intent on record may be cancelled as unpaid, judged by its Checkout Session.
+	 *
+	 * A Checkout Session order only gets its intent when checkout.session.completed is processed, so a
+	 * late or failed webhook would otherwise let the hold-stock cron cancel an order Stripe has already
+	 * charged. Only a session that can no longer be paid is safe to cancel against: an open one is expired
+	 * right before the order is cancelled, so the customer cannot pay once the order is gone.
+	 *
+	 * The decision rests on Stripe's state, never on the order's age: a completed session's payment can
+	 * take weeks to settle (bank debits, unpaid vouchers). A temporary Stripe failure keeps the order for
+	 * the next hold-stock run; a permanent one (revoked key, unknown session) never gets an answer, so the
+	 * order is cancelled as before rather than holding its stock forever.
+	 *
+	 * Orders without a Checkout Session keep the previous behavior and stay cancellable.
+	 *
+	 * @since 11.3.0
+	 *
+	 * @param WC_Order $order The pending order about to be cancelled as unpaid.
+	 * @return bool
+	 */
+	private function is_checkout_session_order_cancellable( WC_Order $order ): bool {
+		$session_id = WC_Stripe_Order_Helper::get_instance()->get_stripe_checkout_session_id( $order );
+		if ( ! is_string( $session_id ) || '' === $session_id ) {
+			return true;
+		}
+
+		$log_context = [
+			'order_id'            => $order->get_id(),
+			'checkout_session_id' => $session_id,
+		];
+
+		// A run can reach many session orders, and each lookup during an outage waits for its own timeout.
+		if ( WC_Stripe_API_Outage_Status::is_in_outage() ) {
+			WC_Stripe_Logger::info( "Order {$order->get_id()} was not cancelled as unpaid: Stripe is in a recorded outage, so Checkout Session {$session_id} was not checked.", $log_context );
+			return false;
+		}
+
+		try {
+			// Bypass the session cache: a status that is up to an hour old can't tell a paid session from an open one.
+			$session = WC_Stripe_API::request( [], 'checkout/sessions/' . $session_id . '?expand[]=payment_intent', 'GET' );
+		} catch ( Exception $e ) {
+			WC_Stripe_Logger::error(
+				"Could not check Checkout Session {$session_id}; order {$order->get_id()} was not cancelled as unpaid.",
+				array_merge( $log_context, [ 'error_message' => $e->getMessage() ] )
+			);
+			return false;
+		}
+
+		if ( is_object( $session ) && ! empty( $session->error ) ) {
+			$error_type   = is_string( $session->error->type ?? null ) ? $session->error->type : '';
+			$error_code   = is_string( $session->error->code ?? null ) ? $session->error->code : '';
+			$is_temporary = self::is_temporary_stripe_error( $error_type, $error_code );
+
+			WC_Stripe_Logger::error(
+				$is_temporary
+					? "Could not check Checkout Session {$session_id}; order {$order->get_id()} was not cancelled as unpaid."
+					: "Stripe rejected the lookup of Checkout Session {$session_id}; order {$order->get_id()} is cancelled as unpaid.",
+				array_merge(
+					$log_context,
+					[
+						'error_type'    => $error_type,
+						'error_code'    => $error_code,
+						'error_message' => $session->error->message ?? '',
+					]
+				)
+			);
+			return ! $is_temporary;
+		}
+
+		if ( ! is_object( $session ) || ( $session->id ?? '' ) !== $session_id ) {
+			WC_Stripe_Logger::error( "Unexpected response for Checkout Session {$session_id}; order {$order->get_id()} was not cancelled as unpaid.", $log_context );
+			return false;
+		}
+
+		$session_status = is_string( $session->status ?? null ) ? $session->status : '';
+
+		if ( 'expired' === $session_status ) {
+			return true;
+		}
+
+		if ( 'open' === $session_status ) {
+			// Expiring can't be undone, so it waits until every other callback has had its say on the cancellation.
+			$this->open_checkout_sessions_to_expire[ $order->get_id() ] = $session_id;
+			return true;
+		}
+
+		$intent_status = is_object( $session->payment_intent ?? null ) && is_string( $session->payment_intent->status ?? null )
+			? $session->payment_intent->status
+			: '';
+
+		// A completed session can't be paid again, so once its intent has failed (a bounced debit, an unpaid
+		// voucher) there is nothing left to wait for. Vouchers awaiting payment stay in requires_action and
+		// debits in processing until Stripe settles them, however long that takes.
+		if ( 'complete' === $session_status
+			&& in_array( $intent_status, [ WC_Stripe_Intent_Status::CANCELED, WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD ], true )
+		) {
+			return true;
+		}
+
+		WC_Stripe_Logger::info(
+			"Order {$order->get_id()} was not cancelled as unpaid: Checkout Session {$session_id} is '{$session_status}', the order is waiting for its webhook.",
+			array_merge(
+				$log_context,
+				[
+					'payment_status' => $session->payment_status ?? '',
+					'intent_status'  => $intent_status,
+				]
+			)
+		);
+		return false;
+	}
+
+	/**
+	 * Expires the open Checkout Session of an order the hold-stock cron is about to cancel as unpaid.
+	 *
+	 * Runs last on woocommerce_cancel_unpaid_order because a filter's verdict is only final once every
+	 * callback has run: expiring earlier would leave a dead session on an order another callback kept,
+	 * and expiring after the cancellation would let the customer pay a cancelled order in between.
+	 *
+	 * @since 11.3.0
+	 *
+	 * @param bool     $cancel_order Whether to cancel the order.
+	 * @param WC_Order $order        The order object.
+	 * @return bool
+	 */
+	public function expire_open_checkout_session_before_cancelling( $cancel_order, $order ) {
+		if ( ! $order instanceof WC_Order || ! isset( $this->open_checkout_sessions_to_expire[ $order->get_id() ] ) ) {
+			return $cancel_order;
+		}
+
+		$session_id = $this->open_checkout_sessions_to_expire[ $order->get_id() ];
+		unset( $this->open_checkout_sessions_to_expire[ $order->get_id() ] );
+
+		$log_context = [
+			'order_id'            => $order->get_id(),
+			'checkout_session_id' => $session_id,
+		];
+
+		if ( ! $cancel_order ) {
+			WC_Stripe_Logger::info( "Order {$order->get_id()} was kept by another callback; its Checkout Session {$session_id} stays open.", $log_context );
+			return $cancel_order;
+		}
+
+		return $this->expire_checkout_session( $order, $session_id, $log_context ) ? $cancel_order : false;
+	}
+
+	/**
+	 * Expires an open Checkout Session so the customer can't pay once its order is cancelled.
+	 *
+	 * Stripe refuses to expire a session the customer completed in the meantime, so only a confirmed
+	 * expiry lets the order go; anything else keeps it for the next hold-stock run to look at again.
+	 *
+	 * @since 11.3.0
+	 *
+	 * @param WC_Order $order       The pending order about to be cancelled as unpaid.
+	 * @param string   $session_id  The order's open Checkout Session.
+	 * @param array    $log_context Context for log entries.
+	 * @return bool Whether the session is now expired.
+	 */
+	private function expire_checkout_session( WC_Order $order, string $session_id, array $log_context ): bool {
+		WC_Stripe_Logger::info( "Expiring open Checkout Session {$session_id} before order {$order->get_id()} is cancelled as unpaid.", $log_context );
+
+		try {
+			$session = WC_Stripe_API::request( [], 'checkout/sessions/' . $session_id . '/expire' );
+		} catch ( Exception $e ) {
+			$session                      = null;
+			$log_context['error_message'] = $e->getMessage();
+		}
+
+		if ( is_object( $session ) && empty( $session->error ) && ( $session->id ?? '' ) === $session_id && 'expired' === ( $session->status ?? '' ) ) {
+			return true;
+		}
+
+		WC_Stripe_Logger::error(
+			"Could not expire Checkout Session {$session_id}; order {$order->get_id()} was not cancelled as unpaid.",
+			array_merge(
+				$log_context,
+				[
+					'session_status' => is_object( $session ) ? ( $session->status ?? '' ) : '',
+					'error_code'     => is_object( $session ) ? ( $session->error->code ?? '' ) : '',
+				]
+			)
+		);
+		return false;
+	}
+
+	/**
 	 * Whether the intent is a SetupIntent that Stripe has not settled yet.
 	 *
 	 * Only intents that can still succeed count; a failed or cancelled one stays cancellable.
@@ -666,6 +1018,56 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 			],
 			true
 		);
+	}
+
+	/**
+	 * Whether a PaymentIntent is still waiting on the customer to verify a US bank account.
+	 *
+	 * Card authentication uses the same requires_action status, but only for a short challenge.
+	 * Bank verification (microdeposits, or a Financial Connections redirect) can stay open for
+	 * days. Do not match payment_method_types: a UPE intent can list card and us_bank_account
+	 * together while the customer is completing 3DS on the card.
+	 *
+	 * @since 11.2.0
+	 *
+	 * @param object   $intent The intent retrieved for the order.
+	 * @param WC_Order $order  The order about to be cancelled.
+	 * @return bool
+	 */
+	private static function is_payment_intent_awaiting_bank_verification( object $intent, WC_Order $order ): bool {
+		if ( 'payment_intent' !== ( $intent->object ?? '' ) ) {
+			return false;
+		}
+
+		if ( ! in_array(
+			$intent->status ?? '',
+			WC_Stripe_Intent_Status::REQUIRES_CONFIRMATION_OR_ACTION_STATUSES,
+			true
+		) ) {
+			return false;
+		}
+
+		if ( 'verify_with_microdeposits' === ( $intent->next_action->type ?? '' ) ) {
+			return true;
+		}
+
+		$payment_method = $intent->payment_method ?? null;
+		if ( is_object( $payment_method ) ) {
+			return WC_Stripe_Payment_Methods::ACH === ( $payment_method->type ?? '' );
+		}
+
+		// get_intent() expands payment_method. A bare id means that expansion is unavailable,
+		// so use the method recorded on the order. An attached card must not take this path.
+		if ( ! is_string( $payment_method ) || '' === $payment_method ) {
+			return false;
+		}
+
+		$ach_gateway_id = WC_Stripe_UPE_Payment_Gateway::ID . '_' . WC_Stripe_Payment_Methods::ACH;
+		if ( $ach_gateway_id === $order->get_payment_method() ) {
+			return true;
+		}
+
+		return WC_Stripe_Payment_Methods::ACH === WC_Stripe_Order_Helper::get_instance()->get_stripe_upe_payment_type( $order );
 	}
 
 	/**

@@ -1,0 +1,4 @@
+Significance: patch
+Type: dev
+
+Fix PHP unit tests failing on WordPress 7.2

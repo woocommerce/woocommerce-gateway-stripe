@@ -1,9 +1,11 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import PaymentRequestSection from '..';
 import {
 	useEnabledPaymentMethodIds,
 	useGetAvailablePaymentMethodIds,
-	useExpressCheckoutEnabledSettings,
+	useApplePayEnabledSettings,
+	useGooglePayEnabledSettings,
 	useAmazonPayEnabledSettings,
 	useIsOCEnabled,
 	useIsAdaptivePricingEnabled,
@@ -15,7 +17,10 @@ import {
 } from 'wcstripe/stripe-utils/constants';
 
 jest.mock( 'wcstripe/data', () => ( {
-	useExpressCheckoutEnabledSettings: jest.fn(),
+	useApplePayEnabledSettings: jest.fn(),
+	useGooglePayEnabledSettings: jest
+		.fn()
+		.mockReturnValue( [ false, jest.fn() ] ),
 	useGetAvailablePaymentMethodIds: jest.fn(),
 	useEnabledPaymentMethodIds: jest.fn(),
 	useAmazonPayEnabledSettings: jest.fn(),
@@ -33,7 +38,7 @@ describe( 'PaymentRequestSection', () => {
 	const globalSettings = global.wcSettings;
 
 	beforeEach( () => {
-		useExpressCheckoutEnabledSettings.mockReturnValue(
+		useApplePayEnabledSettings.mockReturnValue(
 			getMockPaymentRequestEnabledSettings( true, jest.fn() )
 		);
 		useEnabledPaymentMethodIds.mockReturnValue( [
@@ -68,7 +73,7 @@ describe( 'PaymentRequestSection', () => {
 	it( 'renders settings with defaults', () => {
 		render( <PaymentRequestSection /> );
 
-		const label = screen.queryByText( 'Apple Pay / Google Pay' );
+		const label = screen.getByRole( 'checkbox', { name: 'Apple Pay' } );
 		expect( label ).toBeInTheDocument();
 	} );
 
@@ -173,7 +178,7 @@ describe( 'PaymentRequestSection', () => {
 	} );
 
 	it( 'Apple Pay / Google Pay checkbox disabled', () => {
-		useExpressCheckoutEnabledSettings.mockReturnValue(
+		useApplePayEnabledSettings.mockReturnValue(
 			getMockPaymentRequestEnabledSettings( false, jest.fn() )
 		);
 		global.wc_stripe_settings_params = {
@@ -183,7 +188,7 @@ describe( 'PaymentRequestSection', () => {
 
 		const container = render( <PaymentRequestSection /> );
 		const eceCheckbox = container.getByRole( 'checkbox', {
-			name: /Apple Pay \/ Google Pay Input/i,
+			name: /Apple Pay/i,
 		} );
 		expect( eceCheckbox ).toBeDisabled();
 	} );
@@ -203,5 +208,40 @@ describe( 'PaymentRequestSection', () => {
 			name: /Link by Stripe Input/i,
 		} );
 		expect( linkCheckbox ).toBeDisabled();
+	} );
+	it( 'changes Google Pay without changing Apple Pay', async () => {
+		const setApple = jest.fn();
+		const setGoogle = jest.fn();
+		useApplePayEnabledSettings.mockReturnValue( [ true, setApple ] );
+		useGooglePayEnabledSettings.mockReturnValue( [ false, setGoogle ] );
+		render( <PaymentRequestSection /> );
+		expect(
+			screen.getByRole( 'checkbox', { name: 'Apple Pay' } )
+		).toBeChecked();
+		expect(
+			screen.getByRole( 'checkbox', { name: 'Google Pay' } )
+		).not.toBeChecked();
+		await userEvent.click(
+			screen.getByRole( 'checkbox', { name: 'Google Pay' } )
+		);
+		expect( setGoogle ).toHaveBeenCalledWith( true );
+		expect( setApple ).not.toHaveBeenCalled();
+	} );
+	it( 'links each wallet to its own Customize page', () => {
+		render( <PaymentRequestSection /> );
+		for ( const [ label, area ] of [
+			[ 'Apple Pay', 'apple_pay' ],
+			[ 'Google Pay', 'google_pay' ],
+		] ) {
+			const row = screen
+				.getByRole( 'checkbox', { name: label } )
+				.closest( 'li' );
+			const link = within( row ).getByRole( 'link', {
+				name: 'Customize',
+			} );
+			expect( new URL( link.href ).searchParams.get( 'area' ) ).toBe(
+				area
+			);
+		}
 	} );
 } );

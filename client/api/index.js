@@ -1,3 +1,4 @@
+import { navigateTo } from 'wcstripe/utils/navigation';
 import { __ } from '@wordpress/i18n';
 import apiFetch from '@wordpress/api-fetch';
 import { applyFilters } from '@wordpress/hooks';
@@ -6,9 +7,14 @@ import {
 	getExpressCheckoutData,
 	getExpressCheckoutAjaxURL,
 } from 'wcstripe/express-checkout/utils';
-import { getStripeDevWidgetOptions } from 'wcstripe/stripe-utils';
+import {
+	rememberStoreApiNonces,
+	storeApiFetch,
+} from 'wcstripe/express-checkout/store-api';
+import { getStripeDevWidgetOptions } from 'wcstripe/stripe-utils/get-stripe-dev-widget-options';
 import { getStripeServerData } from 'wcstripe/stripe-utils/get-stripe-server-data';
 import { getSharedStripeInstance } from 'wcstripe/stripe-utils/shared-stripe-instance';
+import { normalizeReturnUrl } from 'wcstripe/stripe-utils/normalize-return-url';
 import {
 	PAYMENT_INTENT_STATUS_REQUIRES_ACTION,
 	PAYMENT_METHOD_CASHAPP,
@@ -215,8 +221,7 @@ export default class WCStripeAPI {
 					PAYMENT_INTENT_STATUS_REQUIRES_ACTION &&
 				response.data.next_action.type === 'redirect_to_url'
 			) {
-				window.location.href =
-					response.data.next_action.redirect_to_url.url;
+				navigateTo( response.data.next_action.redirect_to_url.url );
 
 				return response.data.next_action.type;
 			}
@@ -238,7 +243,7 @@ export default class WCStripeAPI {
 						}
 
 						if ( setupIntent.status === 'succeeded' ) {
-							window.location.href = returnURL;
+							navigateTo( returnURL );
 							return 'redirect_to_url';
 						}
 
@@ -316,10 +321,11 @@ export default class WCStripeAPI {
 	 *
 	 * @param {string} redirectUrl         The redirect URL, returned from the server.
 	 * @param {string} paymentMethodToSave The ID of a Payment Method if it should be saved (optional).
+	 * @param {string} returnUrl           The URL Stripe returns the shopper to if the confirm redirects (optional).
 	 * @return {Object|true} An object containing the redirect URL on success and a flag indicating
 	 *   if the page is the Pay for order page, or `true` if no confirmation is needed.
 	 */
-	confirmIntent( redirectUrl, paymentMethodToSave ) {
+	confirmIntent( redirectUrl, paymentMethodToSave, returnUrl = null ) {
 		const partials = redirectUrl.match(
 			/#wc-stripe-confirm-(pi|si):(.+):(.+):(.+)$/
 		);
@@ -350,6 +356,12 @@ export default class WCStripeAPI {
 			clientSecret,
 			redirect: 'if_required',
 		};
+
+		// Stripe needs a return_url when the confirm redirects. Only a same-origin URL is sent, to avoid an open redirect.
+		const safeReturnUrl = normalizeReturnUrl( returnUrl );
+		if ( safeReturnUrl ) {
+			confirmArgs.confirmParams = { return_url: safeReturnUrl };
+		}
 
 		const confirmAction = isSetupIntent
 			? this.getStripe().confirmSetup( confirmArgs )
@@ -445,28 +457,58 @@ export default class WCStripeAPI {
 	}
 
 	/**
-	 * Fetches the express checkout wc-ajax nonce bundle, once per page.
+	 * Fetches the express checkout nonce bundle (the wc-ajax nonces and the
+	 * Store API ones) and memoizes it until `expressCheckoutRefreshNonces()`
+	 * replaces it.
 	 *
 	 * Only success is memoized: a failed fetch clears the cached promise and
 	 * rejects, so the next lookup (e.g. the actual wallet interaction after a
 	 * transient failure during warm-up) retries instead of being stuck with
-	 * an empty bundle for the page's lifetime.
+	 * invalid nonces.
+	 *
+	 * When multiple refresh calls overlap, only the last fetch will store
+	 * the returned nonces.
 	 *
 	 * @return {Promise<Object>} Promise resolving to the nonce map.
 	 */
 	expressCheckoutFetchNonces() {
 		if ( ! this.expressCheckoutNoncesPromise ) {
+			const fetchId = ( this.expressCheckoutNoncesFetchId ?? 0 ) + 1;
+			this.expressCheckoutNoncesFetchId = fetchId;
+			const isLatestFetch = () =>
+				this.expressCheckoutNoncesFetchId === fetchId;
+
 			this.expressCheckoutNoncesPromise = this.request(
 				getExpressCheckoutAjaxURL( 'get_express_checkout_nonces' ),
 				{}
 			)
-				.then( ( response ) => response?.data ?? {} )
+				.then( ( response ) => {
+					const nonces = response?.data ?? {};
+					// The bundle also carries the Store API nonces, so requests
+					// sent after this point don't depend on the printed ones.
+					if ( isLatestFetch() ) {
+						rememberStoreApiNonces( nonces );
+					}
+					return nonces;
+				} )
 				.catch( ( error ) => {
-					this.expressCheckoutNoncesPromise = null;
+					if ( isLatestFetch() ) {
+						this.expressCheckoutNoncesPromise = null;
+					}
 					throw error;
 				} );
 		}
 		return this.expressCheckoutNoncesPromise;
+	}
+
+	/**
+	 * Fetches the nonce bundle again.
+	 *
+	 * @return {Promise<Object>} Promise resolving to the new nonce map.
+	 */
+	expressCheckoutRefreshNonces() {
+		this.expressCheckoutNoncesPromise = null;
+		return this.expressCheckoutFetchNonces();
 	}
 
 	/**
@@ -656,12 +698,8 @@ export default class WCStripeAPI {
 				...orderData,
 				customer_note: getCustomerNote(),
 			},
-			{
-				'X-WCSTRIPE-EXPRESS-CHECKOUT': true,
-				'X-WCSTRIPE-EXPRESS-CHECKOUT-NONCE':
-					getExpressCheckoutData( 'nonce' )
-						?.wc_store_api_express_checkout,
-			}
+			{},
+			{ expressCheckoutContext: true }
 		);
 	}
 
@@ -674,12 +712,41 @@ export default class WCStripeAPI {
 	 * @return {Promise} Promise for the request to the server.
 	 */
 	expressCheckoutECEPayForOrder( order, orderDetails, paymentData ) {
-		paymentData.shipping_address = orderDetails.shippingAddress;
+		const withPhoneFallback = ( address, phone ) =>
+			address && ! address.phone && phone
+				? { ...address, phone }
+				: address;
 
-		const billingEmail = orderDetails.billingEmail ?? '';
-		const key = orderDetails.orderKey ?? '';
-		const url = `/wc/store/v1/checkout/${ order }?key=${ key }&billing_email=${ billingEmail }`;
-		return this.postToStoreApi( url, paymentData );
+		// The order-pay route replaces the saved addresses before validating them, so
+		// an empty wallet phone erases the saved one; fall back to the billing phone.
+		const billingAddress = withPhoneFallback(
+			paymentData.billing_address,
+			orderDetails.billingPhone
+		);
+		const hasSavedShippingAddress = Object.values(
+			orderDetails.shippingAddress ?? {}
+		).some( Boolean );
+
+		const payload = {
+			...paymentData,
+			billing_address: billingAddress,
+			shipping_address:
+				orderDetails.needsShipping && hasSavedShippingAddress
+					? withPhoneFallback(
+							orderDetails.shippingAddress,
+							billingAddress?.phone
+					  )
+					: orderDetails.shippingAddress,
+		};
+
+		const queryParams = new URLSearchParams( {
+			key: orderDetails.orderKey ?? '',
+			billing_email: orderDetails.billingEmail ?? '',
+		} );
+		const url = `/wc/store/v1/checkout/${ encodeURIComponent(
+			order
+		) }?${ queryParams.toString() }`;
+		return this.postToStoreApi( url, payload );
 	}
 
 	/**
@@ -688,18 +755,40 @@ export default class WCStripeAPI {
 	 * @param {string} path    The path to post to.
 	 * @param {Object} data    The data to post.
 	 * @param {Object} headers The headers for the request.
+	 * @param {Object} context Request context, see `storeApiFetch`.
 	 * @return {Promise} The promise for the request to the server.
 	 */
-	postToStoreApi( path, data, headers = {} ) {
-		return apiFetch( {
-			method: 'POST',
-			path,
-			headers: {
-				Nonce: getExpressCheckoutData( 'nonce' )?.wc_store_api,
-				...headers,
-			},
-			data,
-		} );
+	async postToStoreApi( path, data, headers = {}, context = {} ) {
+		// Callers show `error.message` to the shopper, so an unparseable body
+		// (a proxy's HTML error page, a PHP notice ahead of the JSON) must not
+		// surface as the parser's own syntax error.
+		const parseJson = ( response ) =>
+			response.json().catch( () => {
+				throw {
+					code: 'invalid_json',
+					message: __(
+						'The response is not a valid JSON response.',
+						'woocommerce-gateway-stripe'
+					),
+				};
+			} );
+
+		try {
+			const response = await storeApiFetch(
+				{ method: 'POST', path, headers, data },
+				context
+			);
+
+			return response.status === 204 ? null : parseJson( response );
+		} catch ( error ) {
+			// Anything without a body to parse (e.g. a network failure) was
+			// already normalized by `apiFetch`.
+			if ( typeof error?.json !== 'function' ) {
+				throw error;
+			}
+
+			throw await parseJson( error );
+		}
 	}
 
 	/**

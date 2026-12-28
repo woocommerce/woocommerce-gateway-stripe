@@ -64,4 +64,40 @@ class WC_Stripe_Migrate_Link_Button_Locations_Test extends WP_UnitTestCase {
 		$settings = WC_Stripe_Helper::get_stripe_settings();
 		$this->assertArrayNotHasKey( 'link_button_locations', $settings );
 	}
+
+	/** @dataProvider provide_preserved_locations */
+	public function test_preserves_other_settings_and_later_merchant_edits( $locations ): void {
+		$before = [
+			'express_checkout_button_locations' => $locations,
+			'optimized_checkout_element'        => 'no',
+			'adaptive_pricing'                  => 'no',
+			'saved_cards'                       => 'no',
+			'merchant_extension_setting'        => 'keep',
+		];
+		delete_option( 'woocommerce_stripe_settings' );
+		add_option( 'woocommerce_stripe_settings', $before );
+		woocommerce_gateway_stripe()->get_main_stripe_gateway()->init_settings();
+		$this->assertSame( $before, get_option( 'woocommerce_stripe_settings' ) );
+
+		$expected                          = $before;
+		$expected['link_button_locations'] = $locations;
+		$migration                         = new WC_Stripe_Migrate_Link_Button_Locations();
+		$migration->maybe_migrate();
+		$this->assertSame( $expected, get_option( 'woocommerce_stripe_settings' ) );
+		$migration->maybe_migrate();
+		$this->assertSame( $expected, get_option( 'woocommerce_stripe_settings' ) );
+
+		$expected['link_button_locations'] = [ 'product' ];
+		update_option( 'woocommerce_stripe_settings', $expected );
+		$migration->maybe_migrate();
+		$this->assertSame( $expected, get_option( 'woocommerce_stripe_settings' ) );
+	}
+
+	public function provide_preserved_locations(): array {
+		return [
+			'cart only'          => [ [ 'cart' ] ],
+			'empty selection'    => [ [] ],
+			'legacy empty value' => [ '' ],
+		];
+	}
 }

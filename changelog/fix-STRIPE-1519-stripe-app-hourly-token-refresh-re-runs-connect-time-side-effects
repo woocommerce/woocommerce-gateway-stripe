@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Preserve gateway settings and webhook endpoints during Stripe App token refreshes, without repeating connection setup

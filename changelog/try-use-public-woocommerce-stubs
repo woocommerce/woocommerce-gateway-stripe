@@ -1,0 +1,4 @@
+Significance: patch
+Type: dev
+
+Use the official WooCommerce extension stubs for PHPStan

@@ -757,7 +757,8 @@ export const getExcludedPaymentMethodTypes = () => {
 
 /**
  * Returns the OC excluded payment method types for a billing country, combining
- * the server-seeded list with the per-method `countriesByMethod` map.
+ * the server-seeded list with the per-method `countriesByMethod` map and the
+ * methods that don't support deferred intent.
  *
  * @param {string} billingCountry Two-letter ISO billing country (may be empty when unknown).
  * @return {Array<string>} Payment method types to exclude for the country.
@@ -794,6 +795,18 @@ export const getExcludedPaymentMethodTypesForBillingCountry = (
 		}
 	} );
 
+	// Methods without deferred-intent support (e.g. BLIK, ACSS) render as their
+	// own entries, never inside this element, whatever the country. The
+	// subtraction above drops one the page-load country also excluded, so add
+	// them back.
+	Object.entries( getStripeServerData()?.paymentMethodsConfig || {} ).forEach(
+		( [ method, config ] ) => {
+			if ( config?.supportsDeferredIntent === false ) {
+				excluded.push( method );
+			}
+		}
+	);
+
 	return [ ...new Set( excluded ) ];
 };
 
@@ -813,12 +826,16 @@ export const getStaleCheckoutTotalMessage = () =>
  * Remove a stale-total notice a prior failed resync left on the classic checkout.
  *
  * WooCommerce's `updated_checkout` refresh doesn't clear notices prepended to the
- * notices wrapper, so a later successful resync must retract it itself. Matched by
- * message text to avoid removing unrelated checkout errors.
+ * notices wrapper, so a later successful resync must retract it itself. The notice
+ * can also sit directly in `form.checkout`, which `showErrorCheckout()` uses when
+ * the notices wrapper is missing. Matched by message text to avoid removing
+ * unrelated checkout errors.
  */
 export const clearStaleCheckoutTotalNotice = () => {
 	const message = getStaleCheckoutTotalMessage();
-	jQuery( '.woocommerce-notices-wrapper .woocommerce-error' )
+	jQuery(
+		'.woocommerce-notices-wrapper .woocommerce-error, form.checkout > .woocommerce-error'
+	)
 		.filter( ( index, element ) => element.textContent.trim() === message )
 		.remove();
 };
@@ -1170,3 +1187,18 @@ export const getFontSizeBase = ( defaultFontSize ) => {
 
 	return defaultFontSize;
 };
+
+/**
+ * Whether the Stripe.js build on the page supports Checkout Sessions.
+ *
+ * Another plugin can load a different build, and older builds define
+ * `initCheckoutElementsSdk` as a stub that throws, so only the pinned version is trusted.
+ *
+ * @param {Object} stripe  The Stripe instance.
+ * @param {string} version The Stripe.js version the server pins, e.g. 'dahlia'.
+ * @return {boolean} True when `initCheckoutElementsSdk` can be used.
+ */
+export const stripeJsSupportsCheckoutSessions = ( stripe, version ) =>
+	typeof stripe?.initCheckoutElementsSdk === 'function' &&
+	!! version &&
+	window.Stripe?.version === version;

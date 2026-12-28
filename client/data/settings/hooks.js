@@ -98,6 +98,20 @@ export const useEnabledPaymentMethodIds = makeSettingsHook(
 	'enabled_payment_method_ids',
 	EMPTY_ARR
 );
+export const useApplePayEnabledSettings = makeSettingsHook(
+	'is_apple_pay_enabled'
+);
+export const useApplePayLocations = makeSettingsHook(
+	'apple_pay_button_locations',
+	EMPTY_ARR
+);
+export const useGooglePayEnabledSettings = makeSettingsHook(
+	'is_google_pay_enabled'
+);
+export const useGooglePayLocations = makeSettingsHook(
+	'google_pay_button_locations',
+	EMPTY_ARR
+);
 export const useExpressCheckoutEnabledSettings = makeSettingsHook(
 	'is_express_checkout_enabled'
 );
@@ -111,6 +125,22 @@ export const useExpressCheckoutButtonType = makeSettingsHook(
 );
 export const useExpressCheckoutButtonTheme = makeSettingsHook(
 	'express_checkout_button_theme',
+	''
+);
+export const useApplePayButtonType = makeSettingsHook(
+	'apple_pay_button_type',
+	''
+);
+export const useApplePayButtonTheme = makeSettingsHook(
+	'apple_pay_button_theme',
+	''
+);
+export const useGooglePayButtonType = makeSettingsHook(
+	'google_pay_button_type',
+	''
+);
+export const useGooglePayButtonTheme = makeSettingsHook(
+	'google_pay_button_theme',
 	''
 );
 export const useExpressCheckoutLocations = makeSettingsHook(
@@ -141,17 +171,9 @@ export const useAmazonPayEnabledSettings = () => {
 
 	return [ isAmazonPayEnabled, updateIsAmazonPayEnabled ];
 };
-export const useAmazonPayButtonSize = makeSettingsHook(
-	'amazon_pay_button_size',
-	''
-);
 export const useAmazonPayLocations = makeSettingsHook(
 	'amazon_pay_button_locations',
 	EMPTY_ARR
-);
-export const useLinkButtonSize = makeSettingsHook(
-	'link_button_size',
-	'default'
 );
 export const useLinkLocations = makeSettingsHook(
 	'link_button_locations',

@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# shellcheck source=bin/wc-version.sh
+. "$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )/wc-version.sh"
+
 if [ $# -lt 3 ] && [ -z $WC_STRIPE_DIR ]; then
 	echo "usage: $0 <db-name> <db-user> <db-pass> [db-host] [wp-version] [wc-version] [skip-database-creation]"
 	exit 1
@@ -80,9 +83,25 @@ wait_db() {
 	set -e
 }
 
+if [[ $WP_VERSION == 'beta' ]]; then
+	# The beta channel offers the current beta/RC (e.g. 7.3-beta1) while a release
+	# cycle is open, and the latest stable release otherwise.
+	WP_VERSION=$(curl -s 'https://api.wordpress.org/core/version-check/1.7/?channel=beta' | jq -r '.offers[0].version // empty')
+	if [[ -z "$WP_VERSION" ]]; then
+		echo "WordPress beta version could not be found"
+		exit 1
+	fi
+	echo "Resolved WordPress beta to $WP_VERSION"
+fi
+
 if [[ $WP_VERSION =~ ^[0-9]+\.[0-9]+\-(beta|RC)[0-9]+$ ]]; then
 	WP_BRANCH=${WP_VERSION%\-*}
-	WP_TESTS_TAG="branches/$WP_BRANCH"
+	# develop.svn only branches a release around RC1; earlier betas live on trunk.
+	if [[ $(curl -s -o /dev/null -w '%{http_code}' "https://develop.svn.wordpress.org/branches/$WP_BRANCH/") == '200' ]]; then
+		WP_TESTS_TAG="branches/$WP_BRANCH"
+	else
+		WP_TESTS_TAG="trunk"
+	fi
 
 elif [[ $WP_VERSION =~ ^[0-9]+\.[0-9]+$ ]]; then
 	WP_TESTS_TAG="branches/$WP_VERSION"
@@ -253,6 +272,16 @@ install_woocommerce() {
 			echo "No WooCommerce pre-release version found, using latest stable."
 			WC_VERSION="latest"
 		fi
+	fi
+
+	WC_DOWNLOAD_URL=$(resolve_wc_download_url "$WC_VERSION")
+
+	if [[ -n $WC_DOWNLOAD_URL ]]; then
+		# --force because these tags are rebuilt in place: a cached test environment
+		# (see the wp-testenv-* cache in php-tests.yml) can hold an older build of the
+		# same version string, and without it wp-cli would keep that stale copy.
+		wp plugin install "$WC_DOWNLOAD_URL" --activate --force
+		return
 	fi
 
 	if [[ -n $INSTALLED_WC_VERSION ]] && [[ $WC_VERSION == 'latest' ]]; then
