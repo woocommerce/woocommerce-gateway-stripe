@@ -4929,13 +4929,13 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 					'object'          => 'charge',
 					'captured'        => true,
 					'amount'          => 100000,
-					'amount_refunded' => 5000,
+					'amount_refunded' => 5015,
 					'currency'        => 'kwd',
 					'refunds'         => (object) [
 						'data' => [
 							(object) [
 								'id'     => 're_kwd',
-								'amount' => 5000,
+								'amount' => 5015,
 							],
 						],
 					],
@@ -4947,7 +4947,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 
 		$refunds = wc_get_order( $order_id )->get_refunds();
 		$this->assertCount( 1, $refunds );
-		$this->assertSame( '5.000', wc_format_decimal( $refunds[0]->get_amount(), 3 ) );
+		$this->assertSame( '5.015', wc_format_decimal( $refunds[0]->get_amount(), 3 ) );
 	}
 
 	/**
@@ -4992,7 +4992,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		return [
 			'two-decimal currency'   => [ 'usd', 10000, 1500, 15.0, 85.0 ],
 			'zero-decimal currency'  => [ 'jpy', 10000, 1500, 1500.0, 8500.0 ],
-			'three-decimal currency' => [ 'kwd', 100000, 5000, 5.0, 95.0 ],
+			'three-decimal currency' => [ 'kwd', 100000, 5015, 5.015, 94.985 ],
 		];
 	}
 
