@@ -764,17 +764,22 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Verifies that manual capture sends the amount converted with the order currency rather than the store currency.
+	 * Verifies that manual capture converts the remaining order amount using the order currency.
 	 *
+	 * @since x.x.x
 	 * @dataProvider provide_manual_capture_currency_cases
 	 *
 	 * @param string $store_currency Store currency code.
 	 * @param string $order_currency Order currency code.
 	 * @param float  $order_total    Order total.
+	 * @param float  $refund_amount  Amount already refunded.
 	 * @param int    $expected       Expected amount in the order currency's smallest unit.
 	 * @param bool   $use_intent     Whether to capture a PaymentIntent (true) or fall back to a Charge (false).
 	 */
-	public function test_capture_payment_uses_order_currency( string $store_currency, string $order_currency, float $order_total, int $expected, bool $use_intent ) {
+	public function test_capture_payment_uses_order_currency( string $store_currency, string $order_currency, float $order_total, float $refund_amount, int $expected, bool $use_intent ) {
+		// Preserve the third decimal in the order total so the KWD case checks Stripe's rounding rule.
+		update_option( 'woocommerce_price_num_decimals', 3 );
+
 		$order = WC_Helper_Order::create_order();
 		$order->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );
 		$order->set_currency( $order_currency );
@@ -782,6 +787,18 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 		$order->set_transaction_id( 'ch_test_capture_currency' );
 		WC_Stripe_Order_Helper::get_instance()->set_stripe_charge_captured( $order, false );
 		$order->save();
+
+		if ( 0 < $refund_amount ) {
+			$refund = wc_create_refund(
+				[
+					'order_id'       => $order->get_id(),
+					'amount'         => $refund_amount,
+					'refund_payment' => false,
+				]
+			);
+			$this->assertInstanceOf( WC_Order_Refund::class, $refund );
+		}
+
 		$order = wc_get_order( $order->get_id() );
 
 		$currency_filter = static function () use ( $store_currency ) {
@@ -863,14 +880,17 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * @return array<string, array{0: string, 1: string, 2: float, 3: int, 4: bool}>
+	 * @since x.x.x
+	 * @return array<string, array{0: string, 1: string, 2: float, 3: float, 4: int, 5: bool}>
 	 */
 	public function provide_manual_capture_currency_cases(): array {
 		return [
-			'intent: EUR order on JPY store' => [ 'JPY', 'EUR', 50.00, 5000, true ],
-			'charge: EUR order on JPY store' => [ 'JPY', 'EUR', 50.00, 5000, false ],
-			'intent: JPY order on USD store' => [ 'USD', 'JPY', 5000.0, 5000, true ],
-			'charge: JPY order on USD store' => [ 'USD', 'JPY', 5000.0, 5000, false ],
+			'intent: EUR order on JPY store'                    => [ 'JPY', 'EUR', 50.00, 0.0, 5000, true ],
+			'charge: EUR order on JPY store'                    => [ 'JPY', 'EUR', 50.00, 0.0, 5000, false ],
+			'intent: JPY order on USD store'                    => [ 'USD', 'JPY', 5000.0, 0.0, 5000, true ],
+			'charge: JPY order on USD store'                    => [ 'USD', 'JPY', 5000.0, 0.0, 5000, false ],
+			'intent: partially refunded EUR order on JPY store' => [ 'JPY', 'EUR', 50.00, 10.00, 4000, true ],
+			'charge: KWD order on USD store'                    => [ 'USD', 'KWD', 12.345, 0.0, 12340, false ],
 		];
 	}
 
