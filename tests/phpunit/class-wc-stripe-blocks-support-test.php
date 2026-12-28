@@ -1,5 +1,9 @@
 <?php
 
+use Automattic\WooCommerce\StoreApi\Legacy;
+use Automattic\WooCommerce\StoreApi\Payments\PaymentContext;
+use Automattic\WooCommerce\StoreApi\Payments\PaymentResult;
+
 /**
  * Unit tests for WC_Stripe_Blocks_Support.
  */
@@ -120,6 +124,7 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 		// The constructor registers this at a priority unique to it, and it throws when it
 		// fires, so a leaked instance would abort an unrelated test's checkout.
 		remove_all_actions( 'woocommerce_rest_checkout_process_payment_with_context', 10000 );
+		remove_all_actions( 'woocommerce_rest_checkout_process_payment_with_context', 10002 );
 		remove_all_actions( 'woocommerce_rest_checkout_process_payment_with_context', 1 );
 
 		$checkout_state = new ReflectionProperty( WC_Stripe::class, 'checkout_state' );
@@ -129,6 +134,7 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 		foreach ( $this->initialized_blocks_support as $blocks_support ) {
 			remove_filter( 'woocommerce_hydration_request_after_callbacks', [ $blocks_support, 'clear_hydrated_payment_method_for_default_token' ] );
 			remove_filter( 'render_block_woocommerce/checkout', [ $blocks_support, 'maybe_enqueue_blocks_style' ] );
+			remove_filter( 'render_block_woocommerce/checkout', [ $blocks_support, 'render_checkout_session_recovery_notice' ] );
 			remove_filter( 'render_block_woocommerce/cart', [ $blocks_support, 'maybe_enqueue_blocks_style' ] );
 			remove_filter( 'register_block_type_args', [ $blocks_support, 'maybe_add_blocks_style_to_woocommerce_blocks_editor_styles' ] );
 			remove_action( 'enqueue_block_assets', [ $blocks_support, 'maybe_register_blocks_style_for_editor' ], 20 );
@@ -628,6 +634,7 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 	public function provider_render_time_hooks(): array {
 		return [
 			'checkout block render'   => [ 'render_block_woocommerce/checkout', 'maybe_enqueue_blocks_style', 10 ],
+			'checkout recovery'       => [ 'render_block_woocommerce/checkout', 'render_checkout_session_recovery_notice', 10 ],
 			'cart block render'       => [ 'render_block_woocommerce/cart', 'maybe_enqueue_blocks_style', 10 ],
 			'block type registration' => [ 'register_block_type_args', 'maybe_add_blocks_style_to_woocommerce_blocks_editor_styles', 10 ],
 		];
@@ -896,16 +903,133 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * The recovery notice must survive Legacy's notice clearing and be consumed by the
+	 * same Store Notices block that renders it after the browser reloads.
+	 * Legacy defines WOOCOMMERCE_CHECKOUT, which cannot be reset between tests.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 * @dataProvider provide_checkout_notice_templates
+	 * @param bool $has_store_notices Whether the template includes Store Notices before checkout.
+	 */
+	public function test_checkout_session_recovery_notice_survives_legacy_processing( bool $has_store_notices ): void {
+		$original_session = WC()->session;
+		WC()->session     = new WC_Session_Handler();
+		$hook             = 'woocommerce_rest_checkout_process_payment_with_context';
+		remove_all_actions( $hook );
+		( new Legacy() )->init();
+		$blocks_support = $this->get_initialized_blocks_support();
+
+		$gateway = $this->createMock( WC_Payment_Gateway::class );
+		$gateway->method( 'validate_fields' )->willReturn( true );
+		$gateway->expects( $this->once() )->method( 'process_payment' )->willReturn(
+			[
+				'result'                             => 'failure',
+				'errorMessage'                       => 'The payment amount no longer matches the order total.',
+				'wc_stripe_checkout_session_refresh' => 'yes',
+			]
+		);
+		$context = $this->createPartialMock( PaymentContext::class, [ 'get_payment_method_instance' ] );
+		$context->method( 'get_payment_method_instance' )->willReturn( $gateway );
+		$context->set_payment_method( 'stripe' );
+		$context->set_order( WC_Helper_Order::create_order() );
+		$result = new PaymentResult();
+
+		try {
+			do_action_ref_array( $hook, [ $context, &$result ] );
+
+			$this->assertSame( 'failure', $result->status );
+			$this->assertSame( 'yes', $result->payment_details['wc_stripe_checkout_session_refresh'] );
+			$this->assertSame( 1, wc_notice_count( 'notice' ) );
+			$this->assertSame( 0, wc_notice_count( 'error' ) );
+			$message = wc_get_notices( 'notice' )[0]['notice'];
+			$this->assertStringContainsString( 'enter your payment details again', $message );
+			$this->assertNull( $blocks_support->render_checkout_session_recovery_notice( null ) );
+
+			wc_add_notice( 'Unrelated error', 'error' );
+			wc_add_notice( 'Unrelated notice', 'notice' );
+			$content = '<div>Checkout</div>';
+			$html    = $has_store_notices ? do_blocks( '<!-- wp:woocommerce/store-notices /-->' ) : '';
+			$html   .= apply_filters( 'render_block_woocommerce/checkout', $content );
+			$this->assertStringContainsString( $message, $html );
+			$this->assertSame( 1, substr_count( $html, $message ) );
+			$this->assertSame( $content, apply_filters( 'render_block_woocommerce/checkout', $content ) );
+			$this->assertSame( $has_store_notices ? 0 : 2, wc_notice_count() );
+			if ( ! $has_store_notices ) {
+				$this->assertStringNotContainsString( 'Unrelated', $html );
+				$this->assertSame( 'Unrelated error', wc_get_notices( 'error' )[0]['notice'] );
+				$this->assertSame( 'Unrelated notice', array_values( wc_get_notices( 'notice' ) )[0]['notice'] );
+			}
+			$this->assertStringNotContainsString( $message, do_blocks( '<!-- wp:woocommerce/store-notices /-->' ) );
+		} finally {
+			wc_clear_notices();
+			WC()->session = $original_session;
+		}
+	}
+
+	/**
+	 * @return array
+	 */
+	public function provide_checkout_notice_templates(): array {
+		return [
+			'with Store Notices'    => [ true ],
+			'without Store Notices' => [ false ],
+		];
+	}
+
+	/**
+	 * Only an explicit Stripe recovery failure should leave a notice for the next page.
+	 *
+	 * @dataProvider provide_payments_without_checkout_recovery_notice
+	 * @param string      $payment_method Payment method in the context.
+	 * @param string      $status Payment result status.
+	 * @param string|null $refresh Refresh flag, if present.
+	 */
+	public function test_other_payments_do_not_queue_checkout_recovery_notice( string $payment_method, string $status, ?string $refresh ): void {
+		$original_session = WC()->session;
+		WC()->session     = new WC_Session_Handler();
+		$blocks_support   = new WC_Stripe_Blocks_Support();
+		$context          = new PaymentContext();
+		$context->set_payment_method( $payment_method );
+		$result = new PaymentResult( $status );
+		if ( null !== $refresh ) {
+			$result->set_payment_details( [ 'wc_stripe_checkout_session_refresh' => $refresh ] );
+		}
+
+		try {
+			$blocks_support->add_checkout_session_recovery_notice( $context, $result );
+			$this->assertSame( 0, wc_notice_count() );
+		} finally {
+			WC()->session = $original_session;
+		}
+	}
+
+	/**
+	 * @return array
+	 */
+	public function provide_payments_without_checkout_recovery_notice(): array {
+		return [
+			'ordinary failure'       => [ 'stripe', 'failure', null ],
+			'false refresh flag'     => [ 'stripe', 'failure', 'no' ],
+			'successful payment'     => [ 'stripe', 'success', 'yes' ],
+			'pending payment'        => [ 'stripe', 'pending', 'yes' ],
+			'another gateway'        => [ 'cheque', 'failure', 'yes' ],
+			'lookalike gateway name' => [ 'stripey', 'failure', 'yes' ],
+		];
+	}
+
+	/**
 	 * Ensure that the constructor registers the expected actions for the woocommerce_rest_checkout_process_payment_with_context hook.
 	 *
 	 * @return void
 	 */
 	public function test_constructor_registers_rest_checkout_process_payment_with_context_hooks(): void {
 		$expected_actions = [
-			'maybe_update_stripe_checkout_type' => 1,
-			'add_express_checkout_order_meta'   => 8,
-			'add_stripe_intents'                => 9999,
-			'fail_unprocessed_payment'          => 10000,
+			'maybe_update_stripe_checkout_type'    => 1,
+			'add_express_checkout_order_meta'      => 8,
+			'add_stripe_intents'                   => 9999,
+			'fail_unprocessed_payment'             => 10000,
+			'add_checkout_session_recovery_notice' => 10002,
 		];
 		$blocks_support   = new WC_Stripe_Blocks_Support();
 
