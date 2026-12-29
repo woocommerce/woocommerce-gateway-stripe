@@ -185,6 +185,79 @@ test.describe( 'Adaptive Pricing checkout', () => {
 		await payWithAdaptivePricing( page, 'blocks' );
 	} );
 
+	test( 'blocks checkout recovers from a stale session with a one-time notice', async ( {
+		page,
+		context,
+		baseURL,
+	} ) => {
+		await context.addCookies( [
+			{
+				name: 'wc_stripe_e2e_stale_checkout_session',
+				value: '1',
+				url: baseURL,
+			},
+		] );
+		await setupOptimizedCheckout( page, 'blocks', {
+			timeout: 10000,
+			cardSelectionOptional: true,
+		} );
+		await fillOCDetails( page, config.get( 'cards.basic' ), 'blocks' );
+		const expectedTotal = await getCartTotal( page );
+		const isCheckout = ( response ) =>
+			response.request().method() === 'POST' &&
+			/\/wc\/store\/v\d+\/checkout\b/.test( response.url() );
+
+		const [ failure ] = await Promise.all( [
+			page
+				.waitForResponse( isCheckout )
+				.then( ( response ) => response.json() ),
+			page.waitForEvent( 'domcontentloaded' ),
+			clickPlaceOrder( page ),
+		] );
+		expect( failure.payment_result.payment_status ).toBe( 'failure' );
+		expect( failure.payment_result.payment_details ).toContainEqual( {
+			key: 'wc_stripe_checkout_session_refresh',
+			value: 'yes',
+		} );
+		const unpaidOrder = await api.get.order( failure.order_id );
+		expect( unpaidOrder.date_paid ).toBeNull();
+		expect( unpaidOrder.transaction_id ).toBe( '' );
+
+		const notice = page.getByText(
+			'Checkout was refreshed because the payment details were out of date. Please review your order total and enter your payment details again.',
+			{ exact: true }
+		);
+		await expect( notice ).toHaveCount( 1 );
+		await expect( notice ).toBeVisible();
+		expect( await getCartTotal( page ) ).toBe( expectedTotal );
+		await page.reload();
+		await expect( notice ).toHaveCount( 0 );
+		await fillOCDetails( page, config.get( 'cards.basic' ), 'blocks' );
+
+		const [ retry ] = await Promise.all( [
+			page.waitForResponse( isCheckout ),
+			clickPlaceOrder( page ),
+		] );
+		expect(
+			retry
+				.request()
+				.postDataJSON()
+				.payment_data.some(
+					( { key } ) => key === 'wc_stripe_checkout_session_id'
+				)
+		).toBe( false );
+		await waitForOrderReceivedPage( page );
+		const orderId = getOrderIdFromOrderReceivedUrl( page.url() );
+		expect( Number( orderId ) ).toBe( failure.order_id );
+		const paidOrder = await api.get.order( orderId );
+		expect( paidOrder.total ).toBe( expectedTotal );
+		expect( paidOrder.date_paid ).not.toBeNull();
+		expect( paidOrder.transaction_id ).not.toBe( '' );
+		await expect( getOrderReceivedTotal( page ) ).toContainText(
+			expectedTotal
+		);
+	} );
+
 	test( 'logged-in customer without a saved billing address can pay through Adaptive Pricing', async ( {
 		page,
 	} ) => {
