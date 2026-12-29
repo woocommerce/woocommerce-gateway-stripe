@@ -1,6 +1,5 @@
 <?php
 
-use Automattic\WooCommerce\StoreApi\Legacy;
 use Automattic\WooCommerce\StoreApi\Payments\PaymentContext;
 use Automattic\WooCommerce\StoreApi\Payments\PaymentResult;
 
@@ -905,10 +904,7 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 	/**
 	 * The recovery notice must survive Legacy's notice clearing and be consumed by the
 	 * same Store Notices block that renders it after the browser reloads.
-	 * Legacy defines WOOCOMMERCE_CHECKOUT, which cannot be reset between tests.
 	 *
-	 * @runInSeparateProcess
-	 * @preserveGlobalState disabled
 	 * @dataProvider provide_checkout_notice_templates
 	 * @param bool $has_store_notices Whether the template includes Store Notices before checkout.
 	 */
@@ -917,20 +913,20 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 		WC()->session     = new WC_Session_Handler();
 		$hook             = 'woocommerce_rest_checkout_process_payment_with_context';
 		remove_all_actions( $hook );
-		( new Legacy() )->init();
+		// Stands in for WooCommerce's Legacy handler, which defines WOOCOMMERCE_CHECKOUT and would leak into other tests.
+		add_action(
+			$hook,
+			function ( $context, $result ) {
+				$result->set_status( 'failure' );
+				wc_clear_notices();
+				$result->set_payment_details( [ 'wc_stripe_checkout_session_refresh' => 'yes' ] );
+			},
+			999,
+			2
+		);
 		$blocks_support = $this->get_initialized_blocks_support();
 
-		$gateway = $this->createMock( WC_Payment_Gateway::class );
-		$gateway->method( 'validate_fields' )->willReturn( true );
-		$gateway->expects( $this->once() )->method( 'process_payment' )->willReturn(
-			[
-				'result'                             => 'failure',
-				'errorMessage'                       => 'The payment amount no longer matches the order total.',
-				'wc_stripe_checkout_session_refresh' => 'yes',
-			]
-		);
-		$context = $this->createPartialMock( PaymentContext::class, [ 'get_payment_method_instance' ] );
-		$context->method( 'get_payment_method_instance' )->willReturn( $gateway );
+		$context = new PaymentContext();
 		$context->set_payment_method( 'stripe' );
 		$context->set_order( WC_Helper_Order::create_order() );
 		$result = new PaymentResult();

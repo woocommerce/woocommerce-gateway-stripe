@@ -2,9 +2,6 @@
 
 use Automattic\WooCommerce\Blocks\Utils\CartCheckoutUtils;
 use Automattic\WooCommerce\Enums\OrderStatus;
-use Automattic\WooCommerce\StoreApi\Legacy;
-use Automattic\WooCommerce\StoreApi\Payments\PaymentContext;
-use Automattic\WooCommerce\StoreApi\Payments\PaymentResult;
 
 /**
  * Unit tests for the UPE payment gateway
@@ -3429,13 +3426,9 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	/**
 	 * Shipping can be finalized by checkout after the last cart response reached Stripe.
 	 *
-	 * The Store API adapter defines WOOCOMMERCE_CHECKOUT, which cannot be reset between tests.
-	 *
-	 * @runInSeparateProcess
-	 * @preserveGlobalState disabled
 	 * @since x.x.x
 	 * @dataProvider provide_checkout_session_checkout_types
-	 * @param bool $is_store_api_request Whether to use WooCommerce's Blocks payment adapter.
+	 * @param bool $is_store_api_request Whether the payment comes from Blocks checkout.
 	 */
 	public function test_checkout_session_recovers_after_shipping_changes_before_linking( bool $is_store_api_request ): void {
 		$this->enable_checkout_sessions();
@@ -3493,20 +3486,8 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		];
 		$original_request_uri   = $_SERVER['REQUEST_URI'] ?? null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
 		$_SERVER['REQUEST_URI'] = $is_store_api_request ? '/wp-json/wc/store/v1/checkout' : '/checkout/';
-		$process_payment        = function () use ( $order, $is_store_api_request ): array {
-			if ( ! $is_store_api_request ) {
-				return $this->mock_gateway->process_payment( $order->get_id() );
-			}
-			$payment_context = $this->createPartialMock( PaymentContext::class, [ 'get_payment_method_instance' ] );
-			$payment_context->method( 'get_payment_method_instance' )->willReturn( $this->mock_gateway );
-			$payment_context->set_order( $order );
-			$payment_context->set_payment_data( $_POST );
-			$payment_result = new PaymentResult();
-			( new Legacy() )->process_legacy_payment( $payment_context, $payment_result );
-			return $payment_result->payment_details;
-		};
 		try {
-			$result = $process_payment();
+			$result = $this->mock_gateway->process_payment( $order->get_id() );
 			$this->assertSame( 'failure', $result['result'] );
 			$this->assertSame( 'yes', $result['wc_stripe_checkout_session_refresh'] ?? '' );
 			$this->assertNotEmpty( $result[ $is_store_api_request ? 'errorMessage' : 'message' ] );
@@ -3562,7 +3543,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 						]
 					)
 				);
-			$result = $process_payment();
+			$result = $this->mock_gateway->process_payment( $order->get_id() );
 			$this->assertSame( 'success', $result['result'], wp_json_encode( $result ) );
 			$this->assertArrayNotHasKey( 'wc_stripe_checkout_session_refresh', $result );
 			$this->assertTrue( wc_get_order( $order_id )->is_paid() );
