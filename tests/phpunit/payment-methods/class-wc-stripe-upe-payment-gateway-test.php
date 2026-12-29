@@ -3491,6 +3491,10 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			$this->assertSame( 'failure', $result['result'] );
 			$this->assertSame( 'yes', $result['wc_stripe_checkout_session_refresh'] ?? '' );
 			$this->assertNotEmpty( $result[ $is_store_api_request ? 'errorMessage' : 'message' ] );
+			if ( $is_store_api_request ) {
+				$this->assertArrayNotHasKey( 'message', $result );
+				$this->assertSame( 0, wc_notice_count( 'error' ) );
+			}
 			$this->assertSame( ! $is_store_api_request, (bool) WC()->session->get( 'reload_checkout' ) );
 			$this->assertTrue( WC_Stripe_Checkout_Session_Context::was_amount_mismatch_detected() );
 			$this->assertNull( WC_Stripe_Checkout_Session_Context::get_context( $session_id ) );
