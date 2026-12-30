@@ -86,7 +86,7 @@ class WC_Stripe_Agentic_Commerce_Feed_Validator implements FeedValidatorInterfac
 	 * `delete=true` rows waved into the feed — entries, but not synced
 	 * products, so the caller subtracts this from the entry count.
 	 *
-	 * @since 11.1.0
+	 * @since x.x.x
 	 * @var int
 	 */
 	protected int $removed_count = 0;
@@ -199,7 +199,7 @@ class WC_Stripe_Agentic_Commerce_Feed_Validator implements FeedValidatorInterfac
 	/**
 	 * Count of `delete=true` removal rows admitted into the feed this run.
 	 *
-	 * @since 11.1.0
+	 * @since x.x.x
 	 * @return int
 	 */
 	public function get_removed_count(): int {

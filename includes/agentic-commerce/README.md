@@ -382,7 +382,7 @@ Catalog visibility values that hide a product from only one surface (`catalog`, 
 
 A variation inherits its parent's catalog visibility but **not** its `post_password` (it is a separate post with its own empty value), so the password check resolves to the parent. Variations are what the feed actually exports, so skipping that lookup would leak every variation of a password-protected variable product.
 
-All of these are defaults rather than hard blocks: `wc_stripe_agentic_commerce_should_sync_product` can return `true` to opt a product back in.
+All of these are defaults rather than hard blocks: `wc_stripe_agentic_commerce_should_sync_product` can return `true` to opt a product back in, including exposing unpublished product data. The deprecated `woocommerce_agentic_commerce_should_sync_product` filter retains the same override behavior.
 
 ## Removing products from Stripe's catalog
 
@@ -391,7 +391,11 @@ Stripe processes catalog imports in **upsert mode**: omitting a product from an 
 The integration therefore emits delete rows on two paths:
 
 - **Full feed:** the mapper exports every ineligible product still in the feed query (excluded, password-protected, hidden, filtered out) as a `delete=true` row instead of omitting it. The rows recur on every sync by design — deletes are idempotent, and a stateless feed self-heals if an earlier removal upload was lost.
-- **Archive batches:** products that leave the feed query entirely (trashed, permanently deleted, unpublished, or type-changed out of it, including a variable parent expanded into its variations) are captured by `WC_Stripe_Agentic_Commerce_Inventory_Tracker`, which queues a `delete=true` row per feed id and flushes them as a small product_catalog_feed upload about a minute later. Republishing before the flush cancels the queued removal.
+- **Archive batches:** products that leave the feed query entirely (trashed, permanently deleted, unpublished, or type-changed out of it) are captured by `WC_Stripe_Agentic_Commerce_Inventory_Tracker`, which queues a `delete=true` row per feed id and flushes them as a small product_catalog_feed upload about a minute later. Republishing before the flush cancels the queued removal. Children of unpublished variable parents remain in the full-feed query, so that feed handles their removals.
+
+Removal IDs use the same normalization and `get_id()` overrides as catalog rows. If `wc_stripe_agentic_commerce_map_product` is registered, it also receives complete rows for excluded products to resolve their IDs; only the ID leaves the mapper. IDs derived from mutable data cannot recover a previously exported value after that data changes.
+
+A removal is suppressed when a published, eligible member of the same product family uses that ID. The mapper returns the legacy empty-row exclusion in that case. Family checks do not scan the whole catalog or retain a catalog cache, but can require quadratic sibling checks for a fully excluded variable product. Custom queries and validation failures can still prevent an eligible sibling from being exported.
 
 `WC_Stripe_Agentic_Commerce_Product_Visibility` watches product saves and per-product exclude-flag writes, and fires `wc_stripe_agentic_commerce_schedule_full_resync` when a product crosses the eligibility boundary so the sync carrying the delete row runs promptly — adapters whose own filter verdict changes must fire the same action.
 
