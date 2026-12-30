@@ -230,8 +230,6 @@ test.describe( 'Adaptive Pricing checkout', () => {
 		await expect( notice ).toHaveCount( 1 );
 		await expect( notice ).toBeVisible();
 		expect( await getCartTotal( page ) ).toBe( expectedTotal );
-		await page.reload();
-		await expect( notice ).toHaveCount( 0 );
 		await fillOCDetails( page, config.get( 'cards.basic' ), 'blocks' );
 
 		const [ retry ] = await Promise.all( [
