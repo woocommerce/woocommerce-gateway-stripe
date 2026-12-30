@@ -8015,6 +8015,8 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	/**
 	 * A payment intent error must not log the raw Stripe object, which can include the
 	 * customer's billing details. The message names the intent id and status only.
+	 *
+	 * @since x.x.x
 	 */
 	public function test_process_payment_intent_error_message_omits_raw_intent() {
 		$order = WC_Helper_Order::create_order();
