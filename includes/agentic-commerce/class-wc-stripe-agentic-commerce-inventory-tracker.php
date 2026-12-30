@@ -90,10 +90,9 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker {
 		// $product->delete() calls, not through the WordPress admin UI.
 		add_action( 'before_delete_post', [ $this, 'maybe_track_product_archive' ] );
 		add_action( 'wp_trash_post', [ $this, 'maybe_track_product_archive' ] );
-		// Products leaving the feed query need a queued removal; entering
-		// `publish` cancels one. Children of unpublished variable parents remain
-		// in the full feed, which handles their removals. WooCommerce restores
-		// the previous status on untrash, which may still be unpublished.
+		// Products leaving selected feed statuses need queued removals; the full
+		// feed handles products that remain selected, including children of
+		// unpublished variable parents. Untrash can restore an unpublished status.
 		add_action( 'transition_post_status', [ $this, 'handle_status_transition' ], 10, 3 );
 		// A type change out of the feed query (e.g. simple→grouped) fires no
 		// status transition, so it needs its own removal hook.
@@ -198,7 +197,31 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker {
 			return;
 		}
 
-		if ( ProductStatus::PUBLISH !== $old_status ) {
+		// The full feed handles eligibility while the new status remains selected.
+		$integration = new WC_Stripe_Agentic_Commerce_Integration();
+		$query_args  = apply_filters(
+			'woocommerce_product_feed_args',
+			array_merge(
+				[
+					'status' => [ ProductStatus::PUBLISH ],
+					'return' => 'objects',
+				],
+				$integration->get_product_feed_query_args()
+			),
+			$integration
+		);
+		$query_args  = is_array( $query_args ) ? $query_args : [];
+		$statuses    = $query_args['post_status'] ?? $query_args['status'] ?? ProductStatus::PUBLISH;
+		$statuses    = is_array( $statuses ) || is_string( $statuses ) ? wp_parse_list( $statuses ) : [];
+		if ( in_array( 'any', $statuses, true ) ) {
+			$statuses = array_merge( $statuses, get_post_stati( [ 'exclude_from_search' => false ] ) );
+		}
+		if ( in_array( $new_status, $statuses, true ) ) {
+			$this->maybe_cancel_pending_archive( (int) $post->ID );
+			return;
+		}
+
+		if ( ProductStatus::PUBLISH !== $old_status && ! in_array( $old_status, $statuses, true ) ) {
 			return;
 		}
 
@@ -211,11 +234,10 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker {
 	}
 
 	/**
-	 * Remove a product from the pending archives queue when it returns to `publish`.
+	 * Remove a pending archive when the product returns to a selected feed status.
 	 *
-	 * If a merchant trashes or unpublishes a product and then republishes it
-	 * before the 60-second batch window elapses, this prevents the queued
-	 * `delete=true` row from removing a live product from Stripe's catalog.
+	 * The full feed handles any remaining eligibility exclusions, so a queued
+	 * archive could otherwise remove a product that the feed still includes.
 	 *
 	 * @since 10.6.0
 	 * @param int $post_id The ID of the post being restored.

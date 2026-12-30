@@ -1602,6 +1602,76 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 	}
 
 	/**
+	 * Statuses retained in the feed must use its eligibility decision, not a queued archive.
+	 *
+	 * @dataProvider provide_feed_status_transitions
+	 * @param bool   $variation Whether to use a variation.
+	 * @param array  $query_args Feed query overrides.
+	 * @param string $hook Query filter used by the integration.
+	 * @param bool   $restore Whether to trash and restore after the status change.
+	 * @param bool   $sync Eligibility filter result.
+	 * @param array  $statuses Product statuses to save in order.
+	 * @param bool   $expect_archive Whether a removal should remain queued.
+	 */
+	public function test_status_transition_respects_feed_statuses( bool $variation, array $query_args, string $hook, bool $restore, bool $sync, array $statuses, bool $expect_archive ): void {
+		if ( $variation ) {
+			$parent  = WC_Helper_Product::create_variation_product();
+			$product = wc_get_product( $parent->get_children()[0] );
+		} else {
+			$product = $this->create_simple_product_with_stock( 5 );
+		}
+		$this->complete_onboarding();
+		$this->sut->register_hooks();
+		$query_filter = static fn( $args ) => array_merge( $args, $query_args );
+		$sync_filter  = static fn() => $sync;
+		add_filter( $hook, $query_filter );
+		add_filter( 'wc_stripe_agentic_commerce_should_sync_product', $sync_filter );
+		try {
+			foreach ( $statuses as $status ) {
+				$product->set_status( $status );
+				$product->save();
+			}
+			if ( $restore ) {
+				wp_trash_post( $product->get_id() );
+				$this->assertArrayHasKey( $product->get_id(), get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] ) );
+				wp_untrash_post( $product->get_id() );
+			}
+
+			$product = wc_get_product( $product->get_id() );
+			$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
+			$this->assertSame( end( $statuses ), $product->get_status() );
+			$this->assertSame( $expect_archive, isset( $pending[ $product->get_id() ] ) );
+			$row = ( new WC_Stripe_Agentic_Commerce_Product_Mapper() )->map_product( $product );
+			$this->assertSame( ! $sync, WC_Stripe_Agentic_Commerce_Product_Mapper::is_delete_row( $row ) );
+		} finally {
+			remove_filter( $hook, $query_filter );
+			remove_filter( 'wc_stripe_agentic_commerce_should_sync_product', $sync_filter );
+		}
+	}
+
+	public function provide_feed_status_transitions(): array {
+		$hook = 'wc_stripe_agentic_commerce_product_query_args';
+		return [
+			'default simple'           => [ false, [], $hook, false, true, [ 'draft' ], true ],
+			'default variation'        => [ true, [], $hook, false, true, [ 'draft' ], true ],
+			'included simple'          => [ false, [ 'status' => [ 'publish', 'draft' ] ], $hook, false, true, [ 'draft' ], false ],
+			'included variation'       => [ true, [ 'status' => [ 'publish', 'draft' ] ], $hook, false, true, [ 'draft' ], false ],
+			'restored simple'          => [ false, [ 'status' => [ 'publish', 'draft' ] ], $hook, true, true, [ 'draft' ], false ],
+			'restored variation'       => [ true, [ 'status' => [ 'publish', 'draft' ] ], $hook, true, true, [ 'draft' ], false ],
+			'excluded in feed'         => [ false, [ 'status' => [ 'publish', 'draft' ] ], $hook, false, false, [ 'draft' ], false ],
+			'upstream filter'          => [ true, [ 'status' => [ 'publish', 'draft' ] ], 'woocommerce_product_feed_args', false, true, [ 'draft' ], false ],
+			'legacy status key'        => [ false, [ 'post_status' => 'draft' ], $hook, false, true, [ 'draft' ], false ],
+			'comma separated'          => [ false, [ 'status' => 'publish,draft' ], $hook, false, true, [ 'draft' ], false ],
+			'any status'               => [ false, [ 'status' => 'any' ], $hook, false, true, [ 'draft' ], false ],
+			'any omits auto-draft'     => [ false, [ 'status' => 'any' ], $hook, false, true, [ 'auto-draft' ], true ],
+			'leave selected simple'    => [ false, [ 'status' => [ 'publish', 'draft' ] ], $hook, false, true, [ 'draft', 'pending' ], true ],
+			'leave selected variation' => [ true, [ 'status' => [ 'publish', 'draft' ] ], $hook, false, true, [ 'draft', 'pending' ], true ],
+			'excluded then leave'      => [ false, [ 'status' => [ 'publish', 'draft' ] ], $hook, false, false, [ 'draft', 'pending' ], true ],
+			'leave any status'         => [ false, [ 'status' => 'any' ], $hook, false, true, [ 'draft', 'auto-draft' ], true ],
+		];
+	}
+
+	/**
 	 * Returning to `publish` cancels a queued removal so a quick unpublish and
 	 * republish doesn't delete a live product from Stripe's catalog.
 	 *
