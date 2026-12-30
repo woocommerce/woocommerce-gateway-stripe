@@ -115,8 +115,8 @@ class WC_Stripe_Webhook_Settings {
 	 * @since 11.3.0
 	 *
 	 * @param string $mode  Either 'live' or 'test'.
-	 * @param bool   $force Replace even a healthy endpoint, returning its new signing secret.
-	 * @return ($force is true ? stdClass : stdClass|null) Created endpoint, or null when configuration is unnecessary or automatic setup is skipped.
+	 * @param bool   $force Configure even a healthy endpoint, returning its saved signing secret.
+	 * @return ($force is true ? stdClass : stdClass|null) Configured endpoint, or null when configuration is unnecessary or automatic setup is skipped.
 	 * @throws Exception When the endpoint cannot be checked or configured.
 	 */
 	public function maybe_autoconfigure_webhooks( string $mode, bool $force = false ): ?stdClass {
@@ -235,8 +235,12 @@ class WC_Stripe_Webhook_Settings {
 			}
 
 			if ( $this->maybe_decommission_webhook( $webhook_data, $new_secret ) ) {
-				$settings[ $prefix . 'webhook_data' ]   = [];
-				$settings[ $prefix . 'webhook_secret' ] = '';
+				$settings[ $prefix . 'webhook_data' ] = [];
+				// A merchant may have supplied the new endpoint's secret along with the new account key.
+				$stored_secret = $settings[ $prefix . 'webhook_secret' ] ?? '';
+				if ( empty( $new_secret ) || empty( $stored_secret ) || ( $webhook_data['signing_secret'] ?? $stored_secret ) === $stored_secret ) {
+					$settings[ $prefix . 'webhook_secret' ] = '';
+				}
 			} elseif ( $this->should_decommission_webhook( $webhook_data, $new_secret ) ) {
 				// Retain the original account key when the endpoint could not be deleted.
 				$settings[ $prefix . 'webhook_data' ] = $webhook_data;
@@ -256,6 +260,47 @@ class WC_Stripe_Webhook_Settings {
 	 * @return stdClass The response from the API.
 	 */
 	private function configure_webhooks( string $mode, string $previous_webhook_id ) {
+
+		$settings     = WC_Stripe_Helper::get_stripe_settings();
+		$prefix       = 'test' === $mode ? 'test_' : '';
+		$webhook_data = $settings[ $prefix . 'webhook_data' ] ?? [];
+		$webhook      = $this->find_matching_webhook( $webhook_data['id'] ?? '' );
+		if ( null !== $webhook ) {
+			$stored_secret = $settings[ $prefix . 'webhook_secret' ] ?? '';
+			// Stripe never returns an existing endpoint's secret; a known secret for another ID cannot verify its deliveries.
+			if ( empty( $stored_secret ) || ( ( $webhook_data['id'] ?? '' ) !== $webhook->id && ( $webhook_data['signing_secret'] ?? null ) === $stored_secret ) ) {
+				throw new Exception( __( 'There was a problem setting up your webhooks. Save the signing secret for the matching webhook endpoint from your Stripe Dashboard, then try again.', 'woocommerce-gateway-stripe' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+			}
+
+			if ( ! isset( $webhook->enabled_events ) || ! is_array( $webhook->enabled_events ) ) {
+				throw new Exception( __( 'There was a problem setting up your webhooks, please try again later.', 'woocommerce-gateway-stripe' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+			}
+			$desired_events  = self::WEBHOOK_EVENTS;
+			$existing_events = $webhook->enabled_events;
+			sort( $desired_events );
+			sort( $existing_events );
+			if ( $desired_events !== $existing_events ) {
+				$response = $this->stripe_api::request( [ 'enabled_events' => self::WEBHOOK_EVENTS ], 'webhook_endpoints/' . $webhook->id, 'POST' );
+				if ( ! $response instanceof stdClass || isset( $response->error ) || ( $response->id ?? null ) !== $webhook->id || ( $response->url ?? null ) !== $webhook->url ) {
+					throw new Exception( __( 'There was a problem setting up your webhooks, please try again later.', 'woocommerce-gateway-stripe' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+				}
+				$webhook = $response;
+			}
+
+			$webhook_data['id']  = $webhook->id;
+			$webhook_data['url'] = $webhook->url;
+			// This endpoint was just accessed with the current mode's key, so status checks must use that key too.
+			unset( $webhook_data['secret'] );
+			$settings[ $prefix . 'webhook_data' ] = $webhook_data;
+			WC_Stripe_Helper::update_main_stripe_settings( $settings );
+			delete_option( self::get_webhook_manual_secret_notice_option( $mode ) );
+			delete_option( self::get_webhook_missing_notice_option( $mode ) );
+			WC_Stripe_Database_Cache::delete_with_mode( self::WEBHOOK_STATUS_CACHE_KEY, $mode );
+
+			// Keep the setup/REST return contract without replacing the saved secret or resetting delivery history.
+			$webhook->secret = $stored_secret;
+			return $webhook;
+		}
 
 		$request = [
 			'enabled_events' => self::WEBHOOK_EVENTS,
@@ -305,6 +350,40 @@ class WC_Stripe_Webhook_Settings {
 		}
 
 		return $response;
+	}
+
+	private function find_matching_webhook( string $recorded_id ): ?stdClass {
+		$request = [ 'limit' => 100 ];
+		$match   = null;
+		$cursors = [];
+		do {
+			$webhooks = $this->stripe_api::request( $request, 'webhook_endpoints', 'GET' );
+			// An incomplete list cannot establish that creation is safe.
+			if ( isset( $webhooks->error ) || ! isset( $webhooks->data, $webhooks->has_more ) || ! is_array( $webhooks->data ) || ! is_bool( $webhooks->has_more ) ) {
+				throw new Exception( __( 'There was a problem setting up your webhooks, please try again later.', 'woocommerce-gateway-stripe' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+			}
+			foreach ( $webhooks->data as $webhook ) {
+				if ( ! $webhook instanceof stdClass || ! isset( $webhook->id, $webhook->url ) || ! is_string( $webhook->id ) || '' === $webhook->id || ! is_string( $webhook->url ) ) {
+					throw new Exception( __( 'There was a problem setting up your webhooks, please try again later.', 'woocommerce-gateway-stripe' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+				}
+				if ( WC_Stripe_Helper::get_webhook_url() === $webhook->url ) {
+					if ( $recorded_id === $webhook->id ) {
+						return $webhook;
+					}
+					$match = $match ?? $webhook;
+				}
+			}
+			if ( $webhooks->has_more ) {
+				$last = end( $webhooks->data );
+				if ( ! $last || in_array( $last->id, $cursors, true ) ) {
+					throw new Exception( __( 'There was a problem setting up your webhooks, please try again later.', 'woocommerce-gateway-stripe' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+				}
+				$cursors[]                 = $last->id;
+				$request['starting_after'] = $last->id;
+			}
+		} while ( $webhooks->has_more );
+
+		return $match;
 	}
 
 	/**

@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Reuse Stripe webhook endpoints with an exactly matching URL and update only their event subscriptions

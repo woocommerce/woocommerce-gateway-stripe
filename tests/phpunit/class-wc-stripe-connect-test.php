@@ -668,12 +668,12 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	}
 
 	/**
-	 * New OAuth credentials must not inherit a manual signing secret or an expired
-	 * webhook API key, even when the old endpoint still exists in the same account.
+	 * New OAuth credentials must use the new API key for setup and status checks,
+	 * including when an existing endpoint is reused after the old key expired.
 	 *
 	 * @dataProvider provide_oauth_webhook_replacement_cases
 	 */
-	public function test_oauth_replaces_webhooks_for_new_credentials( string $path, bool $expired_key, string $type = 'connect' ): void {
+	public function test_oauth_configures_webhooks_for_new_credentials( string $path, bool $expired_key, string $type = 'connect', bool $reuse = false ): void {
 		$mode     = 'live' === $path ? 'live' : 'test';
 		$prefix   = 'test' === $mode ? 'test_' : '';
 		$old_key  = 'sk_' . $mode . '_old';
@@ -705,7 +705,7 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		$webhook_settings                           = new WC_Stripe_Webhook_Settings( WC_Stripe_API::class );
 		WC_Stripe::get_instance()->webhook_settings = $webhook_settings;
 		$requests                                   = [];
-		$filter                                     = static function ( $preempt, $args, $url ) use ( &$requests, $old_auth, $endpoint ) {
+		$filter                                     = static function ( $preempt, $args, $url ) use ( &$requests, $old_auth, $endpoint, $reuse ) {
 			if ( false === strpos( $url, WC_Stripe_API::ENDPOINT . 'webhook_endpoints' ) ) {
 				return $preempt;
 			}
@@ -721,7 +721,10 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 					]
 				);
 			} elseif ( 'webhook_endpoints' === basename( $url ) ) {
-				$body = [ 'data' => [] ];
+				$body = [
+					'data'     => $reuse ? [ $endpoint ] : [],
+					'has_more' => false,
+				];
 			} else {
 				$body = $endpoint;
 			}
@@ -747,10 +750,14 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 			}
 
 			$settings = WC_Stripe_Helper::get_stripe_settings();
-			$this->assertSame( 'we_new', $settings[ $prefix . 'webhook_data' ]['id'] ?? null );
-			$this->assertSame( 'whsec_new', $settings[ $prefix . 'webhook_secret' ] );
+			$this->assertSame( $reuse ? 'we_old' : 'we_new', $settings[ $prefix . 'webhook_data' ]['id'] ?? null );
+			$this->assertSame( $reuse ? 'whsec_old' : 'whsec_new', $settings[ $prefix . 'webhook_secret' ] );
 			$this->assertArrayNotHasKey( 'secret', $settings[ $prefix . 'webhook_data' ] );
-			$this->assertContains( [ 'POST', WC_Stripe_API::ENDPOINT . 'webhook_endpoints', $new_auth ], $requests );
+			if ( $reuse ) {
+				$this->assertNotContains( 'POST', array_column( $requests, 0 ) );
+			} else {
+				$this->assertContains( [ 'POST', WC_Stripe_API::ENDPOINT . 'webhook_endpoints', $new_auth ], $requests );
+			}
 			if ( $expired_key ) {
 				$this->assertSame( [ 'GET', WC_Stripe_API::ENDPOINT . 'webhook_endpoints/we_old', $old_auth ], $requests[0] );
 				$this->assertNotContains( 'DELETE', array_column( $requests, 0 ) );
@@ -758,7 +765,7 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 
 			WC_Stripe_Database_Cache::delete_with_mode( WC_Stripe_Webhook_Settings::WEBHOOK_STATUS_CACHE_KEY, $mode );
 			$this->assertTrue( $webhook_settings->is_webhook_enabled( $mode ) );
-			$this->assertSame( [ 'GET', WC_Stripe_API::ENDPOINT . 'webhook_endpoints/we_new', $new_auth ], end( $requests ) );
+			$this->assertSame( [ 'GET', WC_Stripe_API::ENDPOINT . 'webhook_endpoints/' . ( $reuse ? 'we_old' : 'we_new' ), $new_auth ], end( $requests ) );
 		} finally {
 			remove_filter( 'pre_http_request', $filter, 10 );
 			WC_Stripe_Database_Cache::delete_with_mode( WC_Stripe_Webhook_Settings::WEBHOOK_STATUS_CACHE_KEY, $mode );
@@ -776,6 +783,10 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 			'dual expired key'   => [ 'dual-fetch', true ],
 			'app live reconnect' => [ 'live', true, 'app' ],
 			'app test reconnect' => [ 'test', true, 'app' ],
+			'live reuse'         => [ 'live', true, 'connect', true ],
+			'test reuse'         => [ 'test', true, 'connect', true ],
+			'dual reuse'         => [ 'dual-fetch', true, 'connect', true ],
+			'manual reuse'       => [ 'live', false, 'connect', true ],
 		];
 	}
 
