@@ -127,9 +127,10 @@ class WC_Stripe_Agentic_Commerce_Feed_Validator implements FeedValidatorInterfac
 		}
 
 		// Stripe reads only `id` and `delete` from a removal row, so the checks
-		// below would wrongly reject its null-filled columns. Admit it when it
-		// has an id; without one it falls through and fails like any bad row.
-		if ( WC_Stripe_Agentic_Commerce_Product_Mapper::is_delete_row( $row ) && ( ! empty( $row['id'] ) || '0' === ( $row['id'] ?? null ) ) ) {
+		// below would wrongly reject its null-filled columns. A valid ID is enough.
+		$is_removal = WC_Stripe_Agentic_Commerce_Product_Mapper::is_delete_row( $row );
+		$id         = $row['id'] ?? null;
+		if ( $is_removal && ( is_string( $id ) || is_int( $id ) ) && ( ! empty( $id ) || '0' === $id ) ) {
 			++$this->removed_count;
 			return [];
 		}
@@ -144,6 +145,11 @@ class WC_Stripe_Agentic_Commerce_Feed_Validator implements FeedValidatorInterfac
 			// Validate variant attribute consistency across entries.
 			$this->validate_variant_consistency( $row ),
 		);
+
+		// Complete catalog fields cannot make a malformed removal ID valid.
+		if ( $is_removal ) {
+			$errors[] = __( 'Invalid removal ID: expected a non-empty string or non-zero integer.', 'woocommerce-gateway-stripe' );
+		}
 
 		/**
 		 * Filter validation errors.

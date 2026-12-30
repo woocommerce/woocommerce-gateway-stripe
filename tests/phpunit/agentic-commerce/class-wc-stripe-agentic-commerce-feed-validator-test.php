@@ -776,31 +776,70 @@ class WC_Stripe_Agentic_Commerce_Feed_Validator_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * A `delete=true` row without an id cannot target anything on Stripe, so it
-	 * falls through to normal validation and fails like any malformed row.
+	 * Invalid removal IDs must fail even when the other catalog fields are valid.
 	 *
 	 * @dataProvider provide_invalid_removal_ids
 	 * @param array $id Identifier field, or omitted.
+	 * @param bool  $complete Whether the other catalog fields are valid.
 	 * @return void
 	 */
-	public function test_validate_entry_rejects_delete_row_without_id( array $id ) {
+	public function test_validate_entry_rejects_delete_row_with_invalid_id( array $id, bool $complete = false ) {
 		$product = WC_Helper_Product::create_simple_product();
 
 		$row = array_fill_keys( WC_Stripe_Agentic_Commerce_Feed_Schema::get_csv_headers(), null );
+		if ( $complete ) {
+			$row = array_merge(
+				$row,
+				[
+					'title'            => 'Test Product',
+					'description'      => 'Test Description',
+					'link'             => 'https://example.com/product',
+					'brand'            => 'Test Brand',
+					'image_link'       => 'https://example.com/image.jpg',
+					'availability'     => 'in_stock',
+					'price'            => '19.99 USD',
+					'gtin'             => '1234567890123',
+					'product_category' => 'Test Category',
+				]
+			);
+		}
 		unset( $row['id'] );
 		$row          += $id;
 		$row['delete'] = 'true';
 
-		$validator = new \WC_Stripe_Agentic_Commerce_Feed_Validator();
-		$errors    = $validator->validate_entry( $row, $product );
+		$filter = function ( $errors, $filtered_row ) use ( $row ) {
+			$this->assertSame( $row, $filtered_row, 'Validation callbacks must receive the original row.' );
+			return $errors;
+		};
+		add_filter( 'wc_stripe_agentic_commerce_validation_errors', $filter, 10, 2 );
+		try {
+			$validator = new \WC_Stripe_Agentic_Commerce_Feed_Validator();
+			$errors    = $validator->validate_entry( $row, $product );
 
-		$this->assertNotEmpty( $errors, 'A delete row without an id is a validation failure.' );
-		$this->assertSame( 0, $validator->get_removed_count() );
-
-		$product->delete( true );
+			$this->assertNotEmpty( $errors, 'A delete row with an invalid id is a validation failure.' );
+			$this->assertSame( 0, $validator->get_removed_count() );
+			$this->assertSame( 0, $validator->get_excluded_count() );
+			$this->assertSame( $errors, $validator->get_collected_errors()['products'][ $product->get_id() ] );
+		} finally {
+			remove_filter( 'wc_stripe_agentic_commerce_validation_errors', $filter );
+			$product->delete( true );
+		}
 	}
 
 	public function provide_invalid_removal_ids(): array {
-		return [ [ [] ], [ [ 'id' => null ] ], [ [ 'id' => '' ] ], [ [ 'id' => 0 ] ], [ [ 'id' => false ] ], [ [ 'id' => [] ] ] ];
+		return [
+			'missing'         => [ [] ],
+			'null'            => [ [ 'id' => null ] ],
+			'empty string'    => [ [ 'id' => '' ] ],
+			'integer zero'    => [ [ 'id' => 0 ] ],
+			'false'           => [ [ 'id' => false ] ],
+			'true'            => [ [ 'id' => true ] ],
+			'float'           => [ [ 'id' => 1.5 ] ],
+			'empty array'     => [ [ 'id' => [] ] ],
+			'array'           => [ [ 'id' => [ 'bad' ] ] ],
+			'object'          => [ [ 'id' => new stdClass() ] ],
+			'complete array'  => [ [ 'id' => [ 'bad' ] ], true ],
+			'complete object' => [ [ 'id' => new stdClass() ], true ],
+		];
 	}
 }
