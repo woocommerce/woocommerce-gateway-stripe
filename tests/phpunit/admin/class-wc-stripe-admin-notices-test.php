@@ -2381,8 +2381,8 @@ class WC_Stripe_Admin_Notices_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 			}
 
 			$notice = $notices->notices['radar_blocked_renewals'];
-			$this->assertStringContainsString( '2 subscriptions are on hold because Stripe Radar blocked their renewal payment, and no further payment was attempted.', $notice['message'] );
-			$this->assertStringContainsString( 'copy the &quot;Customer payment page&quot; link', $notice['message'] );
+			$this->assertStringContainsString( '2 subscriptions are on hold because Stripe Radar blocked their renewal payments; no further payments were attempted.', $notice['message'] );
+			$this->assertStringContainsString( 'copy the &#039;Customer payment page&#039; link', $notice['message'] );
 			$this->assertTrue( $notice['dismissible'] );
 			$this->assertStringContainsString( esc_url( WC_Stripe_Radar_Blocked_Renewals::get_list_table_url() ), $notice['actions'][0] );
 		} finally {

@@ -258,20 +258,19 @@ class WC_Stripe_Admin_Notices {
 			return;
 		}
 
-		$message  = '<strong>' . esc_html__( 'Some Stripe subscription renewals need your attention', 'woocommerce-gateway-stripe' ) . '</strong><br>';
+		$message  = '<strong>' . esc_html__( 'Stripe subscription renewals need your attention', 'woocommerce-gateway-stripe' ) . '</strong><br>';
 		$message .= esc_html(
 			sprintf(
 				/* translators: %d: number of subscriptions */
 				_n(
-					'%d subscription is on hold because Stripe Radar blocked its renewal payment, and no further payment was attempted.',
-					'%d subscriptions are on hold because Stripe Radar blocked their renewal payment, and no further payment was attempted.',
+					"%d subscription is on hold because Stripe Radar blocked the renewal payment; no further payment was attempted. To enable the customer to pay and reactivate their subscription, open the subscription's latest renewal order, copy the 'Customer payment page' link next to the order status, and share it directly with the customer.",
+					"%d subscriptions are on hold because Stripe Radar blocked their renewal payments; no further payments were attempted. To enable each customer to pay and reactivate their subscription, open the subscription's latest renewal order, copy the 'Customer payment page' link next to the order status, and share it directly with the customer.",
 					$count,
 					'woocommerce-gateway-stripe'
 				),
 				$count
 			)
 		);
-		$message .= ' ' . esc_html__( 'To let a customer pay and reactivate their subscription, open the latest renewal order of the subscription, copy the "Customer payment page" link next to the order status, and share it with the customer.', 'woocommerce-gateway-stripe' );
 
 		$view_action = sprintf(
 			'<a href="%s" class="button button-primary" style="margin:0 0 1em;">%s</a>',
