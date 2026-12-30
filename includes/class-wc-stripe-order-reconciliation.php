@@ -563,6 +563,10 @@ class WC_Stripe_Order_Reconciliation {
 				} else {
 					$this->webhook_handler->process_reconciled_payment( $fresh_order, $charge );
 				}
+			} catch ( WC_Stripe_Transaction_Locked_Exception $exception ) {
+				// Not a failure: another request may be recording this charge, or an earlier attempt still holds
+				// the lock. Holding the order could hide a payment that's being recorded right now.
+				return $this->retry( 'Another request holds the lock on the charge.', $order_id, $intent_id );
 			} catch ( Throwable $exception ) {
 				// Stripe already verified the payment, so retrying would most likely fail the same way (for
 				// example a charge recorded on another order) and repeat the notes added before the failure.

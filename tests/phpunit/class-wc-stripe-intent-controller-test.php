@@ -1513,6 +1513,122 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * The Stripe error message of a failed intent is written to the log, and the shopper gets a notice.
+	 *
+	 * @since x.x.x
+	 * @dataProvider provide_failed_intents_with_error
+	 *
+	 * @param float  $order_total  Order total; 0 makes the handler retrieve a setup intent.
+	 * @param string $object       Stripe object type of the intent.
+	 * @param string $error_field  Field that carries the error on that object.
+	 * @param array  $error        The error Stripe returns in that field.
+	 * @param string $expected_log Text expected after the log line's prefix.
+	 */
+	public function test_update_failed_order_logs_the_stripe_error_message( float $order_total, string $object, string $error_field, array $error, string $expected_log ): void {
+		wp_set_current_user( 0 );
+		Ajax_Test_Helper::init_hooks();
+		$original_post    = $_POST;
+		$original_request = $_REQUEST;
+		$order            = WC_Helper_Order::create_order( 0 );
+		$intent_id        = 'payment_intent' === $object ? 'pi_declined' : 'seti_declined';
+		$order->set_payment_method( 'stripe' );
+		$order->set_total( $order_total );
+		$order->update_meta_data( '_stripe_intent_id', $intent_id );
+		$order->save();
+
+		$intent          = [
+			'id'         => $intent_id,
+			'object'     => $object,
+			'status'     => 'requires_payment_method',
+			$error_field => $error,
+		];
+		$api_response    = function ( $preempt, $args, $url ) use ( $intent, $intent_id ) {
+			if ( false === strpos( $url, '/' . $intent_id ) ) {
+				return $preempt;
+			}
+			return [
+				'response' => [ 'code' => 200 ],
+				'headers'  => [],
+				'body'     => wp_json_encode( $intent ),
+			];
+		};
+		$logged          = [];
+		$log_listener    = function ( $message ) use ( &$logged ) {
+			$logged[] = $message;
+			return $message;
+		};
+		$notices         = [];
+		$notice_listener = function ( $message ) use ( &$notices ) {
+			$notices[] = $message;
+			return $message;
+		};
+		add_filter( 'pre_http_request', $api_response, 10, 3 );
+		add_filter( 'woocommerce_logger_log_message', $log_listener );
+		add_filter( 'woocommerce_add_error', $notice_listener );
+		$_POST                   = [
+			'order_id'  => $order->get_id(),
+			'intent_id' => $intent_id,
+		];
+		$_REQUEST['_ajax_nonce'] = wp_create_nonce( 'wc_stripe_update_failed_order_nonce' );
+
+		ob_start();
+		try {
+			$this->mock_controller->update_failed_order_ajax();
+		} finally {
+			ob_end_clean();
+			remove_filter( 'pre_http_request', $api_response, 10 );
+			remove_filter( 'woocommerce_logger_log_message', $log_listener );
+			remove_filter( 'woocommerce_add_error', $notice_listener );
+			Ajax_Test_Helper::remove_hooks();
+			$_POST    = $original_post;
+			$_REQUEST = $original_request;
+		}
+
+		// The logger prefixes each entry with a request ID, so only the end of the entry is compared.
+		// WooCommerce runs the filter once per log handler, so the same entry can be captured more than once.
+		$logged_entries_with_expected_message = array_filter(
+			$logged,
+			function ( $logged_entry ) use ( $expected_log ) {
+				return str_ends_with( $logged_entry, 'Error when processing payment: ' . $expected_log );
+			}
+		);
+		$this->assertNotEmpty( $logged_entries_with_expected_message );
+		$this->assertContains( "We're not able to process this payment. Please try again later.", $notices );
+		$this->assertSame( 'failed', wc_get_order( $order->get_id() )->get_status() );
+	}
+
+	/**
+	 * Data provider for {@see test_update_failed_order_logs_the_stripe_error_message()}.
+	 *
+	 * @since x.x.x
+	 */
+	public function provide_failed_intents_with_error(): array {
+		$message = 'Your card was declined.';
+		$error   = [
+			'code'    => 'card_declined',
+			'message' => $message,
+		];
+
+		$error_without_message = [
+			'code'    => 'card_declined',
+			'message' => null,
+		];
+
+		$error_without_message_and_code = [
+			'type' => 'card_error',
+		];
+
+		return [
+			'payment intent with last_payment_error' => [ 10.0, 'payment_intent', 'last_payment_error', $error, $message ],
+			'payment intent with error'              => [ 10.0, 'payment_intent', 'error', $error, $message ],
+			'setup intent with last_setup_error'     => [ 0.0, 'setup_intent', 'last_setup_error', $error, $message ],
+			'setup intent with error'                => [ 0.0, 'setup_intent', 'error', $error, $message ],
+			'error without a message'                => [ 10.0, 'payment_intent', 'last_payment_error', $error_without_message, 'card_declined' ],
+			'error without a message and code'       => [ 10.0, 'payment_intent', 'last_payment_error', $error_without_message_and_code, 'no message' ],
+		];
+	}
+
+	/**
 	 * @since x.x.x
 	 * @dataProvider provide_unpaid_failed_order_requests
 	 * @param bool   $has_failed_charge Whether an earlier attempt produced a declined charge.
@@ -2148,16 +2264,20 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 	/**
 	 * A step after the charge can fail before the order is marked paid, while Stripe has already
 	 * taken the money. The handler must detect the captured payment, send the shopper to the
-	 * order-received page, leave the order unfailed, add a note for the merchant, and release the
-	 * lock on this exception path too.
+	 * order-received page, leave the order unfailed (even when an earlier attempt on the same order
+	 * had failed it), add a note for the merchant, and release the lock on this exception path too.
+	 *
+	 * @dataProvider provider_unpaid_order_statuses
+	 *
+	 * @param string $initial_status The order status before the payment is confirmed.
 	 */
-	public function test_update_order_status_ajax_treats_captured_intent_as_paid_when_order_unpaid() {
+	public function test_update_order_status_ajax_treats_captured_intent_as_paid_when_order_unpaid( string $initial_status ) {
 		Ajax_Test_Helper::init_hooks();
 
 		$order     = WC_Helper_Order::create_order();
 		$intent_id = 'pi_captured_order_unpaid';
 		$order->update_meta_data( '_stripe_intent_id', $intent_id );
-		$order->set_status( 'pending' );
+		$order->set_status( $initial_status );
 		$order->save();
 		$order_id = $order->get_id();
 
@@ -2242,6 +2362,13 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 		}
 	}
 
+
+	public function provider_unpaid_order_statuses() {
+		return [
+			'pending'                   => [ 'pending' ],
+			'failed by earlier attempt' => [ 'failed' ],
+		];
+	}
 	/**
 	 * Test that confirm_change_payment rejects requests from users who do not own the subscription.
 	 */

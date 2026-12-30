@@ -82,6 +82,14 @@ class WC_Stripe_Order_Helper {
 	private const META_STRIPE_CHECKOUT_SESSION_ID = '_stripe_checkout_session_id';
 
 	/**
+	 * Refund meta flag marking a refund that records the authorization a partial capture released.
+	 *
+	 * @since x.x.x
+	 * @var string
+	 */
+	private const META_STRIPE_RELEASED_AUTHORIZATION = '_stripe_released_authorization';
+
+	/**
 	 * Meta key for whether the payment method should be saved to the store after checkout session payment.
 	 *
 	 * @var string
@@ -560,6 +568,28 @@ class WC_Stripe_Order_Helper {
 		}
 
 		$refund->delete_meta_data( self::META_STRIPE_REFUND_ID );
+	}
+
+	/**
+	 * Flags a refund as the record of a partial capture's released authorization. Does not persist.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order_Refund $refund The refund to flag.
+	 * @return void
+	 */
+	public function mark_refund_as_released_authorization( WC_Order_Refund $refund ): void {
+		$refund->update_meta_data( self::META_STRIPE_RELEASED_AUTHORIZATION, 'yes' );
+	}
+
+	/**
+	 * Whether a refund records a partial capture's released authorization rather than returned money.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order_Refund $refund The refund to check.
+	 * @return bool
+	 */
+	public function is_released_authorization_refund( WC_Order_Refund $refund ): bool {
+		return 'yes' === $refund->get_meta( self::META_STRIPE_RELEASED_AUTHORIZATION );
 	}
 
 	/**
@@ -1270,6 +1300,65 @@ class WC_Stripe_Order_Helper {
 	public function is_order_payment_settled( WC_Order $order ): bool {
 		return $order->has_status( [ OrderStatus::PROCESSING, OrderStatus::COMPLETED, OrderStatus::ON_HOLD ] )
 			|| (bool) $this->get_stripe_upe_redirect_processed( $order );
+	}
+
+	/**
+	 * Records that Stripe took the payment but a step after the charge failed.
+	 *
+	 * A shopper who retries after a failed attempt pays on the same order, and WooCommerce keeps
+	 * it failed until the payment is recorded. Left failed, the order-received page reports a
+	 * decline and offers to pay again, and nothing that completes pending orders picks it up.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order $order The order Stripe took the payment for.
+	 */
+	public function record_failure_after_charge( WC_Order $order ): void {
+		// The error stays in the log only: it can hold Stripe data, and order notes are kept forever while logs expire.
+		$note = __( 'Stripe took the payment, but a step after the charge failed. The payment was not charged again. Please review this order, and see the Stripe logs (WooCommerce > Status > Logs) for details.', 'woocommerce-gateway-stripe' );
+
+		if ( $order->has_status( OrderStatus::FAILED ) ) {
+			// The caller's copy was loaded before the charge, and a webhook may have paid the order
+			// before the caller took the payment lock. Writing pending from that copy would undo it.
+			// Callers must hold the lock, so nothing can pay the order between this read and the write.
+			$order = $this->get_uncached_order( $order ) ?? $order;
+		}
+
+		if ( $order->has_status( OrderStatus::FAILED ) ) {
+			$order->update_status( OrderStatus::PENDING, $note );
+			$this->schedule_payment_status_check( $order );
+			return;
+		}
+
+		$order->add_order_note( $note );
+	}
+
+	/**
+	 * Asks the order reconciliation to complete the order from Stripe later.
+	 *
+	 * Pending orders get this check when the payment is submitted, but an order that was failed then
+	 * doesn't, and the webhook can hit the charge lock left by the failed attempt and give up.
+	 * Callers run inside an exception handler, so a scheduling failure is only logged.
+	 *
+	 * @since x.x.x
+	 * @param WC_Order $order The order moved back to pending.
+	 */
+	private function schedule_payment_status_check( WC_Order $order ): void {
+		$order_reconciliation = WC_Stripe::get_instance()->get_order_reconciliation();
+		if ( null === $order_reconciliation ) {
+			return;
+		}
+
+		try {
+			$order_reconciliation->schedule_order_check( $order );
+		} catch ( Throwable $e ) {
+			WC_Stripe_Logger::error(
+				'Could not schedule a Stripe payment status check.',
+				[
+					'order_id'      => $order->get_id(),
+					'error_message' => $e->getMessage(),
+				]
+			);
+		}
 	}
 
 	/**

@@ -814,7 +814,7 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		$logger         = $this->createMock( WC_Logger::class );
 		$logger->method( 'debug' )->willReturnCallback(
 			function ( $message, $context ) use ( &$logged_options ) {
-				if ( 'OAuth: Plugin settings updated' === $message ) {
+				if ( 1 === preg_match( '/\A[a-f0-9-]+-\d{4,} OAuth: Plugin settings updated\z/', $message ) ) {
 					$logged_options[] = $context['options'];
 				}
 			}
@@ -1093,7 +1093,7 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		$logger         = $this->createMock( WC_Logger::class );
 		$logger->method( 'debug' )->willReturnCallback(
 			static function ( $message, $context ) use ( &$logged_entries ) {
-				if ( 'OAuth: Refreshed account keys' === $message ) {
+				if ( 1 === preg_match( '/\A[a-f0-9-]+-\d{4,} OAuth: Refreshed account keys\z/', $message ) ) {
 					$logged_entries[] = $context;
 				}
 			}
@@ -1812,7 +1812,7 @@ class WC_Stripe_Connect_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 			array_filter(
 				$logged_errors,
 				function ( $entry ) {
-					return 'OAuth: Failed to configure webhooks after saving keys' === $entry[0];
+					return 1 === preg_match( '/\A[a-f0-9-]+-\d{4,} OAuth: Failed to configure webhooks after saving keys\z/', $entry[0] );
 				}
 			)
 		);
