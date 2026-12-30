@@ -80,7 +80,10 @@ class WC_Stripe_Upgrade_HTTP_Fake {
 				}
 				$response = $this->configurations[ $mode ];
 			} elseif ( 'GET' === $method && '/v1/webhook_endpoints' === $path ) {
-				$response = [ 'data' => array_values( $this->webhooks[ $mode ] ) ];
+				$response = [
+					'data'     => array_values( $this->webhooks[ $mode ] ),
+					'has_more' => false,
+				];
 			} elseif ( 'POST' === $method && '/v1/webhook_endpoints' === $path ) {
 				$id                             = 'we_' . $mode . '_new';
 				$response                       = array_merge(
@@ -96,6 +99,9 @@ class WC_Stripe_Upgrade_HTTP_Fake {
 				$id = basename( $path );
 				if ( 'GET' === $method ) {
 					$response = $this->webhooks[ $mode ][ $id ];
+				} elseif ( 'POST' === $method ) {
+					$this->webhooks[ $mode ][ $id ] = array_merge( $this->webhooks[ $mode ][ $id ], $body );
+					$response                       = $this->webhooks[ $mode ][ $id ];
 				} elseif ( 'DELETE' === $method ) {
 					unset( $this->webhooks[ $mode ][ $id ] );
 					$response = [

@@ -135,32 +135,16 @@ class WC_Stripe_Combined_Migrations_Upgrade_Test extends WP_UnitTestCase {
 		$expected['woocommerce_stripe_settings']['optimized_checkout_element'] = 'yes';
 		$expected['woocommerce_stripe_settings']['adaptive_pricing']           = 'yes';
 		$expected['woocommerce_stripe_settings']['link_button_locations']      = [ 'cart' ];
-		// charge.expired requires endpoint replacement in both Stripe modes.
+		// Existing endpoints need charge.expired without losing their signing secrets.
 		$writes = [];
 		foreach ( [ 'live', 'test' ] as $mode ) {
 			$prefix = 'live' === $mode ? '' : 'test_';
-			$expected['woocommerce_stripe_settings'][ $prefix . 'webhook_data' ]   = [
-				'id'             => 'we_' . $mode . '_new',
-				'url'            => WC_Stripe_Helper::get_webhook_url(),
-				'signing_secret' => 'whsec_' . $mode . '_new_fixture',
-			];
-			$expected['woocommerce_stripe_settings'][ $prefix . 'webhook_secret' ] = 'whsec_' . $mode . '_new_fixture';
+			unset( $expected['woocommerce_stripe_settings'][ $prefix . 'webhook_data' ]['secret'] );
 			$writes[] = [
 				'method' => 'POST',
-				'path'   => '/v1/webhook_endpoints',
-				'mode'   => $mode,
-				'body'   => [
-					'enabled_events' => WC_Stripe_Webhook_Settings::WEBHOOK_EVENTS,
-					'url'            => WC_Stripe_Helper::get_webhook_url(),
-					'api_version'    => WC_Stripe_API::STRIPE_API_VERSION,
-					'metadata'       => [ 'created_by' => 'woocommerce_gateway_stripe' ],
-				],
-			];
-			$writes[] = [
-				'method' => 'DELETE',
 				'path'   => '/v1/webhook_endpoints/we_' . $mode . '_old',
 				'mode'   => $mode,
-				'body'   => [],
+				'body'   => [ 'enabled_events' => WC_Stripe_Webhook_Settings::WEBHOOK_EVENTS ],
 			];
 		}
 
