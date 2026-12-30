@@ -412,21 +412,8 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker {
 
 		update_option( self::PENDING_ARCHIVES_OPTION, $pending, false );
 
-		// A removal dropped here would be lost for good: these products already
-		// left the feed query, so no later full sync can emit their delete rows.
-		// A full queue (e.g. a bulk trash) is therefore queued anyway and drained
-		// immediately instead of waiting out the batch delay.
-		$is_full = count( $pending ) >= self::MAX_PENDING_UPDATES;
-		if ( $is_full ) {
-			WC_Stripe_Logger::warning(
-				'Agentic Commerce: Pending archive threshold reached - flushing immediately',
-				[ 'pending_count' => count( $pending ) ]
-			);
-		}
-
 		if ( function_exists( 'as_has_scheduled_action' ) && ! as_has_scheduled_action( self::ARCHIVE_SCHEDULED_ACTION ) ) {
-			$delay = $is_full ? 0 : self::BATCH_DELAY_SECONDS;
-			as_schedule_single_action( time() + $delay, self::ARCHIVE_SCHEDULED_ACTION, [], 'wc-stripe' );
+			as_schedule_single_action( time() + self::BATCH_DELAY_SECONDS, self::ARCHIVE_SCHEDULED_ACTION, [], 'wc-stripe' );
 		}
 	}
 

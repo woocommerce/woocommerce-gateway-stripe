@@ -1006,18 +1006,12 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 	}
 
 	/**
-	 * Test that an archive queued past the MAX_PENDING_UPDATES threshold is kept
-	 * and drained immediately. A removal dropped at the cap would be lost for
-	 * good, because the full catalog sync cannot emit delete rows for products
-	 * that already left the feed query.
+	 * A removal dropped at the cap would be lost for good, because the full
+	 * catalog sync cannot emit delete rows for products that left its query.
 	 *
 	 * @return void
 	 */
-	public function test_track_product_archive_flushes_immediately_past_threshold() {
-		if ( ! function_exists( 'as_next_scheduled_action' ) ) {
-			$this->markTestSkipped( 'Action Scheduler not available.' );
-		}
-
+	public function test_track_product_archive_retains_removals_past_threshold() {
 		$max           = WC_Stripe_Agentic_Commerce_Inventory_Tracker::MAX_PENDING_UPDATES;
 		$extra_product = $this->create_simple_product_with_stock( 1 );
 		$product_id    = $extra_product->get_id();
@@ -1036,7 +1030,6 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 			++$i;
 		}
 		update_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, $pending );
-		as_unschedule_all_actions( WC_Stripe_Agentic_Commerce_Inventory_Tracker::ARCHIVE_SCHEDULED_ACTION );
 
 		$this->sut->track_product_archive( $extra_product );
 
@@ -1044,13 +1037,6 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 
 		$this->assertCount( $max + 1, $after );
 		$this->assertArrayHasKey( $product_id, $after );
-
-		// The full queue must drain now, not after the batch delay.
-		$scheduled = as_next_scheduled_action( WC_Stripe_Agentic_Commerce_Inventory_Tracker::ARCHIVE_SCHEDULED_ACTION );
-		$this->assertNotFalse( $scheduled );
-		$this->assertLessThanOrEqual( time(), $scheduled );
-
-		as_unschedule_all_actions( WC_Stripe_Agentic_Commerce_Inventory_Tracker::ARCHIVE_SCHEDULED_ACTION );
 	}
 
 	// -------------------------------------------------------------------------
