@@ -25,7 +25,8 @@
         "brianium/paratest": "^6.0",
         "nikic/php-parser": "^5.7",
         "woocommerce/qit-cli": "^1.1",
-        "automattic/jetpack-changelogger": "^7.0"
+        "automattic/jetpack-changelogger": "^7.0",
+        "woocommerce/php-stubs": "v2026.12.21.11"
     },
     "autoload": {
       "classmap": [
