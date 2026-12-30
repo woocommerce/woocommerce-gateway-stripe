@@ -90,9 +90,9 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker {
 		// $product->delete() calls, not through the WordPress admin UI.
 		add_action( 'before_delete_post', [ $this, 'maybe_track_product_archive' ] );
 		add_action( 'wp_trash_post', [ $this, 'maybe_track_product_archive' ] );
-		// One transition hook covers both directions: leaving `publish` queues a
-		// removal (the feed query stops selecting the product, so only a delete
-		// row can pull it off Stripe), entering `publish` cancels one. Untrash
+		// Products leaving the feed query need a queued removal; entering
+		// `publish` cancels one. Children of unpublished variable parents remain
+		// in the full feed, which handles their removals. Untrash
 		// restores to draft by default, so an unconditional `untrash_post`
 		// cancel would leave a draft product live on Stripe.
 		add_action( 'transition_post_status', [ $this, 'handle_status_transition' ], 10, 3 );
@@ -204,7 +204,7 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker {
 		}
 
 		$product = wc_get_product( $post->ID );
-		if ( ! $product ) {
+		if ( ! $product || $product->is_type( ProductType::VARIABLE ) ) {
 			return;
 		}
 

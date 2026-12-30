@@ -1315,7 +1315,7 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper implements ProductMapperInterfac
 		}
 
 		$parent_id = $product->get_parent_id();
-		return $parent_id > 0 && ProductStatus::PUBLISH !== get_post_status( $parent_id );
+		return $product->is_type( ProductType::VARIATION ) && $parent_id > 0 && ProductStatus::PUBLISH !== get_post_status( $parent_id );
 	}
 
 	/**

@@ -1511,6 +1511,8 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper_Test extends WP_UnitTestCase {
 			'draft'   => [ 'draft' ],
 			'private' => [ 'private' ],
 			'pending' => [ 'pending' ],
+			'future'  => [ 'future' ],
+			'trash'   => [ 'trash' ],
 		];
 	}
 
@@ -1524,11 +1526,16 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper_Test extends WP_UnitTestCase {
 	 */
 	public function test_should_sync_product_excludes_unpublished_product( string $status ) {
 		$product = WC_Helper_Product::create_simple_product();
+		if ( 'future' === $status ) {
+			$product->set_date_created( time() + DAY_IN_SECONDS );
+		}
 		$product->set_status( $status );
 		$product->save();
 
 		try {
 			$this->assertFalse( \WC_Stripe_Agentic_Commerce_Product_Mapper::should_sync_product( $product ) );
+			$row = ( new WC_Stripe_Agentic_Commerce_Product_Mapper() )->map_product( $product );
+			$this->assertSame( [ 'id', 'delete' ], array_keys( array_filter( $row, static fn( $value ) => null !== $value ) ) );
 		} finally {
 			$product->delete( true );
 		}
@@ -1539,21 +1546,22 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper_Test extends WP_UnitTestCase {
 	 * status stays `publish` — the feed query only checks the variation row, so
 	 * without this the variation would keep syncing with a dead `link`.
 	 *
+	 * @dataProvider provide_unpublished_statuses
+	 * @param string $status Parent status.
 	 * @return void
 	 */
-	public function test_should_sync_product_excludes_variation_of_unpublished_parent() {
+	public function test_should_sync_product_excludes_variation_of_unpublished_parent( string $status ) {
 		$parent    = WC_Helper_Product::create_variation_product();
 		$variation = wc_get_product( $parent->get_children()[0] );
 
 		try {
 			$this->assertTrue( \WC_Stripe_Agentic_Commerce_Product_Mapper::should_sync_product( $variation ) );
 
-			wp_update_post(
-				[
-					'ID'          => $parent->get_id(),
-					'post_status' => 'draft',
-				]
-			);
+			if ( 'future' === $status ) {
+				$parent->set_date_created( time() + DAY_IN_SECONDS );
+			}
+			$parent->set_status( $status );
+			$parent->save();
 			// Re-read so the variation's parent lookup sees the fresh status.
 			$variation = wc_get_product( $variation->get_id() );
 
@@ -1617,6 +1625,42 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper_Test extends WP_UnitTestCase {
 		} finally {
 			$product->delete( true );
 		}
+	}
+
+	/** A simple product's unrelated parent must not change its eligibility. */
+	public function test_simple_product_ignores_unpublished_parent(): void {
+		$parent  = self::factory()->post->create( [ 'post_status' => 'draft' ] );
+		$product = WC_Helper_Product::create_simple_product();
+		$product->set_parent_id( $parent );
+		$product->save();
+		$this->assertTrue( WC_Stripe_Agentic_Commerce_Product_Mapper::should_sync_product( $product ) );
+	}
+
+	/**
+	 * Deliberate public overrides can still expose unpublished catalog data.
+	 *
+	 * @dataProvider provide_publication_override_hooks
+	 * @param string $hook Public filter name.
+	 */
+	public function test_publication_filter_override( string $hook ): void {
+		$product = WC_Helper_Product::create_simple_product();
+		$product->set_status( 'draft' );
+		$product->save();
+		if ( 'woocommerce_agentic_commerce_should_sync_product' === $hook ) {
+			$this->setExpectedDeprecated( $hook );
+		}
+		add_filter( $hook, '__return_true' );
+		try {
+			$row = ( new WC_Stripe_Agentic_Commerce_Product_Mapper() )->map_product( $product );
+			$this->assertNull( $row['delete'] );
+			$this->assertSame( $product->get_name(), $row['title'] );
+		} finally {
+			remove_filter( $hook, '__return_true' );
+		}
+	}
+
+	public function provide_publication_override_hooks(): array {
+		return [ [ 'wc_stripe_agentic_commerce_should_sync_product' ], [ 'woocommerce_agentic_commerce_should_sync_product' ] ];
 	}
 
 	/**

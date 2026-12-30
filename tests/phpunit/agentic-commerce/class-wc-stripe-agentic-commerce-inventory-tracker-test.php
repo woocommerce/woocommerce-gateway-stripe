@@ -1788,4 +1788,50 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 		$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
 		$this->assertEquals( 'ARCHIVE-SKU-1', $pending[ $product->get_id() ]['id'] );
 	}
+
+	/**
+	 * Variable status changes use full-feed removals, avoiding stale child archives.
+	 *
+	 * @dataProvider provide_parent_restore_paths
+	 * @param bool $trash Use trash/restore instead of draft/republish.
+	 * @param bool $override Explicitly include children of an unpublished parent.
+	 */
+	public function test_parent_republish_preserves_child_eligibility( bool $trash, bool $override ): void {
+		$parent   = WC_Helper_Product::create_variation_product();
+		$children = $parent->get_children();
+		$disabled = wc_get_product( $children[0] );
+		$disabled->set_status( 'private' );
+		$disabled->save();
+		$this->complete_onboarding();
+		$this->sut->register_hooks();
+		if ( $override ) {
+			add_filter( 'wc_stripe_agentic_commerce_should_sync_product', '__return_true' );
+		}
+		try {
+			if ( $trash ) {
+				wp_trash_post( $parent->get_id() );
+				wp_untrash_post( $parent->get_id() );
+			} else {
+				$parent->set_status( 'draft' );
+				$parent->save();
+				$this->assertEmpty( get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION ) );
+				$row = ( new WC_Stripe_Agentic_Commerce_Product_Mapper() )->map_product( wc_get_product( $children[1] ) );
+				$this->assertSame( ! $override, WC_Stripe_Agentic_Commerce_Product_Mapper::is_delete_row( $row ) );
+			}
+			$parent = wc_get_product( $parent->get_id() );
+			$parent->set_status( 'publish' );
+			$parent->save();
+			$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
+			$this->assertArrayNotHasKey( $children[1], $pending );
+			if ( $trash ) {
+				$this->assertArrayHasKey( $children[0], $pending );
+			}
+		} finally {
+			remove_filter( 'wc_stripe_agentic_commerce_should_sync_product', '__return_true' );
+		}
+	}
+
+	public function provide_parent_restore_paths(): array {
+		return [ [ false, false ], [ false, true ], [ true, false ] ];
+	}
 }
