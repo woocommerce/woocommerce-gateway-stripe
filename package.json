@@ -53,7 +53,7 @@
     "@wordpress/url": "^3.2.1",
     "allure-playwright": "3.7.1",
     "archiver": "^5.0.0",
-    "axios": "^1.20.0",
+    "axios": "^1.23.0",
     "clean-css-cli": "^4.1.10",
     "clsx": "2.1.1",
     "colors": "^1.4.0",

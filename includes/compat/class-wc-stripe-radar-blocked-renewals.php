@@ -98,7 +98,7 @@ final class WC_Stripe_Radar_Blocked_Renewals {
 			return null;
 		}
 
-		$renewal_order = $subscription->get_last_order( 'all', 'renewal' );
+		$renewal_order = $subscription->get_last_order( 'all', [ 'renewal' ] );
 		if ( ! $renewal_order instanceof WC_Order || ! $renewal_order->has_status( [ OrderStatus::FAILED, OrderStatus::PENDING ] ) ) {
 			return null;
 		}
