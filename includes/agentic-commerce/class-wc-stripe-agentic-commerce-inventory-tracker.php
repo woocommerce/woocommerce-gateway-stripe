@@ -723,6 +723,8 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker {
 			}
 
 			$result = $delivery->deliver( $feed );
+			// A republished catalog may match the old hash despite this removal.
+			delete_option( WC_Stripe_Agentic_Commerce_Integration::LAST_UPLOAD_OPTION );
 
 			WC_Stripe_Logger::info(
 				'Agentic Commerce: Archive feed uploaded',

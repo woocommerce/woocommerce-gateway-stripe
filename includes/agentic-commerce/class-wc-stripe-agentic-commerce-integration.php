@@ -130,10 +130,11 @@ class WC_Stripe_Agentic_Commerce_Integration implements IntegrationInterface {
 	 * Files API upload when the regenerated catalog is byte-identical to the
 	 * previously uploaded one.
 	 *
+	 * @internal Shared with archive delivery to invalidate a changed catalog.
 	 * @var string
 	 * @since 10.8.0
 	 */
-	private const LAST_UPLOAD_OPTION = 'wc_stripe_agentic_commerce_last_feed_upload';
+	public const LAST_UPLOAD_OPTION = 'wc_stripe_agentic_commerce_last_feed_upload';
 
 	/**
 	 * Maximum age (in seconds) before a cached feed upload is considered stale

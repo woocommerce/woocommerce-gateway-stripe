@@ -12,9 +12,7 @@
  */
 class WC_Stripe_Agentic_Commerce_Integration_Test extends WP_UnitTestCase {
 	/**
-	 * Resolved value of the private LAST_UPLOAD_OPTION constant on the integration
-	 * class, cached so tests can read/write the dedup record without exposing the
-	 * constant publicly just for test access.
+	 * Option key used to inspect the integration's last successful feed upload.
 	 *
 	 * @var string
 	 */
@@ -2057,5 +2055,148 @@ class WC_Stripe_Agentic_Commerce_Integration_Test extends WP_UnitTestCase {
 		$stored = get_option( \WC_Stripe_Agentic_Commerce_Integration::SYNC_HISTORY_OPTION, [] );
 
 		$this->assertSame( 'failed', $stored[0]['status'] );
+	}
+
+	/**
+	 * @dataProvider provide_withdrawal_reasons
+	 * @param string $reason Withdrawal reason.
+	 */
+	public function test_uploaded_catalog_withdrawal_and_reinclusion( string $reason ): void {
+		update_option( WC_Stripe_Feature_Flags::AGENTIC_COMMERCE_FEATURE_FLAG_NAME, 'yes' );
+		update_option( WC_Stripe_Agentic_Commerce_Integration::ENABLED_OPTION, 'yes' );
+		update_option( WC_Stripe_Agentic_Commerce_Integration::WEBHOOK_SECRET_OPTION, 'whsec_test' );
+		$settings                    = WC_Stripe_Helper::get_stripe_settings();
+		$settings['testmode']        = 'yes';
+		$settings['test_secret_key'] = 'sk_test_fake';
+		update_option( 'woocommerce_stripe_settings', $settings );
+		WC_Stripe_API::set_secret_key( 'sk_test_fake' );
+
+		$category = wp_insert_term( 'Removal category', 'product_cat' );
+		$product  = WC_Helper_Product::create_simple_product();
+		$product->set_category_ids( [ $category['term_id'] ] );
+		$product->set_sku( 'removal-product' );
+		$product->save();
+		$scope   = static function ( $args ) use ( $product ) {
+			$args['include'] = [ $product->get_id() ];
+			return $args;
+		};
+		$uploads = [];
+		$upload  = static function ( $pre, $path ) use ( &$uploads ) {
+			$handle  = fopen( $path, 'r' );
+			$headers = fgetcsv( $handle );
+			$rows    = [];
+			while ( false !== ( $row = fgetcsv( $handle ) ) ) {
+				$rows[] = array_combine( $headers, $row );
+			}
+			fclose( $handle );
+			$uploads[] = $rows;
+			return [ 'id' => 'file_removal' ];
+		};
+		$import  = static fn() => [
+			'id'     => 'impset_removal',
+			'status' => 'succeeded',
+		];
+		add_filter( 'wc_stripe_agentic_commerce_product_query_args', $scope );
+		add_filter( 'wc_stripe_agentic_commerce_files_api_pre_request', $upload, 10, 2 );
+		add_filter( 'wc_stripe_agentic_commerce_import_set_pre_request', $import );
+
+		if ( 'unpublished' === $reason ) {
+			$tracker = new WC_Stripe_Agentic_Commerce_Inventory_Tracker();
+			add_action( 'transition_post_status', [ $tracker, 'handle_status_transition' ], 10, 3 );
+		}
+
+		try {
+			$integration = new WC_Stripe_Agentic_Commerce_Integration();
+			$this->assertTrue( $integration->sync_feed(), wp_json_encode( $integration->get_feed_validator()->get_collected_errors() ) );
+			$this->assertSame( 'removal-product', $uploads[0][0]['id'] );
+			$this->assertSame( '', $uploads[0][0]['delete'] );
+
+			if ( 'hidden' === $reason ) {
+				$product->set_catalog_visibility( 'hidden' );
+				$product->save();
+			} elseif ( 'unpublished' === $reason ) {
+				$product->set_status( 'draft' );
+				$product->save();
+			} elseif ( 'password' === $reason ) {
+				wp_update_post(
+					[
+						'ID'            => $product->get_id(),
+						'post_password' => 'secret',
+					]
+				);
+			} elseif ( 'excluded' === $reason ) {
+				$exclusion = new WC_Stripe_Agentic_Commerce_Product_Exclusion();
+				add_filter( 'wc_stripe_agentic_commerce_should_sync_product', [ $exclusion, 'filter_should_sync_product' ], 10, 2 );
+				update_post_meta( $product->get_id(), '_wc_stripe_agentic_commerce_exclude', 'yes' );
+			} else {
+				add_filter( 'wc_stripe_agentic_commerce_should_sync_product', '__return_false' );
+			}
+
+			if ( isset( $tracker ) ) {
+				$this->assertFalse( $integration->sync_feed() );
+				$this->assertCount( 1, $uploads );
+				$this->assertNotEmpty( get_option( $this->last_upload_option ) );
+				$tracker->sync_archives();
+				$this->assertFalse( get_option( $this->last_upload_option ) );
+			} else {
+				$this->assertTrue( $integration->sync_feed() );
+			}
+			$this->assertCount( 1, $uploads[1] );
+			$this->assertSame(
+				[
+					'id'     => 'removal-product',
+					'delete' => 'true',
+				],
+				array_filter( $uploads[1][0], static fn( $value ) => '' !== $value )
+			);
+			if ( ! isset( $tracker ) ) {
+				$last = WC_Stripe_Agentic_Commerce_Integration::get_last_sync();
+				$this->assertSame( 0, $last['products'] );
+				$this->assertSame( 0, $last['skipped_products'] );
+
+				update_option( WC_Stripe_Agentic_Commerce_Integration::ENABLED_OPTION, 'no' );
+				$integration->push_final_checkout_disabled_feed();
+				$this->assertSame( 'true', $uploads[2][0]['delete'] );
+				update_option( WC_Stripe_Agentic_Commerce_Integration::ENABLED_OPTION, 'yes' );
+			}
+
+			remove_filter( 'wc_stripe_agentic_commerce_should_sync_product', '__return_false' );
+			delete_post_meta( $product->get_id(), '_wc_stripe_agentic_commerce_exclude' );
+			wp_update_post(
+				[
+					'ID'            => $product->get_id(),
+					'post_password' => '',
+				]
+			);
+			$product = wc_get_product( $product->get_id() );
+			$product->set_catalog_visibility( 'visible' );
+			$product->set_status( 'publish' );
+			$product->save();
+			$this->assertTrue( $integration->sync_feed() );
+			$this->assertSame( $uploads[0], end( $uploads ) );
+		} finally {
+			if ( isset( $tracker ) ) {
+				remove_action( 'transition_post_status', [ $tracker, 'handle_status_transition' ] );
+				delete_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION );
+			}
+			remove_filter( 'wc_stripe_agentic_commerce_product_query_args', $scope );
+			remove_filter( 'wc_stripe_agentic_commerce_files_api_pre_request', $upload );
+			remove_filter( 'wc_stripe_agentic_commerce_import_set_pre_request', $import );
+			remove_filter( 'wc_stripe_agentic_commerce_should_sync_product', '__return_false' );
+			if ( isset( $exclusion ) ) {
+				remove_filter( 'wc_stripe_agentic_commerce_should_sync_product', [ $exclusion, 'filter_should_sync_product' ] );
+			}
+			$product->delete( true );
+			wp_delete_term( $category['term_id'], 'product_cat' );
+			delete_option( WC_Stripe_Feature_Flags::AGENTIC_COMMERCE_FEATURE_FLAG_NAME );
+			delete_option( WC_Stripe_Agentic_Commerce_Integration::ENABLED_OPTION );
+			delete_option( WC_Stripe_Agentic_Commerce_Integration::WEBHOOK_SECRET_OPTION );
+			delete_option( 'woocommerce_stripe_settings' );
+			WC_Stripe_API::set_secret_key( '' );
+		}
+	}
+
+	public function provide_withdrawal_reasons(): array {
+		return [ [ 'hidden' ], [ 'password' ], [ 'excluded' ], [ 'filter' ], [ 'unpublished' ] ];
 	}
 }
