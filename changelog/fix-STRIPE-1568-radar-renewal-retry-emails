@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Send the renewal invoice instead of a retry notice when Stripe Radar blocks a subscription renewal

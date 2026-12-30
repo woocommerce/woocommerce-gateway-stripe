@@ -48,6 +48,7 @@ const TestModeCheckbox = () => {
 		<>
 			<h4>{ __( 'Test mode', 'woocommerce-gateway-stripe' ) }</h4>
 			<CheckboxControl
+				__nextHasNoMarginBottom
 				checked={ isTestModeEnabled }
 				disabled={ isLocked }
 				onChange={ handleCheckboxChange }

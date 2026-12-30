@@ -1,0 +1,4 @@
+Significance: patch
+Type: dev
+
+Add a release review skill that checks a release branch for critical defects before it ships

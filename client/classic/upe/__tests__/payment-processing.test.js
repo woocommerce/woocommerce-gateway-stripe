@@ -204,6 +204,10 @@ const setNativeCheckoutSessionData = ( overrides = {} ) => {
 	} );
 };
 
+// actions.validateElements() as it resolves when the Payment Element's fields are complete.
+const mockPassingValidateElements = () =>
+	jest.fn().mockResolvedValue( { type: 'success' } );
+
 const createMockElements = () => {
 	const checkoutActions = {
 		runServerUpdate: jest.fn( async ( userFunction ) => {
@@ -213,6 +217,7 @@ const createMockElements = () => {
 				session: { id: MOCK_AP_CHECKOUT_SESSION_ID },
 			};
 		} ),
+		validateElements: mockPassingValidateElements(),
 		getSession: jest.fn( () => Promise.resolve( {} ) ),
 		confirm: jest.fn( () => Promise.resolve( {} ) ),
 	};
@@ -957,6 +962,7 @@ describe( 'payment-processing', () => {
 				const orderReceivedUrl =
 					'https://shop.com/checkout/order-received/123/';
 				const mockActions = {
+					validateElements: mockPassingValidateElements(),
 					getSession: jest.fn().mockResolvedValue( {} ),
 					confirm: jest.fn().mockResolvedValue( {
 						session: { id: 'cs_session_xyz' },
@@ -1004,6 +1010,7 @@ describe( 'payment-processing', () => {
 				const orderReceivedUrl =
 					'https://shop.com/checkout/order-received/123/';
 				const mockActions = {
+					validateElements: mockPassingValidateElements(),
 					getSession: jest.fn().mockResolvedValue( {} ),
 					confirm: jest.fn(),
 				};
@@ -1033,6 +1040,7 @@ describe( 'payment-processing', () => {
 				const relativeRedirect =
 					'/checkout/order-received/123/?key=abc';
 				const mockActions = {
+					validateElements: mockPassingValidateElements(),
 					getSession: jest.fn().mockResolvedValue( {} ),
 					confirm: jest.fn().mockResolvedValue( {
 						session: { id: 'cs_session_xyz' },
@@ -1066,6 +1074,7 @@ describe( 'payment-processing', () => {
 				const orderReceivedUrl =
 					'https://shop.com/checkout/order-received/123/';
 				const mockActions = {
+					validateElements: mockPassingValidateElements(),
 					getSession: jest.fn().mockResolvedValue( {} ),
 					confirm: jest.fn().mockResolvedValue( {
 						session: { id: 'cs_session_xyz' },
@@ -1105,6 +1114,7 @@ describe( 'payment-processing', () => {
 				const orderReceivedUrl =
 					'https://shop.com/checkout/order-received/123/';
 				const mockActions = {
+					validateElements: mockPassingValidateElements(),
 					getSession: jest.fn().mockResolvedValue( {} ),
 					confirm: jest.fn().mockResolvedValue( {
 						session: { id: 'cs_session_xyz' },
@@ -1170,6 +1180,7 @@ describe( 'payment-processing', () => {
 			it( 'unblocks form and shows messages when checkout AJAX returns a failure result', async () => {
 				const mockActions = {
 					confirm: jest.fn(),
+					validateElements: mockPassingValidateElements(),
 					getSession: jest.fn().mockResolvedValue( {} ),
 				};
 				const checkoutElements = createMockElements();
@@ -1219,6 +1230,81 @@ describe( 'payment-processing', () => {
 					stripeUtils.appendCheckoutSessionIdToForm
 				).not.toHaveBeenCalled();
 				expect( form.trigger ).not.toHaveBeenCalledWith( 'submit' );
+			} );
+
+			it( 'validates the Payment Element before creating the order', async () => {
+				const steps = [];
+				const mockActions = {
+					validateElements: jest.fn( async () => {
+						steps.push( 'validate' );
+						return { type: 'success' };
+					} ),
+					getSession: jest.fn().mockResolvedValue( {} ),
+					confirm: jest.fn( async () => {
+						steps.push( 'confirm' );
+						return {};
+					} ),
+				};
+				const checkoutElements = createMockElements();
+				const api = createMockApi( checkoutElements );
+				mockJQueryAjax.mockImplementationOnce( async () => {
+					steps.push( 'create order' );
+					return {
+						result: 'success',
+						redirect:
+							'https://shop.com/checkout/order-received/123/',
+					};
+				} );
+
+				await mountAndConfigureForProcess( api, checkoutElements, {
+					type: 'success',
+					actions: mockActions,
+				} );
+
+				paymentProcessing.processPayment(
+					api,
+					createMockForm(),
+					'card'
+				);
+				await flushPromises();
+
+				expect( steps ).toEqual( [
+					'validate',
+					'create order',
+					'confirm',
+				] );
+			} );
+
+			it( 'does not create the order when the Payment Element is invalid', async () => {
+				const mockActions = {
+					validateElements: jest.fn().mockResolvedValue( {
+						type: 'error',
+						error: { message: 'One or more inputs are invalid.' },
+					} ),
+					getSession: jest.fn().mockResolvedValue( {} ),
+					confirm: jest.fn(),
+				};
+				const checkoutElements = createMockElements();
+				const api = createMockApi( checkoutElements );
+
+				await mountAndConfigureForProcess( api, checkoutElements, {
+					type: 'success',
+					actions: mockActions,
+				} );
+
+				const form = createMockForm();
+				paymentProcessing.processPayment( api, form, 'card' );
+				await flushPromises();
+
+				expect( mockJQueryAjax ).not.toHaveBeenCalled();
+				expect(
+					stripeUtils.appendCheckoutSessionIdToForm
+				).not.toHaveBeenCalled();
+				expect( mockActions.confirm ).not.toHaveBeenCalled();
+				expect( stripeUtils.showErrorCheckout ).toHaveBeenCalledWith(
+					'Your payment information is incomplete.'
+				);
+				expect( form.unblock ).toHaveBeenCalled();
 			} );
 
 			it( 'falls back to standard payment flow when session ID is missing from mount', async () => {
@@ -1273,6 +1359,7 @@ describe( 'payment-processing', () => {
 
 			it( 'shows error when actions.confirm resolves to an error object', async () => {
 				const mockActions = {
+					validateElements: mockPassingValidateElements(),
 					getSession: jest.fn().mockResolvedValue( {} ),
 					confirm: jest.fn().mockResolvedValue( {
 						type: 'error',
@@ -1307,6 +1394,7 @@ describe( 'payment-processing', () => {
 					'https://shop.com/order-received/1/?key=abc&wc_stripe_duplicate_prevented=1';
 				getAlreadyPaidOrderUrl.mockResolvedValueOnce( alreadyPaidUrl );
 				const mockActions = {
+					validateElements: mockPassingValidateElements(),
 					getSession: jest.fn().mockResolvedValue( {} ),
 					confirm: jest.fn().mockResolvedValue( {
 						type: 'error',
@@ -1339,8 +1427,9 @@ describe( 'payment-processing', () => {
 				expect( stripeUtils.showErrorCheckout ).not.toHaveBeenCalled();
 			} );
 
-			it( 'does not call validateElements or appendPaymentMethodIdToForm', async () => {
+			it( 'does not run the standard elements.submit() validation or appendPaymentMethodIdToForm', async () => {
 				const mockActions = {
+					validateElements: mockPassingValidateElements(),
 					getSession: jest.fn().mockResolvedValue( {} ),
 					confirm: jest.fn().mockResolvedValue( {
 						session: { id: 'cs_session_xyz' },
@@ -1363,9 +1452,8 @@ describe( 'payment-processing', () => {
 				paymentProcessing.processPayment( api, form, 'card' );
 				await flushPromises();
 
-				// validateElements calls elements.submit() – must NOT happen.
+				// The standard (non-session) flow must not run.
 				expect( checkoutElements.submit ).not.toHaveBeenCalled();
-				// Legacy flow must not run.
 				expect(
 					stripeUtils.appendPaymentMethodIdToForm
 				).not.toHaveBeenCalled();
@@ -1834,6 +1922,7 @@ describe( 'payment-processing', () => {
 				navigateTo.mockClear();
 
 				const mockActions = {
+					validateElements: mockPassingValidateElements(),
 					getSession: jest.fn().mockResolvedValue( {} ),
 					confirm: jest
 						.fn()

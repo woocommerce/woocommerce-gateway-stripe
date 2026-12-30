@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Keep a pending order pending and check it again later, instead of placing it on hold, when order reconciliation finds another request recording the same Stripe charge

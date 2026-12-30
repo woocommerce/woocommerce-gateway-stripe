@@ -35,10 +35,14 @@ Stripe is available for store owners and merchants in [46 countries worldwide](h
 
 The following items note specific versions that include important changes, features, or deprecations.
 
+* 11.4.0
+   - The WC_Stripe_Option_Lock class no longer allows custom locks from outside the plugin to be specified, only allowlisted locks are supported
+   - Stripe log messages now start with a request ID and entry number - custom log parsers or filters that match the start of a message might need updating
 * 11.3.0
    - Orders placed on hold due to a dispute no longer send a failed order email - can be re-enabled via the wc_stripe_send_failed_order_email_for_dispute filter
    - Orders that are already in a failed status no longer send a failed order email when the order status is updated and stays failed
    - The wc_stripe_express_checkout_normalize_address filter also runs when express checkout looks up shipping rates, which includes only the shipping address, redacted by the wallet, so it may not contain street lines and may contain a truncated postcode
+   - Stock can be held for up to 10 days while an ACH Direct Debit order waits for microdeposit verification - the hold time can be changed via the wc_stripe_ach_microdeposit_stock_hold_minutes filter
 * 11.2.0
    - Express checkout buttons now use the same size across payment methods and locations
 * 11.1.0

@@ -76,6 +76,7 @@ const PaymentMethodCheckbox = ( {
 				</Tooltip>
 			) : (
 				<StyledCheckbox
+					__nextHasNoMarginBottom
 					label={ <VisuallyHidden>{ label }</VisuallyHidden> }
 					onChange={ handleCheckboxChange }
 					checked={ checked }

@@ -13,11 +13,8 @@ import {
 import ExpressCheckoutPreview from 'wcstripe/settings/express-checkout-preview';
 import ExpressCheckoutButtonPreview from 'wcstripe/entrypoints/express-checkout-settings/express-checkout-button-preview';
 
-const realPathToA11yModule =
-	'@wordpress/components/node_modules/@wordpress/a11y';
-
-jest.mock( realPathToA11yModule, () => ( {
-	...jest.requireActual( realPathToA11yModule ),
+jest.mock( '@wordpress/a11y', () => ( {
+	...jest.requireActual( '@wordpress/a11y' ),
 	speak: jest.fn(),
 } ) );
 jest.mock( 'wcstripe/data', () => ( {

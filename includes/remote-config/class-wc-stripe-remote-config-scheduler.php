@@ -290,6 +290,11 @@ class WC_Stripe_Remote_Config_Scheduler {
 	 * @param mixed $value     New value of the settings option.
 	 */
 	public static function maybe_sync_on_connection_change( $old_value, $value ): void {
+		// The daily sync still applies when only the same account's short-lived token changed.
+		if ( WC_Stripe_Connect::is_refreshing_connection() ) {
+			return;
+		}
+
 		if ( ! function_exists( 'as_enqueue_async_action' ) ) {
 			return;
 		}

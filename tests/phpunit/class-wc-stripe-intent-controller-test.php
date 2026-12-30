@@ -293,6 +293,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 		}
 
 		$this->assertSame( $expected_success, $response['success'] );
+		$this->assertSame( $expected_success ? [ 'pi_authorized' ] : [], $session->get( 'wc_stripe_created_payment_intent_ids', [] ) );
 
 		if ( $expected_success ) {
 			$this->assertSame( 'pi_authorized', $response['data']['id'] );
@@ -1512,6 +1513,122 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * The Stripe error message of a failed intent is written to the log, and the shopper gets a notice.
+	 *
+	 * @since x.x.x
+	 * @dataProvider provide_failed_intents_with_error
+	 *
+	 * @param float  $order_total  Order total; 0 makes the handler retrieve a setup intent.
+	 * @param string $object       Stripe object type of the intent.
+	 * @param string $error_field  Field that carries the error on that object.
+	 * @param array  $error        The error Stripe returns in that field.
+	 * @param string $expected_log Text expected after the log line's prefix.
+	 */
+	public function test_update_failed_order_logs_the_stripe_error_message( float $order_total, string $object, string $error_field, array $error, string $expected_log ): void {
+		wp_set_current_user( 0 );
+		Ajax_Test_Helper::init_hooks();
+		$original_post    = $_POST;
+		$original_request = $_REQUEST;
+		$order            = WC_Helper_Order::create_order( 0 );
+		$intent_id        = 'payment_intent' === $object ? 'pi_declined' : 'seti_declined';
+		$order->set_payment_method( 'stripe' );
+		$order->set_total( $order_total );
+		$order->update_meta_data( '_stripe_intent_id', $intent_id );
+		$order->save();
+
+		$intent          = [
+			'id'         => $intent_id,
+			'object'     => $object,
+			'status'     => 'requires_payment_method',
+			$error_field => $error,
+		];
+		$api_response    = function ( $preempt, $args, $url ) use ( $intent, $intent_id ) {
+			if ( false === strpos( $url, '/' . $intent_id ) ) {
+				return $preempt;
+			}
+			return [
+				'response' => [ 'code' => 200 ],
+				'headers'  => [],
+				'body'     => wp_json_encode( $intent ),
+			];
+		};
+		$logged          = [];
+		$log_listener    = function ( $message ) use ( &$logged ) {
+			$logged[] = $message;
+			return $message;
+		};
+		$notices         = [];
+		$notice_listener = function ( $message ) use ( &$notices ) {
+			$notices[] = $message;
+			return $message;
+		};
+		add_filter( 'pre_http_request', $api_response, 10, 3 );
+		add_filter( 'woocommerce_logger_log_message', $log_listener );
+		add_filter( 'woocommerce_add_error', $notice_listener );
+		$_POST                   = [
+			'order_id'  => $order->get_id(),
+			'intent_id' => $intent_id,
+		];
+		$_REQUEST['_ajax_nonce'] = wp_create_nonce( 'wc_stripe_update_failed_order_nonce' );
+
+		ob_start();
+		try {
+			$this->mock_controller->update_failed_order_ajax();
+		} finally {
+			ob_end_clean();
+			remove_filter( 'pre_http_request', $api_response, 10 );
+			remove_filter( 'woocommerce_logger_log_message', $log_listener );
+			remove_filter( 'woocommerce_add_error', $notice_listener );
+			Ajax_Test_Helper::remove_hooks();
+			$_POST    = $original_post;
+			$_REQUEST = $original_request;
+		}
+
+		// The logger prefixes each entry with a request ID, so only the end of the entry is compared.
+		// WooCommerce runs the filter once per log handler, so the same entry can be captured more than once.
+		$logged_entries_with_expected_message = array_filter(
+			$logged,
+			function ( $logged_entry ) use ( $expected_log ) {
+				return str_ends_with( $logged_entry, 'Error when processing payment: ' . $expected_log );
+			}
+		);
+		$this->assertNotEmpty( $logged_entries_with_expected_message );
+		$this->assertContains( "We're not able to process this payment. Please try again later.", $notices );
+		$this->assertSame( 'failed', wc_get_order( $order->get_id() )->get_status() );
+	}
+
+	/**
+	 * Data provider for {@see test_update_failed_order_logs_the_stripe_error_message()}.
+	 *
+	 * @since x.x.x
+	 */
+	public function provide_failed_intents_with_error(): array {
+		$message = 'Your card was declined.';
+		$error   = [
+			'code'    => 'card_declined',
+			'message' => $message,
+		];
+
+		$error_without_message = [
+			'code'    => 'card_declined',
+			'message' => null,
+		];
+
+		$error_without_message_and_code = [
+			'type' => 'card_error',
+		];
+
+		return [
+			'payment intent with last_payment_error' => [ 10.0, 'payment_intent', 'last_payment_error', $error, $message ],
+			'payment intent with error'              => [ 10.0, 'payment_intent', 'error', $error, $message ],
+			'setup intent with last_setup_error'     => [ 0.0, 'setup_intent', 'last_setup_error', $error, $message ],
+			'setup intent with error'                => [ 0.0, 'setup_intent', 'error', $error, $message ],
+			'error without a message'                => [ 10.0, 'payment_intent', 'last_payment_error', $error_without_message, 'card_declined' ],
+			'error without a message and code'       => [ 10.0, 'payment_intent', 'last_payment_error', $error_without_message_and_code, 'no message' ],
+		];
+	}
+
+	/**
 	 * @since x.x.x
 	 * @dataProvider provide_unpaid_failed_order_requests
 	 * @param bool   $has_failed_charge Whether an earlier attempt produced a declined charge.
@@ -1960,10 +2077,10 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 		$order->save();
 		$order_id = $order->get_id();
 
-		$order_helper = WC_Stripe_Order_Helper::get_instance();
-
 		// Simulate the concurrent request already holding the lock.
-		$this->assertFalse( $order_helper->lock_order_payment( $order ) );
+		$lock_name   = 'wc_stripe_order_payment_lock_' . $order_id;
+		$other_owner = WC_Stripe_Option_Lock::acquire( $lock_name, 300 );
+		$this->assertNotNull( $other_owner );
 
 		$gateway = $this->getMockBuilder( 'WC_Stripe_UPE_Payment_Gateway' )
 			->disableOriginalConstructor()
@@ -1988,8 +2105,9 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 		$this->assertArrayHasKey( 'return_url', $response['data'] );
 
 		// The winner's lock must survive this losing request.
-		$this->assertNotEmpty( $order_helper->get_order_existing_payment_lock( wc_get_order( $order_id ) ) );
+		$this->assertNull( WC_Stripe_Option_Lock::acquire( $lock_name, 300 ) );
 
+		WC_Stripe_Option_Lock::release( $lock_name, $other_owner );
 		Ajax_Test_Helper::remove_hooks();
 	}
 
@@ -2146,16 +2264,20 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 	/**
 	 * A step after the charge can fail before the order is marked paid, while Stripe has already
 	 * taken the money. The handler must detect the captured payment, send the shopper to the
-	 * order-received page, leave the order unfailed, add a note for the merchant, and release the
-	 * lock on this exception path too.
+	 * order-received page, leave the order unfailed (even when an earlier attempt on the same order
+	 * had failed it), add a note for the merchant, and release the lock on this exception path too.
+	 *
+	 * @dataProvider provider_unpaid_order_statuses
+	 *
+	 * @param string $initial_status The order status before the payment is confirmed.
 	 */
-	public function test_update_order_status_ajax_treats_captured_intent_as_paid_when_order_unpaid() {
+	public function test_update_order_status_ajax_treats_captured_intent_as_paid_when_order_unpaid( string $initial_status ) {
 		Ajax_Test_Helper::init_hooks();
 
 		$order     = WC_Helper_Order::create_order();
 		$intent_id = 'pi_captured_order_unpaid';
 		$order->update_meta_data( '_stripe_intent_id', $intent_id );
-		$order->set_status( 'pending' );
+		$order->set_status( $initial_status );
 		$order->save();
 		$order_id = $order->get_id();
 
@@ -2240,6 +2362,13 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 		}
 	}
 
+
+	public function provider_unpaid_order_statuses() {
+		return [
+			'pending'                   => [ 'pending' ],
+			'failed by earlier attempt' => [ 'failed' ],
+		];
+	}
 	/**
 	 * Test that confirm_change_payment rejects requests from users who do not own the subscription.
 	 */
@@ -2571,6 +2700,75 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * A retry with a new intent whose amount went stale (the total changed after it was created) replaces the stored
+	 * intent only when this shopper's session created the new one.
+	 *
+	 * @dataProvider provide_update_intent_retry_amount_cases
+	 *
+	 * @param int  $amount_change      How far the new intent's amount is from the order total.
+	 * @param bool $created_in_session Whether this shopper's session created the new intent.
+	 * @param bool $expect_replaced    Whether the order ends up with the new intent.
+	 * @return void
+	 */
+	public function test_update_intent_replaces_stored_intent_with_a_stale_new_intent( int $amount_change, bool $created_in_session, bool $expect_replaced ): void {
+		// Avoids creating a Stripe customer in update_intent().
+		$user_id = self::factory()->user->create();
+		update_user_option( $user_id, '_stripe_customer_id', 'cus_mock', false );
+		wp_set_current_user( $user_id );
+
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$order_helper->update_stripe_intent_id( $this->order, 'pi_old' );
+		$this->order->save();
+
+		$order_amount = WC_Stripe_Helper::get_stripe_amount( $this->order->get_total(), $this->order->get_currency() );
+		$requests     = $this->mock_retry_intents(
+			[ 'status' => WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD ],
+			[
+				'status' => WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD,
+				'amount' => $order_amount + $amount_change,
+			]
+		);
+
+		$original_session = WC()->session;
+		WC()->session     = new WC_Session_Handler();
+		if ( $created_in_session ) {
+			WC()->session->set( 'wc_stripe_created_payment_intent_ids', [ 'pi_new' ] );
+		}
+
+		$exception = null;
+		try {
+			$this->mock_controller->update_intent( 'pi_new', $this->order->get_id(), false, WC_Stripe_Payment_Methods::BLIK );
+		} catch ( Exception $e ) {
+			$exception = $e;
+		} finally {
+			WC()->session = $original_session;
+		}
+
+		if ( $expect_replaced ) {
+			$this->assertNull( $exception );
+		} else {
+			$this->assertInstanceOf( Exception::class, $exception );
+			$this->assertSame( "We're not able to process this request. Please try again later.", $exception->getMessage() );
+		}
+		$this->assertSame( $expect_replaced ? 'pi_new' : 'pi_old', $order_helper->get_stripe_intent_id( wc_get_order( $this->order->get_id() ) ) );
+		$this->assertSame( $expect_replaced, in_array( 'POST /v1/payment_intents/pi_old/cancel', $requests->getArrayCopy(), true ) );
+	}
+
+	/**
+	 * Data provider for `test_update_intent_replaces_stored_intent_with_a_stale_new_intent`.
+	 *
+	 * @return array
+	 */
+	public function provide_update_intent_retry_amount_cases(): array {
+		return [
+			'stale amount, own intent is replaced'        => [ 500, true, true ],
+			'stale amount, foreign intent is rejected'    => [ 500, false, false ],
+			'matching amount, own intent is replaced'     => [ 0, true, true ],
+			'matching amount, unknown intent is replaced' => [ 0, false, true ],
+		];
+	}
+
+	/**
 	 * A retry that reuses the intent keeps its customer, since Stripe can't change it.
 	 *
 	 * @dataProvider provide_update_intent_customer_cases
@@ -2894,6 +3092,105 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$this->assertTrue( $threw, 'update_intent should refuse while the intent lock is held.' );
 		$this->assertFalse( $stripe_called, 'A held intent lock must reject before any Stripe call.' );
+	}
+
+	/**
+	 * An intent created before the order total changed (a shipping or coupon change after the payment element loaded)
+	 * is brought to the order total, but only when it is this shopper's own intent and nobody has tried to pay it yet.
+	 *
+	 * @dataProvider provide_update_intent_stale_amount_cases
+	 *
+	 * @param bool   $created_in_session Whether this shopper's session created the intent.
+	 * @param string $status             The intent's status.
+	 * @param bool   $same_currency      Whether the intent is in the order's currency.
+	 * @param bool   $expect_success     Whether the update succeeds.
+	 * @return void
+	 */
+	public function test_update_intent_with_a_stale_amount( bool $created_in_session, string $status, bool $same_currency, bool $expect_success ): void {
+		// Avoids creating a Stripe customer in update_intent().
+		$user_id = self::factory()->user->create();
+		update_user_option( $user_id, '_stripe_customer_id', 'cus_mock', false );
+		wp_set_current_user( $user_id );
+
+		$order_amount = WC_Stripe_Helper::get_stripe_amount( $this->order->get_total(), $this->order->get_currency() );
+		$intent       = [
+			'id'                   => 'pi_stale',
+			'object'               => 'payment_intent',
+			'status'               => $status,
+			'currency'             => $same_currency ? strtolower( $this->order->get_currency() ) : 'xxx',
+			'amount'               => $order_amount + 500,
+			'payment_method_types' => [ WC_Stripe_Payment_Methods::BLIK ],
+			'metadata'             => new stdClass(),
+		];
+
+		$update_body = null;
+		add_filter(
+			'pre_http_request',
+			function ( $preempt, $parsed_args, $url ) use ( $intent, &$update_body ) {
+				$path = (string) wp_parse_url( $url, PHP_URL_PATH );
+				if ( '/v1/payment_intents/pi_stale' === $path ) {
+					$body = $intent;
+					if ( 'POST' === $parsed_args['method'] ) {
+						$update_body = $parsed_args['body'];
+					}
+				} elseif ( '/v1/customers/cus_mock' === $path ) {
+					$body = [ 'id' => 'cus_mock' ];
+				} else {
+					return $preempt;
+				}
+
+				return [
+					'response' => [ 'code' => 200 ],
+					'headers'  => [ 'Content-Type' => 'application/json' ],
+					'body'     => wp_json_encode( $body ),
+				];
+			},
+			10,
+			3
+		);
+
+		$original_session = WC()->session;
+		WC()->session     = new WC_Session_Handler();
+		if ( $created_in_session ) {
+			WC()->session->set( 'wc_stripe_created_payment_intent_ids', [ 'pi_other', 'pi_stale' ] );
+		}
+
+		$exception = null;
+		try {
+			$this->mock_controller->update_intent( 'pi_stale', $this->order->get_id(), false, WC_Stripe_Payment_Methods::BLIK );
+		} catch ( Exception $e ) {
+			$exception = $e;
+		} finally {
+			WC()->session = $original_session;
+		}
+
+		if ( $expect_success ) {
+			$this->assertNull( $exception );
+		} else {
+			$this->assertInstanceOf( Exception::class, $exception );
+			$this->assertSame( "We're not able to process this request. Please try again later.", $exception->getMessage() );
+		}
+		if ( $expect_success ) {
+			$this->assertSame( $order_amount, (int) $update_body['amount'] );
+		} else {
+			$this->assertNull( $update_body, 'A rejected intent must not be updated.' );
+		}
+	}
+
+	/**
+	 * Data provider for `test_update_intent_with_a_stale_amount`.
+	 *
+	 * @return array
+	 */
+	public function provide_update_intent_stale_amount_cases(): array {
+		$unpaid = WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD;
+
+		return [
+			'own unpaid intent is brought to the order total' => [ true, $unpaid, true, true ],
+			'intent from another session is rejected'         => [ false, $unpaid, true, false ],
+			'own intent awaiting authorization is rejected'   => [ true, WC_Stripe_Intent_Status::REQUIRES_ACTION, true, false ],
+			'own intent in another currency is rejected'      => [ true, $unpaid, false, false ],
+		];
 	}
 
 	/**

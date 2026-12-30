@@ -185,6 +185,7 @@ const OptimizedCheckoutFeature = ( { isOCAvailable } ) => {
 				</Notice>
 			) }
 			<CheckboxControl
+				__nextHasNoMarginBottom
 				data-testid="optimized-checkout-element-checkbox"
 				label={ __(
 					"Dynamically display the most relevant payment methods you've enabled",
@@ -234,6 +235,7 @@ const OptimizedCheckoutFeature = ( { isOCAvailable } ) => {
 			) }
 			<h4>{ __( 'Adaptive Pricing', 'woocommerce-gateway-stripe' ) }</h4>
 			<CheckboxControl
+				__nextHasNoMarginBottom
 				disabled={
 					! isOCAvailable ||
 					! isOCEnabled ||

@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Redact customer personal and payment details in Stripe API request, response, and error logs
