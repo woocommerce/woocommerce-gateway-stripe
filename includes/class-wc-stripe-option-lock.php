@@ -49,6 +49,7 @@ final class WC_Stripe_Option_Lock {
 	 * @var string[]
 	 */
 	private const SUPPORTED_LOCK_PREFIXES = [
+		'wc_stripe_capture_release_lock_',
 		'wc_stripe_checkout_charge_lock_',
 		'wc_stripe_checkout_session_lock_',
 		'wc_stripe_event_lock_',

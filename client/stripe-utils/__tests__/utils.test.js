@@ -1,4 +1,5 @@
 import { getSetting } from '@woocommerce/settings';
+import jQueryLib from 'jquery';
 import {
 	getFontSizeBase,
 	getDefaultValues,
@@ -7,6 +8,8 @@ import {
 	getUserDataForCheckoutSession,
 	getStripeServerData,
 	showErrorCheckout,
+	clearStaleCheckoutTotalNotice,
+	getStaleCheckoutTotalMessage,
 	getExcludedPaymentMethodTypesForBillingCountry,
 	stripeJsSupportsCheckoutSessions,
 } from '../utils';
@@ -1110,5 +1113,67 @@ describe( 'stripeJsSupportsCheckoutSessions', () => {
 				'dahlia'
 			)
 		).toBe( false );
+	} );
+} );
+
+describe( 'clearStaleCheckoutTotalNotice', () => {
+	const originalJQuery = global.jQuery;
+	const message = () => getStaleCheckoutTotalMessage();
+	const notice = ( text ) =>
+		`<ul class="woocommerce-error" role="alert"><li>${ text }</li></ul>`;
+
+	beforeEach( () => {
+		global.jQuery = jQueryLib;
+	} );
+
+	afterEach( () => {
+		global.jQuery = originalJQuery;
+		document.body.innerHTML = '';
+	} );
+
+	it( 'removes the notice from the notices wrapper', () => {
+		document.body.innerHTML = `<div class="woocommerce-notices-wrapper">${ notice(
+			message()
+		) }</div><form class="checkout"></form>`;
+
+		clearStaleCheckoutTotalNotice();
+
+		expect( document.querySelector( '.woocommerce-error' ) ).toBeNull();
+	} );
+
+	it( 'removes the notice from the checkout form when the notices wrapper is missing', () => {
+		document.body.innerHTML = `<form class="checkout">${ notice(
+			message()
+		) }</form>`;
+
+		clearStaleCheckoutTotalNotice();
+
+		expect( document.querySelector( '.woocommerce-error' ) ).toBeNull();
+	} );
+
+	it( 'keeps unrelated errors in both places', () => {
+		document.body.innerHTML = `<div class="woocommerce-notices-wrapper">${ notice(
+			'Another error.'
+		) }</div><form class="checkout">${ notice(
+			'Your card was declined.'
+		) }</form>`;
+
+		clearStaleCheckoutTotalNotice();
+
+		expect(
+			document.querySelectorAll( '.woocommerce-error' )
+		).toHaveLength( 2 );
+	} );
+
+	it( 'does not remove a matching notice nested deeper in the form', () => {
+		document.body.innerHTML = `<form class="checkout"><div class="other">${ notice(
+			message()
+		) }</div></form>`;
+
+		clearStaleCheckoutTotalNotice();
+
+		expect(
+			document.querySelectorAll( '.woocommerce-error' )
+		).toHaveLength( 1 );
 	} );
 } );
