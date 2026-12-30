@@ -129,7 +129,7 @@ class WC_Stripe_Agentic_Commerce_Feed_Validator implements FeedValidatorInterfac
 		// Stripe reads only `id` and `delete` from a removal row, so the checks
 		// below would wrongly reject its null-filled columns. Admit it when it
 		// has an id; without one it falls through and fails like any bad row.
-		if ( WC_Stripe_Agentic_Commerce_Product_Mapper::is_delete_row( $row ) && ! empty( $row['id'] ) ) {
+		if ( WC_Stripe_Agentic_Commerce_Product_Mapper::is_delete_row( $row ) && ( ! empty( $row['id'] ) || '0' === ( $row['id'] ?? null ) ) ) {
 			++$this->removed_count;
 			return [];
 		}

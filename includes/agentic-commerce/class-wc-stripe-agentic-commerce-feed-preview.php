@@ -249,7 +249,7 @@ class WC_Stripe_Agentic_Commerce_Feed_Preview {
 				// third-party filters share the generic bucket: the toggle is
 				// already a deliberate act, and a filter's reason is unknowable
 				// from here.
-				$excluded = empty( $row ) || WC_Stripe_Agentic_Commerce_Product_Mapper::is_delete_row( $row );
+				$excluded = empty( $row ) || ( empty( $errors ) && WC_Stripe_Agentic_Commerce_Product_Mapper::is_delete_row( $row ) );
 
 				if ( $excluded ) {
 					++$excluded_count;

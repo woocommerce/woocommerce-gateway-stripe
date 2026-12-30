@@ -749,13 +749,15 @@ class WC_Stripe_Agentic_Commerce_Feed_Validator_Test extends WP_UnitTestCase {
 	 * enter the feed to remove the product from the catalog. Counted as removed,
 	 * not excluded and not failed.
 	 *
+	 * @dataProvider provide_valid_removal_ids
+	 * @param string|int $id Removal ID.
 	 * @return void
 	 */
-	public function test_validate_entry_admits_delete_row_and_counts_it_removed() {
+	public function test_validate_entry_admits_delete_row_and_counts_it_removed( $id ) {
 		$product = WC_Helper_Product::create_simple_product();
 
 		$row           = array_fill_keys( WC_Stripe_Agentic_Commerce_Feed_Schema::get_csv_headers(), null );
-		$row['id']     = (string) $product->get_id();
+		$row['id']     = $id;
 		$row['delete'] = 'true';
 
 		$validator = new \WC_Stripe_Agentic_Commerce_Feed_Validator();
@@ -769,16 +771,24 @@ class WC_Stripe_Agentic_Commerce_Feed_Validator_Test extends WP_UnitTestCase {
 		$product->delete( true );
 	}
 
+	public function provide_valid_removal_ids(): array {
+		return [ [ '0' ], [ 'SKU' ], [ 123 ] ];
+	}
+
 	/**
 	 * A `delete=true` row without an id cannot target anything on Stripe, so it
 	 * falls through to normal validation and fails like any malformed row.
 	 *
+	 * @dataProvider provide_invalid_removal_ids
+	 * @param array $id Identifier field, or omitted.
 	 * @return void
 	 */
-	public function test_validate_entry_rejects_delete_row_without_id() {
+	public function test_validate_entry_rejects_delete_row_without_id( array $id ) {
 		$product = WC_Helper_Product::create_simple_product();
 
-		$row           = array_fill_keys( WC_Stripe_Agentic_Commerce_Feed_Schema::get_csv_headers(), null );
+		$row = array_fill_keys( WC_Stripe_Agentic_Commerce_Feed_Schema::get_csv_headers(), null );
+		unset( $row['id'] );
+		$row          += $id;
 		$row['delete'] = 'true';
 
 		$validator = new \WC_Stripe_Agentic_Commerce_Feed_Validator();
@@ -788,5 +798,9 @@ class WC_Stripe_Agentic_Commerce_Feed_Validator_Test extends WP_UnitTestCase {
 		$this->assertSame( 0, $validator->get_removed_count() );
 
 		$product->delete( true );
+	}
+
+	public function provide_invalid_removal_ids(): array {
+		return [ [ [] ], [ [ 'id' => null ] ], [ [ 'id' => '' ] ], [ [ 'id' => 0 ] ], [ [ 'id' => false ] ], [ [ 'id' => [] ] ] ];
 	}
 }
