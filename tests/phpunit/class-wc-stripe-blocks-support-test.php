@@ -944,10 +944,12 @@ class WC_Stripe_Blocks_Support_Test extends WP_UnitTestCase {
 
 			wc_add_notice( 'Unrelated error', 'error' );
 			wc_add_notice( 'Unrelated notice', 'notice' );
+			add_filter( 'woocommerce_add_notice', static fn( $notice ) => 'Shop: ' . $notice );
 			$content = '<div>Checkout</div>';
 			$html    = $has_store_notices ? do_blocks( '<!-- wp:woocommerce/store-notices /-->' ) : '';
 			$html   .= apply_filters( 'render_block_woocommerce/checkout', $content );
 			$this->assertStringContainsString( $message, $html );
+			$this->assertStringNotContainsString( 'Shop: ', $html );
 			$this->assertSame( 1, substr_count( $html, $message ) );
 			$this->assertSame( $content, apply_filters( 'render_block_woocommerce/checkout', $content ) );
 			$this->assertSame( $has_store_notices ? 0 : 2, wc_notice_count() );

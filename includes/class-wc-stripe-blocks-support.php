@@ -806,7 +806,15 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 				continue;
 			}
 
-			$html .= wc_print_notice( $notice['notice'], 'notice', $notice['data'], true );
+			$html .= wc_kses_notice(
+				wc_get_template_html(
+					'notices/notice.php',
+					[
+						'messages' => [ $notice['notice'] ],
+						'notices'  => [ $notice ],
+					]
+				)
+			);
 			unset( $notices['notice'][ $key ] );
 		}
 
