@@ -331,7 +331,8 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker {
 	 *
 	 * Only leaving-the-feed transitions matter: entering ones are picked up by
 	 * the next full sync, and a product that was never in the feed has nothing
-	 * to remove.
+	 * to remove. WooCommerce deletes variations on conversion; before_delete_post
+	 * already captures their removals.
 	 *
 	 * @since x.x.x
 	 * @param \WC_Product|mixed $product  The saved product, carrying the new type.
@@ -345,46 +346,14 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker {
 		}
 
 		if ( ProductType::SIMPLE === $old_type ) {
-			// For simple→variable on a SKU'd product, SKU-less variations inherit
-			// the parent SKU as their feed id, so a delete could remove the live
-			// variation row — and on that id collision the variation's upsert
-			// overwrites the stale simple row anyway.
-			$sku_collision = ProductType::VARIABLE === $new_type && '' !== $product->get_sku();
-			if ( ! $sku_collision ) {
-				$this->queue_removals( [ $product ] );
-			}
-			return;
-		}
-
-		if ( ProductType::VARIABLE === $old_type ) {
-			$variations = $this->load_variations( $product->get_id() );
-
-			// Mirror of the simple→variable guard above: SKU-less variations
-			// inherit the parent SKU as their feed id, so on variable→simple
-			// their delete rows would remove the simple row re-added under the
-			// same id — and that upsert overwrites the stale variation rows on
-			// the id collision anyway.
-			if ( ProductType::SIMPLE === $new_type && '' !== $product->get_sku() ) {
-				$sku        = $product->get_sku();
-				$variations = array_values(
-					array_filter(
-						$variations,
-						fn( $variation ) => WC_Stripe_Agentic_Commerce_Product_Mapper::get_feed_id( $variation ) !== $sku
-					)
-				);
-			}
-
-			// The variation posts survive the type switch; the orphaned-variation
-			// eligibility check also converges them on the next full sync.
-			$this->queue_removals( $variations );
+			$this->queue_removals( [ $product ] );
 		}
 	}
 
 	/**
-	 * Load the variation products attached to a parent, regardless of the
-	 * parent's current type — `WC_Product::get_children()` is only populated
-	 * for variable products, and removal paths run after the parent stopped
-	 * being one.
+	 * Capture children before cascading deletion erases inherited identifiers.
+	 * Unlike get_children(), include unpublished statuses that integrations
+	 * may have explicitly exported through query and eligibility filters.
 	 *
 	 * @since x.x.x
 	 * @param int $parent_id Parent product ID.
@@ -430,7 +399,7 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker {
 			// runs again. Keep the ID captured while the parent still existed.
 			$pending[ $item->get_id() ] = [
 				'id'        => $pending[ $item->get_id() ]['id'] ?? $mapper->get_removal_id( $item ),
-				'parent_id' => $item->get_parent_id(),
+				'parent_id' => $item->is_type( ProductType::VARIATION ) ? $item->get_parent_id() : $item->get_id(),
 				'delete'    => 'true',
 				'timestamp' => time(),
 			];

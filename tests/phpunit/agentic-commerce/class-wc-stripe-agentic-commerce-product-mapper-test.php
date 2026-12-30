@@ -1207,7 +1207,7 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper_Test extends WP_UnitTestCase {
 			$result = $mapper->map_product( $product );
 
 			$this->assertTrue( \WC_Stripe_Agentic_Commerce_Product_Mapper::is_delete_row( $result ) );
-			$this->assertSame( \WC_Stripe_Agentic_Commerce_Product_Mapper::get_feed_id( $product ), $result['id'] );
+			$this->assertSame( $product->get_sku(), $result['id'] );
 			$this->assertNull( $result['title'] );
 			$this->assertNull( $result['price'] );
 		} finally {

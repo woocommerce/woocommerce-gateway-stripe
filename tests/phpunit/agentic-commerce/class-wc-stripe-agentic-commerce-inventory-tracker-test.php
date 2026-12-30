@@ -1272,11 +1272,14 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 
 		$product = $this->create_simple_product_with_stock( 5 );
 		$this->sut->track_product_archive( $product );
+		wp_trash_post( $product->get_id() );
 
 		// Short-circuit the Files API upload.
+		$uploaded = false;
 		add_filter(
 			'wc_stripe_agentic_commerce_files_api_pre_request',
-			function () {
+			function () use ( &$uploaded ) {
+				$uploaded = true;
 				return [ 'id' => 'file_test_arc_123' ];
 			}
 		);
@@ -1302,6 +1305,7 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 		try {
 			$this->sut->sync_archives();
 
+			$this->assertTrue( $uploaded );
 			$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
 			$this->assertEmpty( $pending );
 		} finally {
@@ -1329,6 +1333,8 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 		$flipped_product = $this->create_simple_product_with_stock( 7 );
 		$this->sut->track_product_archive( $kept_product );
 		$this->sut->track_product_archive( $flipped_product );
+		wp_trash_post( $kept_product->get_id() );
+		wp_trash_post( $flipped_product->get_id() );
 
 		$flipped_id = $flipped_product->get_id();
 		$callback   = static fn( $sync, $candidate ) => $candidate->get_id() !== $flipped_id;
@@ -1480,6 +1486,7 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 
 		$product = $this->create_simple_product_with_stock( 5 );
 		$this->sut->track_product_archive( $product );
+		wp_trash_post( $product->get_id() );
 
 		// Make the Files API upload throw an exception.
 		add_filter(
@@ -1669,112 +1676,84 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 	// -------------------------------------------------------------------------
 
 	/**
-	 * A simple product converted to a type outside the feed query gets a queued
-	 * removal: no status transition fires for a type change, so this hook is
-	 * the only removal signal.
+	 * Real saves invoke WooCommerce's variation cleanup before our type hook.
+	 * Only IDs without an eligible owner should reach the archive upload.
 	 *
-	 * @return void
+	 * @dataProvider provide_product_type_changes
+	 * @param string $old_type Original product type.
+	 * @param string $new_type Converted product type.
+	 * @param bool   $inherits_sku Whether a variation inherits the parent SKU.
+	 * @param array  $expected_ids IDs that must be removed.
 	 */
-	public function test_handle_product_type_change_queues_delete_when_simple_leaves_feed() {
-		$product = $this->create_simple_product_with_stock( 5 );
+	public function test_product_type_changes_remove_only_obsolete_ids( string $old_type, string $new_type, bool $inherits_sku, array $expected_ids ): void {
+		$class   = 'WC_Product_' . ucfirst( $old_type );
+		$product = new $class();
+		$product->set_name( 'Type change product' );
+		$product->set_status( 'publish' );
+		$product->set_sku( 'type-parent' );
+		$product->set_regular_price( '20' );
+		$product->save();
 
-		$this->sut->handle_product_type_change( $product, 'simple', 'external' );
-
-		$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
-		$this->assertArrayHasKey( $product->get_id(), $pending );
-		$this->assertEquals( 'true', $pending[ $product->get_id() ]['delete'] );
-	}
-
-	/**
-	 * simple→variable on a SKU'd product must NOT queue a removal: SKU-less
-	 * variations inherit the parent SKU as their feed id, so the delete could
-	 * remove the live variation row (whose upsert overwrites the stale simple
-	 * row on that id anyway).
-	 *
-	 * @return void
-	 */
-	public function test_handle_product_type_change_skips_sku_collision_on_simple_to_variable() {
-		$with_sku = $this->create_simple_product_with_stock( 5 );
-		$with_sku->set_sku( 'TYPE-CHANGE-SKU' );
-		$with_sku->save();
-
-		$this->sut->handle_product_type_change( $with_sku, 'simple', 'variable' );
-		$this->assertEmpty( get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] ) );
-
-		// Without a SKU there is no collision, so the old simple row is removed.
-		$no_sku = $this->create_simple_product_with_stock( 5 );
-		$this->sut->handle_product_type_change( $no_sku, 'simple', 'variable' );
-		$this->assertArrayHasKey( $no_sku->get_id(), get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] ) );
-	}
-
-	/**
-	 * variable→simple queues removals for the variation posts, which survive
-	 * the type switch and were the actual feed entries.
-	 *
-	 * @return void
-	 */
-	public function test_handle_product_type_change_queues_variation_deletes_when_variable_converts() {
-		$parent        = WC_Helper_Product::create_variation_product();
-		$variation_ids = $parent->get_children();
-
-		// Simulate the type switch WC performs before firing the hook.
-		wp_set_object_terms( $parent->get_id(), 'simple', 'product_type' );
-		$converted = wc_get_product( $parent->get_id() );
-
-		$this->sut->handle_product_type_change( $converted, 'variable', 'simple' );
-
-		$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
-		foreach ( $variation_ids as $variation_id ) {
-			$this->assertArrayHasKey( $variation_id, $pending );
-			$this->assertEquals( 'true', $pending[ $variation_id ]['delete'] );
+		$add_variations = static function () use ( $product, $inherits_sku ) {
+			foreach ( [ $inherits_sku ? '' : 'type-child-a', 'type-child-b' ] as $sku ) {
+				$variation = new WC_Product_Variation();
+				$variation->set_parent_id( $product->get_id() );
+				// New variations have not read inherited fields when stock hooks run.
+				$variation->set_parent_data( $product->get_data() );
+				$variation->set_status( 'publish' );
+				$variation->set_sku( $sku );
+				$variation->set_regular_price( '20' );
+				$variation->save();
+			}
+		};
+		if ( 'variable' === $old_type ) {
+			$add_variations();
 		}
+
+		$this->complete_onboarding();
+		$this->sut->register_hooks();
+		WC_Stripe_API::set_secret_key( 'sk_test_fake' );
+		$uploaded_ids = [];
+		add_filter(
+			'wc_stripe_agentic_commerce_files_api_pre_request',
+			function ( $pre, $path ) use ( &$uploaded_ids ) {
+				$uploaded_ids = $this->read_column_from_csv( $path, 'id' );
+				return [ 'id' => 'file_type_change' ];
+			},
+			10,
+			2
+		);
+		add_filter(
+			'wc_stripe_agentic_commerce_import_set_pre_request',
+			static fn() => [
+				'id'     => 'impset_type_change',
+				'status' => 'pending',
+			]
+		);
+
+		$class     = 'WC_Product_' . ucfirst( $new_type );
+		$converted = new $class( $product->get_id() );
+		$converted->save();
+		$this->assertSame( $new_type, wc_get_product( $product->get_id() )->get_type() );
+		if ( 'variable' === $new_type ) {
+			$add_variations();
+		}
+
+		$this->sut->sync_archives();
+		$this->assertEqualsCanonicalizing( $expected_ids, $uploaded_ids );
+		$this->assertEmpty( get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION ) );
 	}
 
-	/**
-	 * On variable→simple of a SKU'd parent, SKU-less variations report the
-	 * parent's SKU as their feed id, so their delete rows would remove the
-	 * simple row re-added under that id. They must be skipped; variations
-	 * with their own SKU still queue.
-	 *
-	 * @return void
-	 */
-	public function test_handle_product_type_change_skips_sku_collision_on_variable_to_simple() {
-		$parent = WC_Helper_Product::create_variation_product();
-		$parent->set_sku( 'PARENT-SKU-' . uniqid() );
-		$parent->save();
-
-		$variation_ids = $parent->get_children();
-
-		// First variation inherits the parent SKU (its own is cleared); the
-		// second keeps the distinct SKU the helper assigned.
-		$inheriting = wc_get_product( $variation_ids[0] );
-		$inheriting->set_sku( '' );
-		$inheriting->save();
-		$own_sku = wc_get_product( $variation_ids[1] );
-
-		wp_set_object_terms( $parent->get_id(), 'simple', 'product_type' );
-		$converted = wc_get_product( $parent->get_id() );
-
-		$this->sut->handle_product_type_change( $converted, 'variable', 'simple' );
-
-		$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
-		$this->assertArrayNotHasKey( $inheriting->get_id(), $pending );
-		$this->assertArrayHasKey( $own_sku->get_id(), $pending );
-		$this->assertEquals( 'true', $pending[ $own_sku->get_id() ]['delete'] );
-	}
-
-	/**
-	 * Types that were never in the feed (e.g. grouped) have nothing to remove
-	 * when converted.
-	 *
-	 * @return void
-	 */
-	public function test_handle_product_type_change_ignores_types_never_in_feed() {
-		$product = $this->create_simple_product_with_stock( 5 );
-
-		$this->sut->handle_product_type_change( $product, 'grouped', 'simple' );
-
-		$this->assertEmpty( get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] ) );
+	public function provide_product_type_changes(): array {
+		return [
+			'simple to external'       => [ 'simple', 'external', false, [ 'type-parent' ] ],
+			'simple to grouped'        => [ 'simple', 'grouped', false, [ 'type-parent' ] ],
+			'variable with own SKUs'   => [ 'simple', 'variable', false, [ 'type-parent' ] ],
+			'variable with shared SKU' => [ 'simple', 'variable', true, [] ],
+			'simple retaining a SKU'   => [ 'variable', 'simple', true, [ 'type-child-b' ] ],
+			'variable to external'     => [ 'variable', 'external', false, [ 'type-child-a', 'type-child-b' ] ],
+			'previously excluded type' => [ 'grouped', 'simple', false, [] ],
+		];
 	}
 
 	/**

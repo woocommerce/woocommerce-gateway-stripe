@@ -344,19 +344,6 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper implements ProductMapperInterfac
 	 * @return string SKU when present, otherwise the product ID as a string.
 	 */
 	protected function get_id( \WC_Product $product ): string {
-		return self::get_feed_id( $product );
-	}
-
-	/**
-	 * The catalog row id for a product: SKU when present, product ID otherwise.
-	 *
-	 * Raw ID before schema normalization and mapped-row filters.
-	 *
-	 * @since x.x.x
-	 * @param \WC_Product $product Product object.
-	 * @return string SKU when present, otherwise the product ID as a string.
-	 */
-	public static function get_feed_id( \WC_Product $product ): string {
 		$sku = $product->get_sku();
 		if ( '' !== $sku ) {
 			return $sku;
