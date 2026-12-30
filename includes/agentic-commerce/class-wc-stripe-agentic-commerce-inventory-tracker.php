@@ -430,6 +430,7 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker {
 			// runs again. Keep the ID captured while the parent still existed.
 			$pending[ $item->get_id() ] = [
 				'id'        => $pending[ $item->get_id() ]['id'] ?? $mapper->get_removal_id( $item ),
+				'parent_id' => $item->get_parent_id(),
 				'delete'    => 'true',
 				'timestamp' => time(),
 			];
@@ -716,6 +717,21 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker {
 
 		$feed = null;
 		try {
+			// Wait until flush: siblings still look live during a parent deletion.
+			$mapper = new WC_Stripe_Agentic_Commerce_Product_Mapper();
+			$shared = array_filter(
+				$pending,
+				fn( $row ) => $mapper->has_eligible_family_member( (int) ( $row['parent_id'] ?? 0 ), (string) ( $row['id'] ?? '' ) )
+			);
+			if ( ! empty( $shared ) ) {
+				$pending = array_diff_key( get_option( self::PENDING_ARCHIVES_OPTION, [] ), $shared );
+				if ( empty( $pending ) ) {
+					delete_option( self::PENDING_ARCHIVES_OPTION );
+					return;
+				}
+				update_option( self::PENDING_ARCHIVES_OPTION, $pending, false );
+			}
+
 			$feed = $this->generate_archive_feed();
 
 			if ( null === $feed ) {
@@ -759,10 +775,8 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker {
 				]
 			);
 
-			// Clean up the temporary file even on failure.
-			// $feed is non-null here: if generate_archive_feed() returned null we
-			// would have returned early before any exception could be thrown.
-			$file_path = $feed->get_file_path();
+			// Family checks and feed creation can throw before a feed exists.
+			$file_path = null !== $feed ? $feed->get_file_path() : null;
 			if ( ! empty( $file_path ) && file_exists( $file_path ) ) {
 				wp_delete_file( $file_path );
 			}

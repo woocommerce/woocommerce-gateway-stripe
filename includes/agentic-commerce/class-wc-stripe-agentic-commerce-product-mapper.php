@@ -198,10 +198,13 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper implements ProductMapperInterfac
 	 *
 	 * @since 11.1.0
 	 * @param \WC_Product $product Product to remove from Stripe's catalog.
-	 * @return array Full-width row with only `id` and `delete` populated.
+	 * @return array Removal row, or empty when an eligible product shares the ID.
 	 */
 	protected function map_delete_row( \WC_Product $product ): array {
 		$id = $this->get_removal_id( $product );
+		if ( $product->is_type( ProductType::VARIATION ) && $this->has_eligible_family_member( $product->get_parent_id(), $id ) ) {
+			return [];
+		}
 
 		$row           = array_fill_keys( array_keys( $this->schema ), null );
 		$row['id']     = $id;
@@ -230,6 +233,33 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper implements ProductMapperInterfac
 			}
 		}
 		return $id;
+	}
+
+	/**
+	 * SKU-less variations can share an exported ID; deleting one must not
+	 * remove a live sibling or a parent converted back to a simple product.
+	 *
+	 * @since x.x.x
+	 * @param int    $parent_id Family parent ID, retained even after child deletion.
+	 * @param string $feed_id   Exported identifier being removed.
+	 * @return bool
+	 */
+	public function has_eligible_family_member( int $parent_id, string $feed_id ): bool {
+		$parent = $parent_id > 0 ? wc_get_product( $parent_id ) : false;
+		if ( ! $parent || ! $parent->is_type( [ ProductType::VARIABLE, ProductType::SIMPLE ] ) ) {
+			return false;
+		}
+
+		$ids = $parent->is_type( ProductType::VARIABLE ) ? $parent->get_children() : [ $parent_id ];
+		foreach ( $ids as $id ) {
+			$product = wc_get_product( $id );
+			if ( $product && ProductStatus::PUBLISH === $product->get_status()
+				&& $feed_id === $this->get_removal_id( $product ) && self::should_sync_product( $product )
+			) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**

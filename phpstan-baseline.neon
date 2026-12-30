@@ -1299,7 +1299,7 @@ parameters:
 		-
 			message: '#^Cannot call method get_file_path\(\) on WC_Stripe_Agentic_Commerce_Csv_Feed\|null\.$#'
 			identifier: method.nonObject
-			count: 2
+			count: 1
 			path: includes/agentic-commerce/class-wc-stripe-agentic-commerce-inventory-tracker.php
 
 		-

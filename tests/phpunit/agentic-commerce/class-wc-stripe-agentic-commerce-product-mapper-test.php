@@ -1721,6 +1721,30 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper_Test extends WP_UnitTestCase {
 		return [ [ 'wc_stripe_agentic_commerce_should_sync_product' ], [ 'woocommerce_agentic_commerce_should_sync_product' ] ];
 	}
 
+	/** A filtered-out variation must not delete a live sibling's shared row. */
+	public function test_shared_variation_id_is_not_removed_from_full_feed(): void {
+		$parent = WC_Helper_Product::create_variation_product();
+		$parent->set_sku( 'shared-family' );
+		$parent->save();
+		$ids = $parent->get_children();
+		foreach ( $ids as $id ) {
+			$child = wc_get_product( $id );
+			$child->set_sku( '' );
+			$child->save();
+		}
+		$filter = static fn( $sync, $product ) => $product->get_id() !== $ids[0];
+		add_filter( 'wc_stripe_agentic_commerce_should_sync_product', $filter, 10, 2 );
+		try {
+			$mapper = new WC_Stripe_Agentic_Commerce_Product_Mapper();
+			$this->assertSame( [], $mapper->map_product( wc_get_product( $ids[0] ) ) );
+			$row = $mapper->map_product( wc_get_product( $ids[1] ) );
+			$this->assertSame( 'shared-family', $row['id'] );
+			$this->assertNull( $row['delete'] );
+		} finally {
+			remove_filter( 'wc_stripe_agentic_commerce_should_sync_product', $filter );
+		}
+	}
+
 	/**
 	 * product_has_addons() flags a product carrying any of the built-in
 	 * configurator meta keys, not only WooCommerce Product Add-Ons.

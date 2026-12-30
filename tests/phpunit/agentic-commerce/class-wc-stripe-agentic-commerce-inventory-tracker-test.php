@@ -1895,6 +1895,84 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 	}
 
 	/**
+	 * Removing one shared-SKU variation must not delete its live sibling.
+	 *
+	 * @dataProvider provide_child_removals
+	 * @param string $action Child lifecycle operation.
+	 */
+	public function test_shared_id_archive_is_cancelled( string $action ): void {
+		$parent = WC_Helper_Product::create_variation_product();
+		$parent->set_sku( 'shared-archive' );
+		$parent->save();
+		$children = $parent->get_children();
+		foreach ( $children as $id ) {
+			$child = wc_get_product( $id );
+			$child->set_sku( '' );
+			$child->save();
+		}
+		$this->complete_onboarding();
+		$this->sut->register_hooks();
+		WC_Stripe_API::set_secret_key( 'sk_test_fake' );
+		if ( 'disable' === $action ) {
+			$child = wc_get_product( $children[0] );
+			$child->set_status( 'private' );
+			$child->save();
+		} else {
+			wp_delete_post( $children[0], true );
+		}
+		$this->assertNotEmpty( get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION ) );
+		$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION );
+		$other   = $this->create_simple_product_with_stock( 1 );
+		$queued  = false;
+		$filter  = function ( $sync ) use ( $action, $other, &$queued ) {
+			if ( 'exception' === $action ) {
+				throw new Exception( 'Family eligibility unavailable' );
+			}
+			if ( 'arriving removal' === $action && ! $queued ) {
+				$queued = true;
+				$this->sut->track_product_archive( $other );
+			}
+			return $sync;
+		};
+		add_filter( 'wc_stripe_agentic_commerce_should_sync_product', $filter );
+		$uploaded = [];
+		add_filter(
+			'wc_stripe_agentic_commerce_files_api_pre_request',
+			function ( $pre, $path ) use ( &$uploaded ) {
+				$uploaded = $this->read_column_from_csv( $path, 'id' );
+				return [ 'id' => 'file_shared' ];
+			},
+			10,
+			2
+		);
+		add_filter(
+			'wc_stripe_agentic_commerce_import_set_pre_request',
+			static fn() => [
+				'id'     => 'impset_shared',
+				'status' => 'pending',
+			]
+		);
+		update_option( WC_Stripe_Agentic_Commerce_Integration::LAST_UPLOAD_OPTION, [ 'hash' => 'existing' ] );
+		try {
+			$this->sut->sync_archives();
+			$this->assertSame( 'arriving removal' === $action ? [ (string) $other->get_id() ] : [], $uploaded );
+			if ( 'exception' === $action ) {
+				$this->assertSame( $pending, get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION ) );
+				$this->assertSame( [ 'hash' => 'existing' ], get_option( WC_Stripe_Agentic_Commerce_Integration::LAST_UPLOAD_OPTION ) );
+			} else {
+				$this->assertEmpty( get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION ) );
+			}
+		} finally {
+			remove_filter( 'wc_stripe_agentic_commerce_should_sync_product', $filter );
+			delete_option( WC_Stripe_Agentic_Commerce_Integration::LAST_UPLOAD_OPTION );
+		}
+	}
+
+	public function provide_child_removals(): array {
+		return [ [ 'disable' ], [ 'delete' ], [ 'arriving removal' ], [ 'exception' ] ];
+	}
+
+	/**
 	 * Variable status changes use full-feed removals, avoiding stale child archives.
 	 *
 	 * @dataProvider provide_parent_restore_paths
