@@ -837,7 +837,7 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 						'captured' => false,
 					]
 				),
-				'POST ' . $endpoint => $this->make_stripe_response(
+				'POST ' . $endpoint                                                   => $this->make_stripe_response(
 					200,
 					[
 						'id'       => 'ch_test_capture_currency',
@@ -864,7 +864,7 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 				$captured_bodies[ $request ] = $request_args['body'];
 			}
 
-			return $responses[ $request ] ?? new WP_Error( 'http_request_failed', $request );
+			return $responses[ $request ] ?? $preempt;
 		};
 		add_filter( 'pre_http_request', $this->stripe_request_mock, 10, 3 );
 
