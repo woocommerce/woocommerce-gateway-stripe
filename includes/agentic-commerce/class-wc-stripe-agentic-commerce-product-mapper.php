@@ -123,6 +123,18 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper implements ProductMapperInterfac
 			];
 		}
 
+		return $this->map_product_data( $product );
+	}
+
+	/**
+	 * Preserve the complete row expected by ID-customizing callbacks, even when
+	 * only its identifier will be used for a removal.
+	 *
+	 * @since x.x.x
+	 * @param \WC_Product $product Product to map.
+	 * @return array{row: mixed, excluded: bool, exclusion_reason: string|null, disable_checkout_source: string|null}
+	 */
+	private function map_product_data( \WC_Product $product ): array {
 		$row = [];
 
 		$parent_product = null;
@@ -160,8 +172,8 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper implements ProductMapperInterfac
 		/**
 		 * Filter mapped product data before validation.
 		 *
-		 * Not applied to delete rows: excluded products never reached this
-		 * filter, and its callbacks expect full rows.
+		 * Also used to resolve removal IDs. Callbacks receive a complete row;
+		 * only the resulting ID is retained when the product is being removed.
 		 *
 		 * @since 10.5.0
 		 * @param array            $row             Mapped product data.
@@ -189,10 +201,35 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper implements ProductMapperInterfac
 	 * @return array Full-width row with only `id` and `delete` populated.
 	 */
 	protected function map_delete_row( \WC_Product $product ): array {
+		$id = $this->get_removal_id( $product );
+
 		$row           = array_fill_keys( array_keys( $this->schema ), null );
-		$row['id']     = self::get_feed_id( $product );
+		$row['id']     = $id;
 		$row['delete'] = 'true';
 		return $row;
+	}
+
+	/**
+	 * Removals must target the same normalized, possibly customized ID as exports.
+	 *
+	 * @since x.x.x
+	 * @param \WC_Product $product Product being removed.
+	 * @return string
+	 */
+	public function get_removal_id( \WC_Product $product ): string {
+		$id = (string) $this->map_field( $product, 'id', $this->schema['id'] );
+		if ( has_filter( 'wc_stripe_agentic_commerce_map_product' ) ) {
+			try {
+				$row = $this->map_product_data( $product )['row'];
+				if ( is_array( $row ) && isset( $row['id'] ) && ( is_string( $row['id'] ) || is_int( $row['id'] ) ) && '' !== (string) $row['id'] ) {
+					return (string) $row['id'];
+				}
+			} catch ( RuntimeException $e ) {
+				// A missing parent prevents full mapping during cascading deletion.
+				return $id;
+			}
+		}
+		return $id;
 	}
 
 	/**

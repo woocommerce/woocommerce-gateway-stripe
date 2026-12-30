@@ -1095,6 +1095,10 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 		$product->set_regular_price( '19.99' );
 		$product->save();
 		$this->sut->track_product_archive( $product );
+		$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION );
+		// Simulate a full row left queued by an older version.
+		$pending[ $product->get_id() ] += array_fill_keys( WC_Stripe_Agentic_Commerce_Feed_Schema::get_csv_headers(), 'private catalog data' );
+		update_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, $pending );
 
 		$feed      = $this->sut->generate_archive_feed();
 		$file_path = $feed->get_file_path();
@@ -1118,6 +1122,7 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 		$this->assertEquals( 'true', $row['delete'] );
 		$this->assertEmpty( $row['title'] );
 		$this->assertEmpty( $row['price'] );
+		$this->assertSame( [ 'id', 'delete' ], array_keys( array_filter( $row, static fn( $value ) => '' !== $value ) ) );
 
 		wp_delete_file( $file_path );
 	}
@@ -1787,6 +1792,106 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 
 		$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
 		$this->assertEquals( 'ARCHIVE-SKU-1', $pending[ $product->get_id() ]['id'] );
+	}
+
+	/**
+	 * Real lifecycle hooks must retain the exported ID without sending catalog fields.
+	 *
+	 * @dataProvider provide_removal_lifecycles
+	 * @param bool   $variable Whether to create a variable family.
+	 * @param string $status Initial publication status.
+	 * @param string $action Lifecycle sequence.
+	 * @param bool   $custom_id Whether an integration customizes the exported ID.
+	 */
+	public function test_removal_lifecycle_payload( bool $variable, string $status, string $action, bool $custom_id ): void {
+		$product = $variable ? new WC_Product_Variable() : new WC_Product_Simple();
+		$product->set_name( 'Private catalog title' );
+		$product->set_description( 'Private catalog description' );
+		$product->set_regular_price( '12.34' );
+		$product->set_sku( '0' );
+		$product->set_status( $status );
+		$product->save();
+		if ( $variable ) {
+			foreach ( [ 1, 2 ] as $index ) {
+				$child = new WC_Product_Variation();
+				$child->set_parent_id( $product->get_id() );
+				$child->set_status( 'publish' );
+				$child->set_regular_price( '12.34' );
+				$child->save();
+			}
+		}
+		$this->complete_onboarding();
+		$this->sut->register_hooks();
+		WC_Stripe_API::set_secret_key( 'sk_test_fake' );
+		$map = static function ( $row ) {
+			$row['id'] = 'mapped-' . $row['id'];
+			return $row;
+		};
+		if ( $custom_id ) {
+			add_filter( 'wc_stripe_agentic_commerce_map_product', $map );
+		}
+		$rows = [];
+		add_filter(
+			'wc_stripe_agentic_commerce_files_api_pre_request',
+			static function ( $pre, $path ) use ( &$rows ) {
+				$handle = fopen( $path, 'r' );
+				$header = fgetcsv( $handle );
+				while ( false !== ( $values = fgetcsv( $handle ) ) ) {
+					$rows[] = array_combine( $header, $values );
+				}
+				fclose( $handle );
+				return [ 'id' => 'file_lifecycle' ];
+			},
+			10,
+			2
+		);
+		add_filter(
+			'wc_stripe_agentic_commerce_import_set_pre_request',
+			static fn() => [
+				'id'     => 'impset_lifecycle',
+				'status' => 'pending',
+			]
+		);
+		try {
+			if ( false !== strpos( $action, 'unpublish' ) ) {
+				$product->set_status( 'draft' );
+				$product->save();
+			}
+			if ( false !== strpos( $action, 'trash' ) ) {
+				wp_trash_post( $product->get_id() );
+			}
+			if ( false !== strpos( $action, 'delete' ) ) {
+				wp_delete_post( $product->get_id(), true );
+			}
+			$this->sut->sync_archives();
+			$this->assertNotEmpty( $rows );
+			foreach ( $rows as $row ) {
+				$this->assertSame(
+					[
+						'id'     => $custom_id ? 'mapped-0' : '0',
+						'delete' => 'true',
+					],
+					array_filter( $row, static fn( $value ) => '' !== $value )
+				);
+			}
+			$this->assertEmpty( get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION ) );
+		} finally {
+			remove_filter( 'wc_stripe_agentic_commerce_map_product', $map );
+		}
+	}
+
+	public function provide_removal_lifecycles(): array {
+		return [
+			'never published trash'        => [ false, 'draft', 'trash', false ],
+			'never published delete'       => [ false, 'draft', 'delete', true ],
+			'never published family'       => [ true, 'draft', 'delete', false ],
+			'simple unpublish cascade'     => [ false, 'publish', 'unpublish_trash_delete', true ],
+			'family unpublish cascade'     => [ true, 'publish', 'unpublish_trash_delete', true ],
+			'family trash'                 => [ true, 'publish', 'trash', false ],
+			'family force delete'          => [ true, 'publish', 'delete', false ],
+			'family trash then delete'     => [ true, 'publish', 'trash_delete', false ],
+			'custom ID on unpublish alone' => [ false, 'publish', 'unpublish', true ],
+		];
 	}
 
 	/**

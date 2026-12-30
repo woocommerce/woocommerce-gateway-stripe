@@ -421,14 +421,15 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker {
 	private function queue_removals( array $products ): void {
 		$pending = get_option( self::PENDING_ARCHIVES_OPTION, [] );
 		$queued  = false;
+		$mapper  = new WC_Stripe_Agentic_Commerce_Product_Mapper();
 
 		foreach ( $products as $item ) {
 			$this->evict_pending_entries( $item->get_id() );
 
-			// Stripe reads only `id` and `delete` from a removal row, so the feed
-			// id is the only product data worth capturing before deletion.
+			// Cascading deletion can erase an inherited SKU before the child hook
+			// runs again. Keep the ID captured while the parent still existed.
 			$pending[ $item->get_id() ] = [
-				'id'        => WC_Stripe_Agentic_Commerce_Product_Mapper::get_feed_id( $item ),
+				'id'        => $pending[ $item->get_id() ]['id'] ?? $mapper->get_removal_id( $item ),
 				'delete'    => 'true',
 				'timestamp' => time(),
 			];
@@ -659,12 +660,9 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker {
 		$feed->start();
 
 		foreach ( $pending as $archive ) {
-			$entry = [];
-			foreach ( $columns as $column ) {
-				$entry[ $column ] = $archive[ $column ] ?? null;
-			}
-			// Forced unconditionally so entries queued by an older plugin version
-			// (full out_of_stock rows) also flush as removals.
+			// Older versions queued full rows, including never-published data.
+			$entry           = array_fill_keys( $columns, null );
+			$entry['id']     = $archive['id'] ?? null;
 			$entry['delete'] = 'true';
 			$feed->add_entry( $entry );
 		}

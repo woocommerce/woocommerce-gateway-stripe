@@ -1637,6 +1637,64 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Removal IDs must retain the export's normalization and overridable mapper.
+	 *
+	 * @dataProvider provide_removal_skus
+	 * @param string $sku Product SKU.
+	 */
+	public function test_removal_id_matches_export( string $sku ): void {
+		$product = WC_Helper_Product::create_simple_product( true, [ 'sku' => $sku ] );
+		$mapper  = new WC_Stripe_Agentic_Commerce_Product_Mapper();
+		$id      = $mapper->map_product( $product )['id'];
+		$product->set_status( 'draft' );
+		$product->save();
+		$this->assertSame( $id, $mapper->map_product( $product )['id'] );
+
+		$mapper = $this->getMockBuilder( WC_Stripe_Agentic_Commerce_Product_Mapper::class )->onlyMethods( [ 'get_id' ] )->getMock();
+		$mapper->method( 'get_id' )->willReturn( 'overridden-id' );
+		$this->assertSame( 'overridden-id', $mapper->map_product( $product )['id'] );
+	}
+
+	public function provide_removal_skus(): array {
+		return [ [ '' ], [ '0' ], [ str_repeat( 'a', 101 ) ] ];
+	}
+
+	/**
+	 * ID callbacks still receive full rows, while removals retain only a valid ID.
+	 *
+	 * @dataProvider provide_filtered_removal_ids
+	 * @param mixed  $result Filter result.
+	 * @param string $id Expected removal ID.
+	 */
+	public function test_filtered_removal_id( $result, string $id ): void {
+		$product = WC_Helper_Product::create_simple_product( true, [ 'sku' => 'base-id' ] );
+		$product->set_catalog_visibility( 'hidden' );
+		$product->save();
+		$filter = function ( $row ) use ( $result ) {
+			$this->assertNotEmpty( $row['title'] );
+			$this->assertNotEmpty( $row['price'] );
+			return $result;
+		};
+		add_filter( 'wc_stripe_agentic_commerce_map_product', $filter );
+		try {
+			$row = ( new WC_Stripe_Agentic_Commerce_Product_Mapper() )->map_product( $product );
+			$this->assertSame(
+				[
+					'id'     => $id,
+					'delete' => 'true',
+				],
+				array_filter( $row, static fn( $value ) => null !== $value )
+			);
+		} finally {
+			remove_filter( 'wc_stripe_agentic_commerce_map_product', $filter );
+		}
+	}
+
+	public function provide_filtered_removal_ids(): array {
+		return [ [ [ 'id' => 'custom-id' ], 'custom-id' ], [ [ 'id' => 0 ], '0' ], [ false, 'base-id' ], [ [ 'id' => [] ], 'base-id' ] ];
+	}
+
+	/**
 	 * Deliberate public overrides can still expose unpublished catalog data.
 	 *
 	 * @dataProvider provide_publication_override_hooks
