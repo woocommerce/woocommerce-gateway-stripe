@@ -698,8 +698,16 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker {
 				$pending,
 				fn( $row ) => $mapper->has_eligible_family_member( (int) ( $row['parent_id'] ?? 0 ), (string) ( $row['id'] ?? '' ) )
 			);
+
+			$current_pending = get_option( self::PENDING_ARCHIVES_OPTION, [] );
+			// Eligibility callbacks can queue unchecked removals. The usual scheduling
+			// guard counts the current action, so schedule the retry directly.
+			if ( array_diff_key( $current_pending, $pending ) ) {
+				as_schedule_single_action( time() + self::BATCH_DELAY_SECONDS, self::ARCHIVE_SCHEDULED_ACTION, [], 'wc-stripe' );
+				return;
+			}
 			if ( ! empty( $shared ) ) {
-				$pending = array_diff_key( get_option( self::PENDING_ARCHIVES_OPTION, [] ), $shared );
+				$pending = array_diff_key( $current_pending, $shared );
 				if ( empty( $pending ) ) {
 					delete_option( self::PENDING_ARCHIVES_OPTION );
 					return;

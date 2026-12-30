@@ -1956,15 +1956,9 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 		}
 		$this->assertNotEmpty( get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION ) );
 		$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION );
-		$other   = $this->create_simple_product_with_stock( 1 );
-		$queued  = false;
-		$filter  = function ( $sync ) use ( $action, $other, &$queued ) {
+		$filter  = function ( $sync ) use ( $action ) {
 			if ( 'exception' === $action ) {
 				throw new Exception( 'Family eligibility unavailable' );
-			}
-			if ( 'arriving removal' === $action && ! $queued ) {
-				$queued = true;
-				$this->sut->track_product_archive( $other );
 			}
 			return $sync;
 		};
@@ -1989,7 +1983,7 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 		update_option( WC_Stripe_Agentic_Commerce_Integration::LAST_UPLOAD_OPTION, [ 'hash' => 'existing' ] );
 		try {
 			$this->sut->sync_archives();
-			$this->assertSame( 'arriving removal' === $action ? [ (string) $other->get_id() ] : [], $uploaded );
+			$this->assertSame( [], $uploaded );
 			if ( 'exception' === $action ) {
 				$this->assertSame( $pending, get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION ) );
 				$this->assertSame( [ 'hash' => 'existing' ], get_option( WC_Stripe_Agentic_Commerce_Integration::LAST_UPLOAD_OPTION ) );
@@ -2003,7 +1997,95 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 	}
 
 	public function provide_child_removals(): array {
-		return [ [ 'disable' ], [ 'delete' ], [ 'arriving removal' ], [ 'exception' ] ];
+		return [ [ 'disable' ], [ 'delete' ], [ 'exception' ] ];
+	}
+
+	/**
+	 * Eligibility callbacks can queue removals that still need a family check.
+	 *
+	 * @dataProvider provide_removals_during_family_check
+	 * @param bool $shared_id Whether the late removal shares an eligible sibling's ID.
+	 */
+	public function test_archives_queued_during_family_check_are_deferred( bool $shared_id ): void {
+		$parent = WC_Helper_Product::create_variation_product();
+		$parent->set_sku( 'shared-archive' );
+		$parent->save();
+		$children = $parent->get_children();
+		foreach ( $children as $id ) {
+			$child = wc_get_product( $id );
+			$child->set_sku( '' );
+			$child->save();
+		}
+		$late_id = $shared_id ? $children[1] : $this->create_simple_product_with_stock( 1 )->get_id();
+		$this->complete_onboarding();
+		$this->sut->register_hooks();
+		WC_Stripe_API::set_secret_key( 'sk_test_fake' );
+		as_unschedule_all_actions( WC_Stripe_Agentic_Commerce_Inventory_Tracker::ARCHIVE_SCHEDULED_ACTION );
+		wp_delete_post( $children[0], true );
+
+		$queued = false;
+		$retry  = false;
+		$filter = function ( $sync ) use ( $late_id, $shared_id, &$queued, &$retry ) {
+			if ( ! $queued ) {
+				$queued = true;
+				wp_delete_post( $late_id, true );
+			}
+			return $shared_id && ! $retry ? false : $sync;
+		};
+		add_filter( 'wc_stripe_agentic_commerce_should_sync_product', $filter );
+		$uploaded = [];
+		add_filter(
+			'wc_stripe_agentic_commerce_files_api_pre_request',
+			function ( $pre, $path ) use ( &$uploaded ) {
+				$uploaded[] = $this->read_column_from_csv( $path, 'id' );
+				return [ 'id' => 'file_deferred' ];
+			},
+			10,
+			2
+		);
+		add_filter(
+			'wc_stripe_agentic_commerce_import_set_pre_request',
+			static fn() => [
+				'id'     => 'impset_deferred',
+				'status' => 'pending',
+			]
+		);
+		$action_query = [
+			'hook'   => WC_Stripe_Agentic_Commerce_Inventory_Tracker::ARCHIVE_SCHEDULED_ACTION,
+			'group'  => 'wc-stripe',
+			'status' => ActionScheduler_Store::STATUS_PENDING,
+		];
+		try {
+			$actions = as_get_scheduled_actions( $action_query, 'ids' );
+			$this->assertCount( 1, $actions );
+			$action_id = (int) reset( $actions );
+			ActionScheduler::runner()->process_action( $action_id, 'PHPUnit' );
+			$this->assertSame( ActionScheduler_Store::STATUS_COMPLETE, ActionScheduler::store()->get_status( $action_id ) );
+			$this->assertSame( [], $uploaded );
+			$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
+			$this->assertCount( 2, $pending );
+			$this->assertArrayHasKey( $children[0], $pending );
+			$this->assertArrayHasKey( $late_id, $pending );
+
+			$actions = as_get_scheduled_actions( $action_query, 'ids' );
+			$this->assertCount( 1, $actions );
+			$retry     = true;
+			$action_id = (int) reset( $actions );
+			ActionScheduler::runner()->process_action( $action_id, 'PHPUnit' );
+			$this->assertSame( ActionScheduler_Store::STATUS_COMPLETE, ActionScheduler::store()->get_status( $action_id ) );
+			$this->assertSame( $shared_id ? [] : [ [ (string) $late_id ] ], $uploaded );
+			$this->assertEmpty( get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION ) );
+		} finally {
+			remove_filter( 'wc_stripe_agentic_commerce_should_sync_product', $filter );
+			as_unschedule_all_actions( WC_Stripe_Agentic_Commerce_Inventory_Tracker::ARCHIVE_SCHEDULED_ACTION );
+		}
+	}
+
+	public function provide_removals_during_family_check(): array {
+		return [
+			'unrelated removal with shared original' => [ false ],
+			'shared removal without shared original' => [ true ],
+		];
 	}
 
 	/**
