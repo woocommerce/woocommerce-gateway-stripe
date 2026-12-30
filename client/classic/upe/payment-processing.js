@@ -33,7 +33,6 @@ import {
 	unblockCheckoutForm,
 } from '../../stripe-utils/checkout-form';
 import { navigateTo, reloadPage } from 'wcstripe/utils/navigation';
-import { scheduleCheckoutSessionRetry } from 'wcstripe/stripe-utils/checkout-session-retry';
 import { __, sprintf } from '@wordpress/i18n';
 import {
 	OPTIMIZED_CHECKOUT_DEFAULT_LAYOUT,
@@ -112,7 +111,6 @@ let mountInProgress = null;
  * @type {boolean}
  */
 let adaptivePricingSyncFailed = false;
-let cancelCheckoutSessionRetry = () => {};
 
 /**
  * Bumped on each resync. Back-to-back `updated_checkout` events can overlap two
@@ -143,7 +141,6 @@ export function trackMountInProgress( promise ) {
  * Initialize the UPE components for each payment method type.
  */
 export function initializeUPEComponents() {
-	cancelCheckoutSessionRetry();
 	const paymentMethodsConfig =
 		getStripeServerData()?.paymentMethodsConfig ?? {};
 	for ( const paymentMethodType in paymentMethodsConfig ) {
@@ -179,7 +176,6 @@ export function initializeUPEComponents() {
  * @return {Promise<void>}
  */
 export async function maybeUpdateAdaptivePricingCheckoutSession() {
-	cancelCheckoutSessionRetry();
 	if ( ! getStripeServerData()?.isAdaptivePricingEnabled ) {
 		return;
 	}
@@ -192,10 +188,6 @@ export async function maybeUpdateAdaptivePricingCheckoutSession() {
 	}
 
 	const nativeSession = getNativeCheckoutSessionData();
-	cancelCheckoutSessionRetry = scheduleCheckoutSessionRetry(
-		nativeSession,
-		() => jQuery( document.body ).trigger( 'update_checkout' )
-	);
 	// Only an element that actually holds a session can go stale. A store that fell back to
 	// standard elements has nothing to resync, so it must not be warned about a stale total.
 	let resyncFailed = false;

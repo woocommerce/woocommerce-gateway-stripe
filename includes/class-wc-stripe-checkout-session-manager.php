@@ -189,7 +189,6 @@ class WC_Stripe_Checkout_Session_Manager {
 					$record['revision'] = $this->generate_revision_token();
 					$record['status']   = 'success';
 					$record['message']  = '';
-					unset( $record['sync_attempts'], $record['retry_after'] );
 					$this->set_record( $record );
 				}
 
@@ -228,9 +227,6 @@ class WC_Stripe_Checkout_Session_Manager {
 
 		$record       = $this->get_record();
 		$cart_context = $this->build_cart_context();
-		if ( $this->has_failed() || time() < (int) ( $record['retry_after'] ?? 0 ) ) {
-			return $this->get_public_data( $record );
-		}
 
 		if ( ! is_array( $record ) || empty( $record['session_id'] ) || empty( $record['client_secret'] ) ) {
 			return $this->create_session();
@@ -319,47 +315,12 @@ class WC_Stripe_Checkout_Session_Manager {
 	 * @return array
 	 */
 	public function mark_failed( string $message ): array {
-		if ( $this->has_failed() ) {
-			return $this->get_current_data();
-		}
-
-		$record                  = $this->get_record() ?? [];
-		$record['status']        = 'error';
-		$record['message']       = $message;
-		$record['sync_attempts'] = (int) ( $record['sync_attempts'] ?? 0 ) + 1;
-		$record['retry_after']   = time() + 2 ** $record['sync_attempts'];
+		$record            = $this->get_record() ?? [];
+		$record['status']  = 'error';
+		$record['message'] = $message;
 		$this->set_record( $record );
-		if ( $this->has_failed() ) {
-			wc_add_notice(
-				__( 'Adaptive Pricing is temporarily unavailable. Please review your order total and enter your payment details again.', 'woocommerce-gateway-stripe' ),
-				'notice',
-				[ 'wc_stripe_checkout_session_recovery' => true ]
-			);
-		}
 
 		return $this->get_public_data( $record );
-	}
-
-	/**
-	 * Whether this cart exhausted its two synchronization retries.
-	 *
-	 * @since x.x.x
-	 * @return bool
-	 */
-	public function has_failed(): bool {
-		return (int) ( $this->get_record()['sync_attempts'] ?? 0 ) >= 3;
-	}
-
-	/**
-	 * Forget the cart record without removing context needed by an order's pending webhook.
-	 *
-	 * @since x.x.x
-	 * @return void
-	 */
-	public function clear_session(): void {
-		if ( WC()->session ) {
-			WC()->session->__unset( self::WC_SESSION_KEY );
-		}
 	}
 
 	/**
@@ -552,7 +513,6 @@ class WC_Stripe_Checkout_Session_Manager {
 		}
 
 		if ( ! WC()->cart || WC()->cart->is_empty() ) {
-			$this->clear_session();
 			throw new WC_Stripe_Exception( 'Cart is empty.', __( 'Your cart is currently empty.', 'woocommerce-gateway-stripe' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 		}
 	}
@@ -597,8 +557,6 @@ class WC_Stripe_Checkout_Session_Manager {
 			'status'                      => (string) ( $record['status'] ?? 'uninitialized' ),
 			'message'                     => (string) ( $record['message'] ?? '' ),
 			'save_payment_method_enabled' => ! empty( $record['save_payment_method_enabled'] ),
-			'retry_after'                 => (int) ( $record['retry_after'] ?? 0 ),
-			'fallback'                    => (int) ( $record['sync_attempts'] ?? 0 ) >= 3,
 		];
 	}
 }

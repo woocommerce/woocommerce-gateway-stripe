@@ -1304,7 +1304,7 @@ class WC_Stripe_Checkout_Session_Manager_Test extends WP_UnitTestCase {
 		$this->assertNotFalse( has_filter( 'woocommerce_update_order_review_fragments', [ $lifecycle, 'add_classic_fragment' ] ) );
 
 		$schema = WC_Stripe_Checkout_Session_Lifecycle::get_store_api_schema();
-		$this->assertSame( [ 'session_id', 'client_secret', 'revision', 'status', 'message', 'save_payment_method_enabled', 'retry_after', 'fallback' ], array_keys( $schema ) );
+		$this->assertSame( [ 'session_id', 'client_secret', 'revision', 'status', 'message', 'save_payment_method_enabled' ], array_keys( $schema ) );
 
 		remove_action( 'woocommerce_review_order_after_payment', [ $lifecycle, 'render_classic_placeholder' ] );
 		remove_filter( 'woocommerce_update_order_review_fragments', [ $lifecycle, 'add_classic_fragment' ], 20 );
@@ -1433,7 +1433,7 @@ class WC_Stripe_Checkout_Session_Manager_Test extends WP_UnitTestCase {
 		$this->assertSame( $expired_fragments, $fragments );
 	}
 
-	public function test_store_api_data_clears_the_session_when_the_cart_is_empty(): void {
+	public function test_store_api_data_preserves_the_session_when_the_cart_is_empty(): void {
 		$restore = $this->enable_adaptive_pricing();
 		$record  = [
 			'session_id'    => 'cs_test_store_api_empty_cart',
@@ -1451,142 +1451,11 @@ class WC_Stripe_Checkout_Session_Manager_Test extends WP_UnitTestCase {
 		WC_Stripe_Logger::$logger = $mock_logger;
 
 		try {
-			$this->assertSame( 'uninitialized', WC_Stripe_Checkout_Session_Lifecycle::get_store_api_data()['status'] );
-			$this->assertNull( WC()->session->get( 'wc_stripe_checkout_session' ) );
+			$this->assertSame( $current, WC_Stripe_Checkout_Session_Lifecycle::get_store_api_data() );
+			$this->assertSame( $record, WC()->session->get( 'wc_stripe_checkout_session' ) );
 		} finally {
 			WC_Stripe_Logger::$logger = $original_logger;
 			$restore();
-		}
-	}
-
-	/**
-	 * @dataProvider provide_sync_retry_paths
-	 * @param bool $classic Use classic fragments instead of Store API responses.
-	 * @param bool $recover Let the first retry succeed.
-	 */
-	public function test_sync_failures_back_off_then_recover_or_fall_back( bool $classic, bool $recover ): void {
-		$product = WC_Helper_Product::create_simple_product( true, [ 'regular_price' => 25 ] );
-		$key     = WC()->cart->add_to_cart( $product->get_id() );
-		WC()->cart->calculate_totals();
-		$restore  = $this->enable_adaptive_pricing();
-		$requests = 0;
-		$fail     = false;
-		add_filter(
-			'pre_http_request',
-			static function ( $response, $args, $url ) use ( &$requests, &$fail ) {
-				if ( false === strpos( $url, '/checkout/sessions' ) ) {
-					return $response;
-				}
-				++$requests;
-				return [
-					'response' => [ 'code' => $fail ? 503 : 200 ],
-					'headers'  => [ 'Content-Type' => 'application/json' ],
-					'body'     => wp_json_encode(
-						$fail
-						? [
-							'error' => [
-								'type'    => 'api_error',
-								'message' => 'Temporary outage',
-							],
-						]
-						: [
-							'id'            => 'cs_test_retry',
-							'client_secret' => 'cs_test_retry_secret',
-						]
-					),
-				];
-			},
-			10,
-			3
-		);
-		$manager   = WC_Stripe_Checkout_Session_Manager::get_instance();
-		$lifecycle = new WC_Stripe_Checkout_Session_Lifecycle( $manager );
-		$sync      = function () use ( $classic, $lifecycle ): array {
-			if ( ! $classic ) {
-				return WC_Stripe_Checkout_Session_Lifecycle::get_store_api_data();
-			}
-			$fragments = $lifecycle->add_classic_fragment( [] );
-			return json_decode( $this->get_fragment_session_data( $fragments['#wc-stripe-checkout-session-data'] ), true );
-		};
-		try {
-			$initial = $manager->synchronize();
-			WC()->cart->set_quantity( $key, 2 );
-			$fail = true;
-			for ( $attempt = 1; $attempt <= ( $recover ? 1 : 3 ); ++$attempt ) {
-				$failed = $sync();
-				$this->assertSame( 'error', $failed['status'] );
-				$this->assertSame( $initial['revision'], $failed['revision'] );
-				$this->assertGreaterThanOrEqual( time() + 2 ** $attempt - 1, $failed['retry_after'] );
-				for ( $response = 0; $response < 5; ++$response ) {
-					$this->assertSame( $failed, $sync() );
-				}
-				$this->assertSame( 1 + $attempt, $requests );
-				$record                = WC()->session->get( 'wc_stripe_checkout_session' );
-				$record['retry_after'] = time() - 1;
-				WC()->session->set( 'wc_stripe_checkout_session', $record );
-			}
-			if ( $recover ) {
-				$fail      = false;
-				$recovered = $sync();
-				$this->assertSame( 'success', $recovered['status'] );
-				$this->assertNotSame( $initial['revision'], $recovered['revision'] );
-				$this->assertSame( 0, $recovered['retry_after'] );
-				$this->assertFalse( $recovered['fallback'] );
-				$this->assertSame( $recovered, $sync() );
-				$this->assertSame( 3, $requests );
-			} else {
-				$this->assertTrue( $sync()['fallback'] );
-				$this->assertSame( 4, $requests );
-				$this->assertFalse( WC_Stripe_Helper::is_adaptive_pricing_supported() );
-				$this->assertSame( 1, wc_notice_count( 'notice' ) );
-			}
-		} finally {
-			wc_clear_notices();
-			$restore();
-		}
-	}
-
-	public function provide_sync_retry_paths(): array {
-		return [
-			'classic recovery' => [ true, true ],
-			'classic fallback' => [ true, false ],
-			'blocks recovery'  => [ false, true ],
-			'blocks fallback'  => [ false, false ],
-		];
-	}
-
-	public function test_empty_cart_discards_retry_state_but_preserves_linked_order_context(): void {
-		$manager = WC_Stripe_Checkout_Session_Manager::get_instance();
-		WC()->session->set(
-			'wc_stripe_checkout_session',
-			[
-				'session_id'    => 'cs_test_linked',
-				'sync_attempts' => 3,
-			]
-		);
-		WC_Stripe_Checkout_Session_Context::set_context( 'cs_test_linked', [ 'order_id' => 123 ] );
-		WC()->cart->empty_cart();
-		$this->assertNull( WC()->session->get( 'wc_stripe_checkout_session' ) );
-		$this->assertFalse( $manager->has_failed() );
-		$this->assertSame( 123, WC_Stripe_Checkout_Session_Context::get_context( 'cs_test_linked' )['order_id'] );
-		WC_Stripe_Checkout_Session_Context::delete_context( 'cs_test_linked' );
-	}
-
-	public function test_missing_cart_discards_the_stored_record(): void {
-		$cart = WC()->cart;
-		WC()->session->set(
-			'wc_stripe_checkout_session',
-			[
-				'status'        => 'error',
-				'sync_attempts' => 3,
-			]
-		);
-		WC()->cart = null;
-		try {
-			$this->assertSame( 'uninitialized', WC_Stripe_Checkout_Session_Lifecycle::get_store_api_data()['status'] );
-			$this->assertNull( WC()->session->get( 'wc_stripe_checkout_session' ) );
-		} finally {
-			WC()->cart = $cart;
 		}
 	}
 
