@@ -6,6 +6,7 @@ import { loadStripe } from 'wcstripe/blocks/load-stripe';
 import { initializeUPEAppearance } from 'wcstripe/stripe-utils/upe-appearance';
 import { getFontRulesFromPage } from 'wcstripe/styles/upe';
 import { getBlocksConfiguration } from 'wcstripe/blocks/utils';
+import { scheduleCheckoutSessionRetry } from 'wcstripe/stripe-utils/checkout-session-retry';
 
 const stripePromise = loadStripe();
 
@@ -92,6 +93,25 @@ export const CheckoutContainer = ( props ) => {
 
 	const embeddedSession =
 		cartData?.extensions?.[ 'wc-stripe/checkout-session' ];
+	useEffect(
+		() =>
+			scheduleCheckoutSessionRetry( embeddedSession, () => {
+				extensionCartUpdate( {
+					namespace: 'wc-stripe/checkout-session',
+					data: { action: 'sync' },
+				} ).catch( ( error ) => {
+					// eslint-disable-next-line no-console
+					console.error( error );
+				} );
+			} ),
+		// The server deadline stays stable when unrelated cart responses arrive.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+		[
+			embeddedSession?.status,
+			embeddedSession?.retry_after,
+			embeddedSession?.fallback,
+		]
+	);
 	const embeddedSessionId =
 		embeddedSession?.status === 'success'
 			? embeddedSession?.session_id

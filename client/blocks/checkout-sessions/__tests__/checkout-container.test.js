@@ -190,6 +190,33 @@ describe( 'CheckoutSessionsContainer', () => {
 		} );
 
 		it.each( [
+			[
+				'a retry deadline',
+				{ status: 'error', retry_after: Date.now() / 1000 + 2 },
+				2,
+			],
+			[ 'a successful sync', { status: 'success' }, 1 ],
+		] )(
+			'retries only for %s',
+			async ( _label, laterSession, expectedRequests ) => {
+				jest.useFakeTimers();
+				try {
+					const { rerender } = render( renderContainer( INITIAL ) );
+					await act( async () => {} );
+					rerender(
+						renderContainer( { ...INITIAL, ...laterSession } )
+					);
+					await act( async () => jest.advanceTimersByTime( 3000 ) );
+					expect( extensionCartUpdate ).toHaveBeenCalledTimes(
+						expectedRequests
+					);
+				} finally {
+					jest.useRealTimers();
+				}
+			}
+		);
+
+		it.each( [
 			[ 'a later cart response', INITIAL, REPLACEMENT, 2 ],
 			[
 				'the cart before the initial sync settles',

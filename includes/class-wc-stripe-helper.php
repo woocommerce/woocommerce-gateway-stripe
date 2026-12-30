@@ -1544,7 +1544,7 @@ class WC_Stripe_Helper {
 
 		// If this customer previously hit a Checkout Session amount mismatch,
 		// disable Adaptive Pricing for the session.
-		if ( WC_Stripe_Checkout_Session_Context::was_amount_mismatch_detected() ) {
+		if ( WC_Stripe_Checkout_Session_Context::was_amount_mismatch_detected() || WC_Stripe_Checkout_Session_Manager::get_instance()->has_failed() ) {
 			return false;
 		}
 

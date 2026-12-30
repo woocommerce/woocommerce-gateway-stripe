@@ -53,6 +53,7 @@ class WC_Stripe_Checkout_Session_Lifecycle {
 	 * @return void
 	 */
 	public function init_classic_hooks(): void {
+		add_action( 'woocommerce_cart_emptied', [ $this->manager, 'clear_session' ] );
 		add_action( 'woocommerce_review_order_after_payment', [ $this, 'render_classic_placeholder' ] );
 		add_filter( 'woocommerce_update_order_review_fragments', [ $this, 'add_classic_fragment' ], 20 );
 	}
@@ -103,7 +104,11 @@ class WC_Stripe_Checkout_Session_Lifecycle {
 	 * @return array
 	 */
 	public function add_classic_fragment( array $fragments ): array {
-		if ( self::is_cart_empty() || ! self::is_adaptive_pricing_enabled() ) {
+		if ( self::is_cart_empty() ) {
+			$this->manager->clear_session();
+			return $fragments;
+		}
+		if ( ! self::is_adaptive_pricing_enabled() && ! $this->manager->has_failed() ) {
 			return $fragments;
 		}
 
@@ -158,6 +163,16 @@ class WC_Stripe_Checkout_Session_Lifecycle {
 				'type'        => 'boolean',
 				'readonly'    => true,
 			],
+			'retry_after'                 => [
+				'description' => __( 'Earliest synchronization retry time.', 'woocommerce-gateway-stripe' ),
+				'type'        => 'integer',
+				'readonly'    => true,
+			],
+			'fallback'                    => [
+				'description' => __( 'Whether checkout should use standard Stripe payment.', 'woocommerce-gateway-stripe' ),
+				'type'        => 'boolean',
+				'readonly'    => true,
+			],
 		];
 	}
 
@@ -174,7 +189,8 @@ class WC_Stripe_Checkout_Session_Lifecycle {
 		$current = $manager->get_current_data();
 
 		if ( self::is_cart_empty() ) {
-			return $current;
+			$manager->clear_session();
+			return $manager->get_current_data();
 		}
 
 		if ( ! self::$store_api_sync_requested && empty( $current['session_id'] ) ) {
