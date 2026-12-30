@@ -4910,6 +4910,8 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	/**
 	 * A Stripe Dashboard refund in a three-decimal currency is recorded with the
 	 * currency's 1000 minor units, not divided by 100.
+	 *
+	 * @since x.x.x
 	 */
 	public function test_process_webhook_refund_records_three_decimal_currency_amount() {
 		$order = WC_Helper_Order::create_order();
@@ -4953,6 +4955,8 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	/**
 	 * Refund and remaining-charge amounts honor zero-, two- and three-decimal currencies.
 	 *
+	 * @since x.x.x
+	 *
 	 * @dataProvider provide_refund_amount_currencies
 	 *
 	 * @param string $currency           Stripe charge currency.
@@ -4986,6 +4990,10 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Data provider for currency decimal-place refund tests.
+	 *
+	 * @since x.x.x
+	 *
 	 * @return array<string, array{0: string, 1: int, 2: int, 3: float, 4: float}>
 	 */
 	public function provide_refund_amount_currencies(): array {
