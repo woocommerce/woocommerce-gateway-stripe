@@ -92,9 +92,8 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker {
 		add_action( 'wp_trash_post', [ $this, 'maybe_track_product_archive' ] );
 		// Products leaving the feed query need a queued removal; entering
 		// `publish` cancels one. Children of unpublished variable parents remain
-		// in the full feed, which handles their removals. Untrash
-		// restores to draft by default, so an unconditional `untrash_post`
-		// cancel would leave a draft product live on Stripe.
+		// in the full feed, which handles their removals. WooCommerce restores
+		// the previous status on untrash, which may still be unpublished.
 		add_action( 'transition_post_status', [ $this, 'handle_status_transition' ], 10, 3 );
 		// A type change out of the feed query (e.g. simple→grouped) fires no
 		// status transition, so it needs its own removal hook.
@@ -316,8 +315,8 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker {
 	 * @return void
 	 */
 	public function track_product_archive( \WC_Product $product ): void {
-		// Variations are the actual feed entries and a parent's status change
-		// doesn't cascade to them — expand the parent into its children.
+		// Variations are the feed entries; capture their IDs before deletion
+		// erases an inherited SKU.
 		$products = [ $product ];
 		if ( $product->is_type( ProductType::VARIABLE ) ) {
 			$products = $this->load_variations( $product->get_id() );
@@ -632,11 +631,9 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker {
 	/**
 	 * Execute archive sync process.
 	 *
-	 * Runs one minute after the first tracked deletion, trash, or unpublish and
-	 * uploads the pending `delete=true` rows as a product_catalog_feed
-	 * ImportSet. On failure the queue is retained for retry. Unlike inventory,
-	 * it is neither deferred to the full sync (which cannot delete out-of-query
-	 * products) nor pruned by eligibility (removals stay valid when excluded).
+	 * Uploads pending `delete=true` rows as a product_catalog_feed ImportSet.
+	 * Delivery exceptions retain the queue for a later flush. The full sync
+	 * cannot replace these removals because their products have left its query.
 	 *
 	 * @since 10.6.0
 	 * @return void

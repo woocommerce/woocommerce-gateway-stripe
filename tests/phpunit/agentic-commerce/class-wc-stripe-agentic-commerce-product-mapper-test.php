@@ -1575,9 +1575,8 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * A variation whose parent is no longer a variable product is ineligible:
-	 * variation posts survive a parent type switch and still match the feed
-	 * query, so without this they would keep syncing as stale rows.
+	 * Disabled variation cleanup can leave orphaned rows in the feed query;
+	 * a non-variable parent must not let them export catalog data.
 	 *
 	 * @return void
 	 */
@@ -1588,7 +1587,7 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper_Test extends WP_UnitTestCase {
 		try {
 			$this->assertTrue( \WC_Stripe_Agentic_Commerce_Product_Mapper::should_sync_product( $variation ) );
 
-			// Simulate the merchant switching the product type away from variable.
+			// Bypass WooCommerce's normal child cleanup to create an orphan.
 			// A real save invalidates WC's product-type cache; the direct term
 			// write here doesn't, so invalidate it explicitly.
 			wp_set_object_terms( $parent->get_id(), 'simple', 'product_type' );

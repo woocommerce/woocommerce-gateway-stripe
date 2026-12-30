@@ -1636,9 +1636,8 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 	}
 
 	/**
-	 * Unpublishing (or trashing) a variable parent expands to its variations:
-	 * they are the actual feed entries, and WordPress doesn't cascade the
-	 * parent's status change to them.
+	 * Capture variation IDs before a variable parent's deletion erases
+	 * inherited identifiers; the parent itself is not a feed entry.
 	 *
 	 * @return void
 	 */

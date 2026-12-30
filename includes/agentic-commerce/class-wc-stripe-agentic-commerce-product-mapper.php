@@ -110,7 +110,6 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper implements ProductMapperInterfac
 	public function map_product_with_diagnostics( \WC_Product $product ): array {
 		// Stripe imports run in upsert mode, so omission never removes a product —
 		// ineligible products map to an explicit `delete=true` row instead.
-		// Re-emitted every sync: deletes are idempotent and self-heal a lost upload.
 		if ( ! self::should_sync_product( $product ) ) {
 			return [
 				'row'                     => $this->map_delete_row( $product ),
@@ -1375,9 +1374,8 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper implements ProductMapperInterfac
 	/**
 	 * Whether the variation's parent is missing or no longer a variable product.
 	 *
-	 * Switching a variable product to another type keeps its variation posts,
-	 * and the feed query still selects them; without this check those stale
-	 * rows would keep syncing (or, for a deleted parent, hard-fail the walk).
+	 * Missing parents or disabled variation cleanup can leave orphaned rows
+	 * in the feed query; these must not export catalog data or fail the walk.
 	 *
 	 * @since x.x.x
 	 * @param \WC_Product $product Product to check.
@@ -1447,16 +1445,16 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper implements ProductMapperInterfac
 		 * Returning false suppresses catalog data and inventory updates, but
 		 * still permits removal notices for previously exported products.
 		 *
-		 * For large-scale exclusions, also hook `wc_stripe_agentic_commerce_product_query_args`
-		 * to scope the full-feed query — that avoids loading the product at all
-		 * and keeps the validator's skipped-product log unpolluted.
+		 * Query-level exclusions bypass this mapper and cannot remove previously
+		 * exported products. Keep those products in the query so this filter can
+		 * emit their removal rows.
 		 *
 		 * Lifecycle contract: an excluded product is exported as a `delete=true`
 		 * row, removing it from Stripe's catalog on the next full sync (upsert
 		 * mode ignores mere omission); the inventory tracker still drops delta
 		 * events for it. Adapters whose filter outcome changes MUST fire
 		 * `do_action( 'wc_stripe_agentic_commerce_schedule_full_resync' )` for
-		 * immediate convergence.
+		 * a prompt full-feed sync.
 		 *
 		 * Also runs per row on the admin Products list (sync-status column),
 		 * so callbacks must be fast.
