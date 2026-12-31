@@ -1427,6 +1427,8 @@ trait WC_Stripe_Subscriptions_Trait {
 	}
 
 	/**
+	 * Checks whether a value is a Stripe Charge object.
+	 *
 	 * @since x.x.x
 	 *
 	 * @param mixed $charge Value resolved from a Stripe response.
