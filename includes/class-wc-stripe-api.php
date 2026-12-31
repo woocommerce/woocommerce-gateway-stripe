@@ -300,16 +300,29 @@ class WC_Stripe_API {
 			return true;
 		}
 
+		$decoded = json_decode( $body );
+
 		// Proxies also use codes Stripe does not, such as 520.
-		$code = (int) wp_remote_retrieve_response_code( $response );
-		if ( 500 > $code || 599 < $code ) {
-			return false;
+		if ( ! self::is_server_error( $response ) ) {
+			// Stripe always answers with a JSON object. Callers that did not ask for a resend still get what was sent.
+			return self::$resend_inconclusive_requests && ! is_object( $decoded );
 		}
 
 		// Only a Stripe error is an object with a type.
-		$decoded = json_decode( $body );
 
 		return ! is_object( $decoded ) || ! is_object( $decoded->error ?? null ) || empty( $decoded->error->type );
+	}
+
+	/**
+	 * Whether the response has a 5xx status.
+	 *
+	 * @param array|WP_Error $response The raw response.
+	 * @return bool
+	 */
+	private static function is_server_error( $response ): bool {
+		$code = (int) wp_remote_retrieve_response_code( $response );
+
+		return 500 <= $code && 599 >= $code;
 	}
 
 	/**
@@ -465,8 +478,8 @@ class WC_Stripe_API {
 
 		$is_outage = WC_Stripe_API_Outage_Status::is_outage_response( $response );
 
-		// A proxy 5xx is unknown too, but it is not a Stripe outage.
-		if ( $is_outage || ( ! empty( wp_remote_retrieve_body( $response ) ) && self::is_resendable_response( $response ) ) ) {
+		// Other 5xx codes and unreadable answers are unknown too, but they are not a Stripe outage.
+		if ( $is_outage || ( ! empty( wp_remote_retrieve_body( $response ) ) && ( self::is_server_error( $response ) || self::is_resendable_response( $response ) ) ) ) {
 			if ( $is_outage ) {
 				WC_Stripe_API_Outage_Status::record_outage();
 			}
