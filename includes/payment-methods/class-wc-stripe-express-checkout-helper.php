@@ -1586,13 +1586,11 @@ class WC_Stripe_Express_Checkout_Helper {
 
 		$sanitized_state_string = $this->sanitize_string( $state );
 		foreach ( $pr_states[ $country ] as $wc_state_abbr => $pr_state ) {
-			// Checks if input state matches with Payment Request state code (0), name (1) or localName (2).
-			if (
-				( ! empty( $pr_state[0] ) && $sanitized_state_string === $this->sanitize_string( $pr_state[0] ) ) ||
-				( ! empty( $pr_state[1] ) && $sanitized_state_string === $this->sanitize_string( $pr_state[1] ) ) ||
-				( ! empty( $pr_state[2] ) && $sanitized_state_string === $this->sanitize_string( $pr_state[2] ) )
-			) {
-				return $wc_state_abbr;
+			// Check if the input state matches any of the known aliases.
+			foreach ( $pr_state as $pr_state_name ) {
+				if ( ! empty( $pr_state_name ) && $sanitized_state_string === $this->sanitize_string( $pr_state_name ) ) {
+					return $wc_state_abbr;
+				}
 			}
 		}
 

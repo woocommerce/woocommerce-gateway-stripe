@@ -2161,6 +2161,84 @@ class WC_Stripe_Express_Checkout_Helper_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Bulgarian provinces from Apple Pay and Google Pay normalize to WooCommerce codes.
+	 *
+	 * The wallets send the province as free text in Bulgarian or English, and the translated WooCommerce
+	 * state names cannot be relied on to match it.
+	 *
+	 * @param string $state    State value from the wallet.
+	 * @param string $expected Expected WooCommerce state code.
+	 * @return void
+	 * @dataProvider provide_bulgarian_wallet_states
+	 */
+	public function test_get_normalized_state_maps_bulgarian_provinces( string $state, string $expected ): void {
+		$wc_stripe_ece_helper = new WC_Stripe_Express_Checkout_Helper();
+		$this->assertSame( $expected, $wc_stripe_ece_helper->get_normalized_state( $state, 'BG' ) );
+	}
+
+	/**
+	 * Provider for `test_get_normalized_state_maps_bulgarian_provinces`.
+	 *
+	 * @return array<string, array{string, string}>
+	 */
+	public function provide_bulgarian_wallet_states(): array {
+		return [
+			'Sofia City in Bulgarian capitals'    => [ 'СОФИЯ', 'BG-22' ],
+			'Sofia City in Bulgarian'             => [ 'София', 'BG-22' ],
+			'Sofia City with the city suffix'     => [ 'София-град', 'BG-22' ],
+			'Sofia City as English province name' => [ 'Sofia City Province', 'BG-22' ],
+			'Sofia Province in Bulgarian'         => [ 'Софийска област', 'BG-23' ],
+			'Sofia Province in English'           => [ 'Sofia Province', 'BG-23' ],
+			'Plovdiv in Bulgarian'                => [ 'Пловдив', 'BG-16' ],
+			'Plovdiv as English province name'    => [ 'Plovdiv Province', 'BG-16' ],
+			'Veliko Tarnovo in Bulgarian'         => [ 'Велико Търново', 'BG-04' ],
+			'Yambol in English'                   => [ 'Yambol', 'BG-28' ],
+			'Already normalized code'             => [ 'BG-03', 'BG-03' ],
+			'Unknown value is returned unchanged' => [ 'Unknown Province', 'Unknown Province' ],
+		];
+	}
+
+	/**
+	 * Every WooCommerce state code for Bulgaria has a wallet mapping.
+	 *
+	 * @return void
+	 */
+	public function test_bulgarian_express_checkout_states_cover_woocommerce_states(): void {
+		$wc_state_codes      = array_keys( WC()->countries->get_states( 'BG' ) );
+		$express_state_codes = array_keys( WC_Stripe_Express_Checkout_Button_States::STATES['BG'] );
+
+		sort( $wc_state_codes );
+		sort( $express_state_codes );
+
+		$this->assertSame( $wc_state_codes, $express_state_codes );
+	}
+
+	/**
+	 * Billing and shipping addresses with Bulgarian provinces are normalized before Store API validation.
+	 *
+	 * @return void
+	 */
+	public function test_normalize_state_with_bulgarian_address_data(): void {
+		$wc_stripe_ece_helper = new WC_Stripe_Express_Checkout_Helper();
+
+		$result = $wc_stripe_ece_helper->normalize_state(
+			[
+				'billing_address'  => [
+					'country' => 'BG',
+					'state'   => 'СОФИЯ',
+				],
+				'shipping_address' => [
+					'country' => 'BG',
+					'state'   => 'Varna Province',
+				],
+			]
+		);
+
+		$this->assertSame( 'BG-22', $result['billing_address']['state'] );
+		$this->assertSame( 'BG-03', $result['shipping_address']['state'] );
+	}
+
+	/**
 	 * Test normalize_state method with address data.
 	 *
 	 * This tests the full normalization flow with billing and shipping addresses.
