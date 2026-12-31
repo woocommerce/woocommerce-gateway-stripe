@@ -1165,7 +1165,7 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 	 * @param int    $expected_requests Expected number of PaymentIntent requests.
 	 * @param string $expected_status   Expected renewal order status.
 	 */
-	public function test_renewal_resends_a_timed_out_payment_request_with_the_same_key( $lock_seconds, $expected_requests, $expected_status ) {
+	public function test_renewal_resends_a_timed_out_payment_request_with_the_same_key( int $lock_seconds, int $expected_requests, string $expected_status ): void {
 		$renewal_order    = WC_Helper_Order::create_order();
 		$idempotency_keys = [];
 
@@ -1237,6 +1237,7 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 		}
 
 		$this->assertCount( $expected_requests, $idempotency_keys );
+		$this->assertNotEmpty( $idempotency_keys[0] );
 		$this->assertCount( 1, array_unique( $idempotency_keys ) );
 		$this->assertSame( $expected_status, wc_get_order( $renewal_order->get_id() )->get_status() );
 	}
