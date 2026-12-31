@@ -3423,8 +3423,12 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 	/**
 	 * A Checkout Session amount mismatch fails only that checkout: the Session is invalidated and the customer session is flagged.
+	 *
+	 * @dataProvider provide_checkout_session_order_total_changes
+	 * @param float  $final_total Final order total after the session snapshot.
+	 * @param string $final_currency Final order currency after the session snapshot.
 	 */
-	public function test_process_payment_with_checkout_session_rejects_amount_mismatch() {
+	public function test_process_payment_with_checkout_session_rejects_amount_mismatch( float $final_total, string $final_currency ) {
 		$this->enable_checkout_sessions();
 
 		$session_id       = 'cs_test_amount_mismatch';
@@ -3443,9 +3447,16 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$order = WC_Helper_Order::create_order();
 		$order->set_payment_method( WC_Stripe_UPE_Payment_Gateway::ID );
 		$order->set_status( OrderStatus::PENDING );
+		$order->set_total( 50 );
+		$order->set_currency( 'USD' );
 		$order->save();
 
-		$this->store_checkout_session_context_for_order( $session_id, $order, [ 'amount' => 100 ] );
+		$this->store_checkout_session_context_for_order( $session_id, $order );
+
+		// Extensions can change the final order without triggering a cart/session synchronization.
+		$order->set_total( $final_total );
+		$order->set_currency( $final_currency );
+		$order->save();
 
 		try {
 			$result                     = $this->mock_gateway->process_payment( $order->get_id() );
@@ -3474,6 +3485,14 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		);
 
 		wc_clear_notices();
+	}
+
+	public function provide_checkout_session_order_total_changes(): array {
+		return [
+			'late total increase'  => [ 60.0, 'USD' ],
+			'late total decrease'  => [ 40.0, 'USD' ],
+			'late currency change' => [ 50.0, 'EUR' ],
+		];
 	}
 
 	/**
