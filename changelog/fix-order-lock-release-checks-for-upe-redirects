@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Ensure that locks are correctly held for redirect payment methods
