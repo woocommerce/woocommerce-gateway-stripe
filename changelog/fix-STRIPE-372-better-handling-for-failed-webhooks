@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Allow Stripe to retry webhooks that fail validation in the active mode

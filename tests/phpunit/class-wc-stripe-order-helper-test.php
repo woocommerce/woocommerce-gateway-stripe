@@ -64,6 +64,75 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * A paid order moved back from failed gets a payment status check, since checkout scheduled none
+	 * for it. A pending order keeps the check it got at checkout, so its first check isn't pushed back.
+	 * An order a webhook paid meanwhile must stay paid, even though the caller still holds it as failed.
+	 *
+	 * @param string $status          Order status before the failure is recorded.
+	 * @param bool   $paid_meanwhile  Whether another request marks the order paid behind the caller's copy.
+	 * @param string $expected_status Order status after the failure is recorded.
+	 * @param bool   $expect_check    Whether a payment status check should be scheduled.
+	 * @dataProvider provide_failure_after_charge_cases
+	 */
+	public function test_record_failure_after_charge_schedules_check_for_failed_orders( string $status, bool $paid_meanwhile, string $expected_status, bool $expect_check ): void {
+		// The check needs the reconciliation service the plugin's init() creates.
+		$this->assertNotNull( WC_Stripe::get_instance()->get_order_reconciliation() );
+
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( 'stripe' );
+		$order->set_status( $status );
+		$order->update_meta_data( '_stripe_intent_id', 'pi_failure_after_charge' );
+		$order->save();
+		$check_args = [ 'order_id' => $order->get_id() ];
+
+		if ( $paid_meanwhile ) {
+			// Write straight to the database: a webhook pays the order in another request, so this
+			// request's cached copy still says failed.
+			$this->set_order_status_in_database( $order->get_id(), 'processing' );
+		}
+
+		try {
+			$this->helper->record_failure_after_charge( $order );
+
+			$this->assertSame( $expected_status, $this->helper->get_uncached_order( $order )->get_status() );
+			$this->assertSame(
+				$expect_check,
+				as_has_scheduled_action( WC_Stripe_Order_Reconciliation::ORDER_HOOK, $check_args, WC_Stripe_Order_Reconciliation::GROUP )
+			);
+		} finally {
+			as_unschedule_all_actions( WC_Stripe_Order_Reconciliation::ORDER_HOOK, $check_args, WC_Stripe_Order_Reconciliation::GROUP );
+		}
+	}
+
+	/**
+	 * Data provider for `test_record_failure_after_charge_schedules_check_for_failed_orders`.
+	 *
+	 * @return array
+	 */
+	public function provide_failure_after_charge_cases(): array {
+		return [
+			'failed by an earlier attempt'             => [ 'failed', false, 'pending', true ],
+			'pending'                                  => [ 'pending', false, 'pending', false ],
+			'failed, then paid by a webhook meanwhile' => [ 'failed', true, 'processing', false ],
+		];
+	}
+
+	/**
+	 * Changes an order's status in the database only, leaving the caches of this request untouched.
+	 *
+	 * @param int    $order_id The order ID.
+	 * @param string $status   The new status, without the "wc-" prefix.
+	 */
+	private function set_order_status_in_database( int $order_id, string $status ): void {
+		global $wpdb;
+
+		$wpdb->update( $wpdb->posts, [ 'post_status' => 'wc-' . $status ], [ 'ID' => $order_id ] );
+		if ( \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled() ) {
+			$wpdb->update( $wpdb->prefix . 'wc_orders', [ 'status' => 'wc-' . $status ], [ 'id' => $order_id ] );
+		}
+	}
+
+	/**
 	 * Tests for getters and setters.
 	 *
 	 * @return void
@@ -238,6 +307,94 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 		$this->assertTrue( $this->helper->get_order_existing_payment_lock( $order ) > 0 );
 		$this->helper->unlock_order_payment( $order );
 		$this->assertEmpty( $this->helper->get_order_existing_payment_lock( $order ) );
+
+		// Unlocking must also free the atomic lock, or the order stays blocked until it expires.
+		// Callers such as reconciliation unlock through a freshly loaded copy of the order, and
+		// the helper can be replaced with set_instance(), so neither may keep the lock held.
+		$this->assertFalse( $this->helper->lock_order_payment( $order ) );
+		( new WC_Stripe_Order_Helper() )->unlock_order_payment( wc_get_order( $order->get_id() ) );
+		$this->assertFalse( $this->helper->lock_order_payment( $order ) );
+		$this->helper->unlock_order_payment( $order );
+	}
+
+	/**
+	 * A request must not get the lock while another request holds the atomic lock.
+	 *
+	 * @return void
+	 */
+	public function test_lock_order_payment_is_refused_while_another_request_holds_the_lock(): void {
+		$order     = WC_Helper_Order::create_order();
+		$lock_name = 'wc_stripe_order_payment_lock_' . $order->get_id();
+
+		$other_owner = WC_Stripe_Option_Lock::acquire( $lock_name, 300 );
+		$this->assertNotNull( $other_owner );
+
+		$this->assertTrue( $this->helper->lock_order_payment( $order ) );
+		$this->assertEmpty( $this->helper->get_order_existing_payment_lock( $order ) );
+
+		// A request that never got the lock must not free it for a third one.
+		$this->helper->unlock_order_payment( $order );
+		$this->assertTrue( $this->helper->lock_order_payment( $order ) );
+
+		WC_Stripe_Option_Lock::release( $lock_name, $other_owner );
+		$this->assertFalse( $this->helper->lock_order_payment( $order ) );
+		$this->helper->unlock_order_payment( $order );
+	}
+
+	/**
+	 * The holder must treat its lock as expired before another request may reclaim the row, or
+	 * both could settle the order in the same second.
+	 *
+	 * @return void
+	 */
+	public function test_payment_lock_expires_before_the_row_can_be_reclaimed(): void {
+		$order = WC_Helper_Order::create_order();
+
+		$this->assertFalse( $this->helper->lock_order_payment( $order ) );
+
+		$locked_at = (int) strtok( (string) get_option( 'wc_stripe_order_payment_lock_' . $order->get_id() ), ':' );
+		$this->assertLessThan( $locked_at + 300, $this->helper->get_order_existing_payment_lock( $order ) );
+
+		$this->helper->unlock_order_payment( $order );
+	}
+
+	/**
+	 * Requests still on an older plugin version only write the meta, so a live meta lock must be
+	 * respected during a deploy.
+	 *
+	 * @return void
+	 */
+	public function test_lock_order_payment_is_refused_while_a_legacy_meta_lock_is_live(): void {
+		$order = WC_Helper_Order::create_order();
+		$order->update_meta_data( '_stripe_lock_payment', time() + 60 );
+		$order->save_meta_data();
+
+		$this->assertTrue( $this->helper->lock_order_payment( $order ) );
+		$this->assertFalse( get_option( 'wc_stripe_order_payment_lock_' . $order->get_id() ) );
+	}
+
+	/**
+	 * A lock left behind by a request that died is reclaimed once it is older than 5 minutes, so settlement isn't blocked for longer.
+	 *
+	 * @return void
+	 */
+	public function test_lock_order_payment_reclaims_an_abandoned_lock_after_five_minutes(): void {
+		global $wpdb;
+
+		$order = WC_Helper_Order::create_order();
+		$wpdb->insert(
+			$wpdb->options,
+			[
+				'option_name'  => 'wc_stripe_order_payment_lock_' . $order->get_id(),
+				'option_value' => ( time() - 301 ) . ':abandoned',
+				'autoload'     => 'off',
+			]
+		);
+		$order->update_meta_data( '_stripe_lock_payment', time() - 1 );
+		$order->save_meta_data();
+
+		$this->assertFalse( $this->helper->lock_order_payment( $order ) );
+		$this->helper->unlock_order_payment( $order );
 	}
 
 	/**

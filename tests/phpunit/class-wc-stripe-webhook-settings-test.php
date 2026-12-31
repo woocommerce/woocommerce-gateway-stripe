@@ -532,7 +532,7 @@ class WC_Stripe_Webhook_Settings_Test extends WP_UnitTestCase {
 		$logger           = $this->createMock( WC_Logger::class );
 		$logger->method( 'debug' )->willReturnCallback(
 			function ( $message, $context ) use ( &$logged_responses ) {
-				if ( 'Stripe API response: POST webhook_endpoints' === $message ) {
+				if ( 1 === preg_match( '/\A[a-f0-9-]+-\d{4,} Stripe API response: POST webhook_endpoints\z/', $message ) ) {
 					$logged_responses[] = $context['response'];
 				}
 			}

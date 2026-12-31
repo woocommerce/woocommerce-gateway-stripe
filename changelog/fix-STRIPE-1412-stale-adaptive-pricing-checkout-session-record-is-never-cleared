@@ -1,0 +1,4 @@
+Significance: patch
+Type: dev
+
+Add regression coverage for stale Checkout Session context recovery after the cart is emptied and refilled

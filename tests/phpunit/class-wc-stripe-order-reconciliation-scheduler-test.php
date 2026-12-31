@@ -338,7 +338,7 @@ class WC_Stripe_Order_Reconciliation_Scheduler_Test extends WP_UnitTestCase {
 			$this->assertSame( [], $messages );
 		} else {
 			$this->assertCount( 1, $messages );
-			$this->assertStringStartsWith( 'No payment status check was scheduled for the order.', $messages[0] );
+			$this->assertSame( 1, preg_match( '/\A[a-f0-9-]+-\d{4,} No payment status check was scheduled for the order\./', $messages[0] ) );
 		}
 	}
 

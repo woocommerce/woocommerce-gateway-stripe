@@ -95,6 +95,8 @@ export const gatewaysInfo = {
 						) }
 					</h4>
 					<TextControl
+						__next40pxDefaultSize
+						__nextHasNoMarginBottom
 						type="number"
 						min="0"
 						max="60"

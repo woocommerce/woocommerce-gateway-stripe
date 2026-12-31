@@ -30,6 +30,7 @@ const LinkEnableSection = () => {
 		<Card className="express-checkout-settings">
 			<CardBody>
 				<CheckboxControl
+					__nextHasNoMarginBottom
 					checked={ isLinkEnabled }
 					onChange={ updateIsLinkEnabled }
 					label={ __(
