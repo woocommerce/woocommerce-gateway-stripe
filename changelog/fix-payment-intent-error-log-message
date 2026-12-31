@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Keep the raw payment intent object out of the logged error message
