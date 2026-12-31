@@ -407,10 +407,11 @@ class WC_Stripe_API {
 			);
 			$response = wp_remote_post( self::ENDPOINT . $api, $request_args );
 
-			// These answers do not say what happened to the first request.
+			// Other errors can come before Stripe checks the key, so only a card error is a final answer.
 			$resent_status = (int) wp_remote_retrieve_response_code( $response );
 			$resent_error  = json_decode( (string) wp_remote_retrieve_body( $response ) );
-			if ( in_array( $resent_status, [ 401, 403, 429 ], true ) || 'idempotency_error' === ( $resent_error->error->type ?? '' ) || 'idempotency_key_in_use' === ( $resent_error->error->code ?? '' ) ) {
+			$is_card_error = 402 === $resent_status || 'card_error' === ( $resent_error->error->type ?? '' );
+			if ( 400 <= $resent_status && ! $is_card_error && ! self::is_resendable_response( $response ) && ! WC_Stripe_API_Outage_Status::is_outage_response( $response ) ) {
 				// Stripe answered, so it is not down.
 				WC_Stripe_API_Outage_Status::record_success();
 				self::log_error_response(
