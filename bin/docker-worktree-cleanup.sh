@@ -58,10 +58,13 @@ fi
 
 # Only an e2e stack this worktree reserved in .env is its own to tear down.
 source "$(dirname "${BASH_SOURCE[0]}")/../tests/e2e/bin/e2e-stack-defaults.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/../tests/e2e/bin/worktree-env.sh"
 if [[ -z "$E2E_COMPOSE_PROJECT" ]]; then
     echo "No e2e stack reserved for this worktree, skipping e2e teardown."
 elif [[ "$E2E_COMPOSE_PROJECT" == "$E2E_DEFAULT_COMPOSE_PROJECT" ]]; then
     echo "Skipping e2e stack teardown: E2E_COMPOSE_PROJECT is the main-checkout default ($E2E_DEFAULT_COMPOSE_PROJECT)."
+elif other_worktree_env_values E2E_COMPOSE_PROJECT | grep -qxF "$E2E_COMPOSE_PROJECT"; then
+    echo "Skipping e2e stack teardown: $E2E_COMPOSE_PROJECT is also reserved in another worktree's .env."
 else
     echo "Tearing down e2e Docker stack: ${E2E_COMPOSE_PROJECT}"
     # -p selects containers and volumes by label, so no compose file is needed.

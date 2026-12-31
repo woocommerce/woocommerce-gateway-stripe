@@ -30,6 +30,16 @@ check_dep() {
 	fi
 }
 
+# Two worktrees on one project would recreate each other's containers.
+refuse_shared_e2e_project() {
+	if other_worktree_env_values E2E_COMPOSE_PROJECT | grep -qxF "$1"; then
+		error "The e2e project $1 is also reserved in another worktree's .env (see 'npm run worktree:status')."
+		echo "  If $CWD/.env was copied from another checkout, delete it and run 'npm run worktree:setup'."
+		echo "  Otherwise set a unique WORKTREE_ID in it and remove its E2E_* lines."
+		exit 1
+	fi
+}
+
 # Appends this worktree's e2e project and ports to .env. Runs in a subshell so
 # the lock's EXIT trap stays separate from the calling script's.
 reserve_e2e_stack() (
@@ -43,14 +53,7 @@ reserve_e2e_stack() (
 		id_line="WORKTREE_ID=$worktree_id"$'\n'
 	fi
 	project="$E2E_DEFAULT_COMPOSE_PROJECT-$(sanitize_worktree_id "$worktree_id")"
-	# Two worktrees on one project would recreate each other's containers.
-	if other_worktree_env_values E2E_COMPOSE_PROJECT | grep -qxF "$project"; then
-		error "The e2e project $project is already reserved in another worktree's .env."
-		echo "  Its name comes from WORKTREE_ID=$worktree_id in $CWD/.env. If that file was copied"
-		echo "  from another checkout, delete it and run 'npm run worktree:setup'; otherwise"
-		echo "  set a unique WORKTREE_ID in it."
-		exit 1
-	fi
+	refuse_shared_e2e_project "$project"
 	wp_port=$(find_free_port E2E_WP_PORT 8290 8309) && db_port=$(find_free_port E2E_DB_PORT 6800 6819) || {
 		error "No free e2e ports in 8290-8309 / 6800-6819. Run 'npm run worktree:status' to see which worktrees hold them."
 		exit 1
@@ -71,6 +74,9 @@ use_isolated_e2e_stack() {
 		# The default project in a worktree's .env was copied from the main checkout.
 		if [[ -z "$reserved" || "$reserved" == "$E2E_DEFAULT_COMPOSE_PROJECT" ]]; then
 			reserve_e2e_stack || exit 1
+		else
+			# A .env copied from another worktree carries that worktree's reservation.
+			refuse_shared_e2e_project "$reserved"
 		fi
 	fi
 
