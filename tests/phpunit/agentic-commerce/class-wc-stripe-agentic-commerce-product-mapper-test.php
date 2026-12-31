@@ -1122,21 +1122,25 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * map_product short-circuits subscription products to an empty row, the
-	 * signal the validator treats as a clean exclusion.
+	 * map_product short-circuits subscription products to a `delete=true` row,
+	 * the explicit removal signal Stripe's upsert-mode imports require.
 	 *
 	 * @return void
 	 */
-	public function test_map_product_returns_empty_row_for_subscription_products() {
+	public function test_map_product_returns_delete_row_for_subscription_products() {
 		$product = $this->getMockBuilder( WC_Product::class )
 			->disableOriginalConstructor()
-			->onlyMethods( [ 'get_type' ] )
+			->onlyMethods( [ 'get_type', 'get_sku', 'get_id' ] )
 			->getMock();
 		$product->method( 'get_type' )->willReturn( 'subscription_variation' );
+		$product->method( 'get_sku' )->willReturn( '' );
+		$product->method( 'get_id' )->willReturn( 123 );
 
 		$mapper = new \WC_Stripe_Agentic_Commerce_Product_Mapper();
+		$row    = $mapper->map_product( $product );
 
-		$this->assertSame( [], $mapper->map_product( $product ) );
+		$this->assertTrue( \WC_Stripe_Agentic_Commerce_Product_Mapper::is_delete_row( $row ) );
+		$this->assertSame( '123', $row['id'] );
 	}
 
 	/**
@@ -1182,15 +1186,15 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Test that `map_product` short-circuits to an empty row when the visibility
-	 * hook excludes the product. An empty row is the agreed signal the feed
-	 * validator's required-field check rejects, so the walker skips the entry
-	 * without polluting the validator's per-product error accumulator with
-	 * intentional exclusions.
+	 * Test that `map_product` short-circuits to a `delete=true` row when the
+	 * visibility hook excludes the product. Stripe's upsert-mode imports leave
+	 * omitted products in the catalog, so the removal must be explicit; only
+	 * `id` and `delete` carry data, keeping the walker's entry aligned with the
+	 * feed headers without exporting the excluded product's fields.
 	 *
 	 * @return void
 	 */
-	public function test_map_product_returns_empty_row_when_filter_excludes_product() {
+	public function test_map_product_returns_delete_row_when_filter_excludes_product() {
 		$product = WC_Helper_Product::create_simple_product();
 		$product->set_regular_price( '9.99' );
 		$product->save();
@@ -1202,7 +1206,10 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper_Test extends WP_UnitTestCase {
 			$mapper = new \WC_Stripe_Agentic_Commerce_Product_Mapper();
 			$result = $mapper->map_product( $product );
 
-			$this->assertSame( [], $result );
+			$this->assertTrue( \WC_Stripe_Agentic_Commerce_Product_Mapper::is_delete_row( $result ) );
+			$this->assertSame( $product->get_sku(), $result['id'] );
+			$this->assertNull( $result['title'] );
+			$this->assertNull( $result['price'] );
 		} finally {
 			remove_filter( 'wc_stripe_agentic_commerce_should_sync_product', $callback, 10 );
 			$product->delete( true );
@@ -1230,8 +1237,8 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper_Test extends WP_UnitTestCase {
 
 		try {
 			$mapper = new \WC_Stripe_Agentic_Commerce_Product_Mapper();
-			$this->assertNotEmpty( $mapper->map_product( $included ) );
-			$this->assertSame( [], $mapper->map_product( $excluded ) );
+			$this->assertFalse( \WC_Stripe_Agentic_Commerce_Product_Mapper::is_delete_row( $mapper->map_product( $included ) ) );
+			$this->assertTrue( \WC_Stripe_Agentic_Commerce_Product_Mapper::is_delete_row( $mapper->map_product( $excluded ) ) );
 		} finally {
 			remove_filter( 'wc_stripe_agentic_commerce_should_sync_product', $callback, 10 );
 			$included->delete( true );
@@ -1491,6 +1498,249 @@ class WC_Stripe_Agentic_Commerce_Product_Mapper_Test extends WP_UnitTestCase {
 		} finally {
 			remove_filter( 'wc_stripe_agentic_commerce_disable_checkout', $callback, 10 );
 			$parent->delete( true );
+		}
+	}
+
+	/**
+	 * Data provider of non-publish statuses that make a product ineligible.
+	 *
+	 * @return array<string, array{0: string}>
+	 */
+	public function provide_unpublished_statuses(): array {
+		return [
+			'draft'   => [ 'draft' ],
+			'private' => [ 'private' ],
+			'pending' => [ 'pending' ],
+			'future'  => [ 'future' ],
+			'trash'   => [ 'trash' ],
+		];
+	}
+
+	/**
+	 * An unpublished product is ineligible: it left the storefront, so the feed
+	 * must carry its removal rather than keep exporting stale data.
+	 *
+	 * @dataProvider provide_unpublished_statuses
+	 * @param string $status Post status to test.
+	 * @return void
+	 */
+	public function test_should_sync_product_excludes_unpublished_product( string $status ) {
+		$product = WC_Helper_Product::create_simple_product();
+		if ( 'future' === $status ) {
+			$product->set_date_created( time() + DAY_IN_SECONDS );
+		}
+		$product->set_status( $status );
+		$product->save();
+
+		try {
+			$this->assertFalse( \WC_Stripe_Agentic_Commerce_Product_Mapper::should_sync_product( $product ) );
+			$row = ( new WC_Stripe_Agentic_Commerce_Product_Mapper() )->map_product( $product );
+			$this->assertSame( [ 'id', 'delete' ], array_keys( array_filter( $row, static fn( $value ) => null !== $value ) ) );
+		} finally {
+			$product->delete( true );
+		}
+	}
+
+	/**
+	 * A variation of an unpublished parent is ineligible even though its own
+	 * status stays `publish` — the feed query only checks the variation row, so
+	 * without this the variation would keep syncing with a dead `link`.
+	 *
+	 * @dataProvider provide_unpublished_statuses
+	 * @param string $status Parent status.
+	 * @return void
+	 */
+	public function test_should_sync_product_excludes_variation_of_unpublished_parent( string $status ) {
+		$parent    = WC_Helper_Product::create_variation_product();
+		$variation = wc_get_product( $parent->get_children()[0] );
+
+		try {
+			$this->assertTrue( \WC_Stripe_Agentic_Commerce_Product_Mapper::should_sync_product( $variation ) );
+
+			if ( 'future' === $status ) {
+				$parent->set_date_created( time() + DAY_IN_SECONDS );
+			}
+			$parent->set_status( $status );
+			$parent->save();
+			// Re-read so the variation's parent lookup sees the fresh status.
+			$variation = wc_get_product( $variation->get_id() );
+
+			$this->assertFalse( \WC_Stripe_Agentic_Commerce_Product_Mapper::should_sync_product( $variation ) );
+
+			$mapper = new \WC_Stripe_Agentic_Commerce_Product_Mapper();
+			$this->assertTrue( \WC_Stripe_Agentic_Commerce_Product_Mapper::is_delete_row( $mapper->map_product( $variation ) ) );
+		} finally {
+			$parent->delete( true );
+		}
+	}
+
+	/**
+	 * Disabled variation cleanup can leave orphaned rows in the feed query;
+	 * a non-variable parent must not let them export catalog data.
+	 *
+	 * @return void
+	 */
+	public function test_should_sync_product_excludes_variation_of_non_variable_parent() {
+		$parent    = WC_Helper_Product::create_variation_product();
+		$variation = wc_get_product( $parent->get_children()[0] );
+
+		try {
+			$this->assertTrue( \WC_Stripe_Agentic_Commerce_Product_Mapper::should_sync_product( $variation ) );
+
+			// Bypass WooCommerce's normal child cleanup to create an orphan.
+			// A real save invalidates WC's product-type cache; the direct term
+			// write here doesn't, so invalidate it explicitly.
+			wp_set_object_terms( $parent->get_id(), 'simple', 'product_type' );
+			WC_Cache_Helper::invalidate_cache_group( 'product_' . $parent->get_id() );
+			$variation = wc_get_product( $variation->get_id() );
+
+			$this->assertFalse( \WC_Stripe_Agentic_Commerce_Product_Mapper::should_sync_product( $variation ) );
+
+			$mapper = new \WC_Stripe_Agentic_Commerce_Product_Mapper();
+			$this->assertTrue( \WC_Stripe_Agentic_Commerce_Product_Mapper::is_delete_row( $mapper->map_product( $variation ) ) );
+		} finally {
+			wp_delete_post( $parent->get_id(), true );
+		}
+	}
+
+	/**
+	 * The feed id survives to the delete row: a SKU'd product must be removed
+	 * under the SKU it was exported as, not its numeric ID.
+	 *
+	 * @return void
+	 */
+	public function test_delete_row_uses_sku_feed_id() {
+		$product = WC_Helper_Product::create_simple_product();
+		$product->set_sku( 'DELETE-ROW-SKU' );
+		$product->set_status( 'draft' );
+		$product->save();
+
+		try {
+			$mapper = new \WC_Stripe_Agentic_Commerce_Product_Mapper();
+			$row    = $mapper->map_product( $product );
+
+			$this->assertTrue( \WC_Stripe_Agentic_Commerce_Product_Mapper::is_delete_row( $row ) );
+			$this->assertSame( 'DELETE-ROW-SKU', $row['id'] );
+		} finally {
+			$product->delete( true );
+		}
+	}
+
+	/** A simple product's unrelated parent must not change its eligibility. */
+	public function test_simple_product_ignores_unpublished_parent(): void {
+		$parent  = self::factory()->post->create( [ 'post_status' => 'draft' ] );
+		$product = WC_Helper_Product::create_simple_product();
+		$product->set_parent_id( $parent );
+		$product->save();
+		$this->assertTrue( WC_Stripe_Agentic_Commerce_Product_Mapper::should_sync_product( $product ) );
+	}
+
+	/**
+	 * Removal IDs must retain the export's normalization and overridable mapper.
+	 *
+	 * @dataProvider provide_removal_skus
+	 * @param string $sku Product SKU.
+	 */
+	public function test_removal_id_matches_export( string $sku ): void {
+		$product = WC_Helper_Product::create_simple_product( true, [ 'sku' => $sku ] );
+		$mapper  = new WC_Stripe_Agentic_Commerce_Product_Mapper();
+		$id      = $mapper->map_product( $product )['id'];
+		$product->set_status( 'draft' );
+		$product->save();
+		$this->assertSame( $id, $mapper->map_product( $product )['id'] );
+
+		$mapper = $this->getMockBuilder( WC_Stripe_Agentic_Commerce_Product_Mapper::class )->onlyMethods( [ 'get_id' ] )->getMock();
+		$mapper->method( 'get_id' )->willReturn( 'overridden-id' );
+		$this->assertSame( 'overridden-id', $mapper->map_product( $product )['id'] );
+	}
+
+	public function provide_removal_skus(): array {
+		return [ [ '' ], [ '0' ], [ str_repeat( 'a', 101 ) ] ];
+	}
+
+	/**
+	 * ID callbacks still receive full rows, while removals retain only a valid ID.
+	 *
+	 * @dataProvider provide_filtered_removal_ids
+	 * @param mixed  $result Filter result.
+	 * @param string $id Expected removal ID.
+	 */
+	public function test_filtered_removal_id( $result, string $id ): void {
+		$product = WC_Helper_Product::create_simple_product( true, [ 'sku' => 'base-id' ] );
+		$product->set_catalog_visibility( 'hidden' );
+		$product->save();
+		$filter = function ( $row ) use ( $result ) {
+			$this->assertNotEmpty( $row['title'] );
+			$this->assertNotEmpty( $row['price'] );
+			return $result;
+		};
+		add_filter( 'wc_stripe_agentic_commerce_map_product', $filter );
+		try {
+			$row = ( new WC_Stripe_Agentic_Commerce_Product_Mapper() )->map_product( $product );
+			$this->assertSame(
+				[
+					'id'     => $id,
+					'delete' => 'true',
+				],
+				array_filter( $row, static fn( $value ) => null !== $value )
+			);
+		} finally {
+			remove_filter( 'wc_stripe_agentic_commerce_map_product', $filter );
+		}
+	}
+
+	public function provide_filtered_removal_ids(): array {
+		return [ [ [ 'id' => 'custom-id' ], 'custom-id' ], [ [ 'id' => 0 ], '0' ], [ false, 'base-id' ], [ [ 'id' => [] ], 'base-id' ] ];
+	}
+
+	/**
+	 * Deliberate public overrides can still expose unpublished catalog data.
+	 *
+	 * @dataProvider provide_publication_override_hooks
+	 * @param string $hook Public filter name.
+	 */
+	public function test_publication_filter_override( string $hook ): void {
+		$product = WC_Helper_Product::create_simple_product();
+		$product->set_status( 'draft' );
+		$product->save();
+		if ( 'woocommerce_agentic_commerce_should_sync_product' === $hook ) {
+			$this->setExpectedDeprecated( $hook );
+		}
+		add_filter( $hook, '__return_true' );
+		try {
+			$row = ( new WC_Stripe_Agentic_Commerce_Product_Mapper() )->map_product( $product );
+			$this->assertNull( $row['delete'] );
+			$this->assertSame( $product->get_name(), $row['title'] );
+		} finally {
+			remove_filter( $hook, '__return_true' );
+		}
+	}
+
+	public function provide_publication_override_hooks(): array {
+		return [ [ 'wc_stripe_agentic_commerce_should_sync_product' ], [ 'woocommerce_agentic_commerce_should_sync_product' ] ];
+	}
+
+	/** A filtered-out variation must not delete a live sibling's shared row. */
+	public function test_shared_variation_id_is_not_removed_from_full_feed(): void {
+		$parent = WC_Helper_Product::create_variation_product();
+		$parent->set_sku( 'shared-family' );
+		$parent->save();
+		$ids = $parent->get_children();
+		foreach ( $ids as $id ) {
+			$child = wc_get_product( $id );
+			$child->set_sku( '' );
+			$child->save();
+		}
+		$filter = static fn( $sync, $product ) => $product->get_id() !== $ids[0];
+		add_filter( 'wc_stripe_agentic_commerce_should_sync_product', $filter, 10, 2 );
+		try {
+			$mapper = new WC_Stripe_Agentic_Commerce_Product_Mapper();
+			$this->assertSame( [], $mapper->map_product( wc_get_product( $ids[0] ) ) );
+			$row = $mapper->map_product( wc_get_product( $ids[1] ) );
+			$this->assertSame( 'shared-family', $row['id'] );
+			$this->assertNull( $row['delete'] );
+		} finally {
+			remove_filter( 'wc_stripe_agentic_commerce_should_sync_product', $filter );
 		}
 	}
 

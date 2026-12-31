@@ -52,7 +52,8 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 			remove_action( WC_Stripe_Agentic_Commerce_Inventory_Tracker::SCHEDULED_ACTION, [ $this->sut, 'sync_inventory' ] );
 			remove_action( 'before_delete_post', [ $this->sut, 'maybe_track_product_archive' ] );
 			remove_action( 'wp_trash_post', [ $this->sut, 'maybe_track_product_archive' ] );
-			remove_action( 'untrash_post', [ $this->sut, 'maybe_cancel_pending_archive' ] );
+			remove_action( 'transition_post_status', [ $this->sut, 'handle_status_transition' ] );
+			remove_action( 'woocommerce_product_type_changed', [ $this->sut, 'handle_product_type_change' ] );
 			remove_action( WC_Stripe_Agentic_Commerce_Inventory_Tracker::ARCHIVE_SCHEDULED_ACTION, [ $this->sut, 'sync_archives' ] );
 		}
 
@@ -137,7 +138,8 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 
 		$this->assertNotFalse( has_action( 'before_delete_post', [ $this->sut, 'maybe_track_product_archive' ] ) );
 		$this->assertNotFalse( has_action( 'wp_trash_post', [ $this->sut, 'maybe_track_product_archive' ] ) );
-		$this->assertNotFalse( has_action( 'untrash_post', [ $this->sut, 'maybe_cancel_pending_archive' ] ) );
+		$this->assertNotFalse( has_action( 'transition_post_status', [ $this->sut, 'handle_status_transition' ] ) );
+		$this->assertNotFalse( has_action( 'woocommerce_product_type_changed', [ $this->sut, 'handle_product_type_change' ] ) );
 		$this->assertNotFalse(
 			has_action(
 				WC_Stripe_Agentic_Commerce_Inventory_Tracker::ARCHIVE_SCHEDULED_ACTION,
@@ -258,7 +260,7 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 
 		$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
 		$this->assertArrayHasKey( $variation->get_id(), $pending );
-		$this->assertEquals( 'out_of_stock', $pending[ $variation->get_id() ]['availability'] );
+		$this->assertEquals( 'true', $pending[ $variation->get_id() ]['delete'] );
 	}
 
 	// -------------------------------------------------------------------------
@@ -909,23 +911,18 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 
 		$this->assertArrayHasKey( $product->get_id(), $pending );
 		$this->assertEquals( (string) $product->get_id(), $pending[ $product->get_id() ]['id'] );
-		$this->assertEquals( 'out_of_stock', $pending[ $product->get_id() ]['availability'] );
-		$this->assertArrayHasKey( 'title', $pending[ $product->get_id() ] );
-		$this->assertArrayHasKey( 'description', $pending[ $product->get_id() ] );
-		$this->assertArrayHasKey( 'link', $pending[ $product->get_id() ] );
-		$this->assertArrayHasKey( 'price', $pending[ $product->get_id() ] );
+		$this->assertEquals( 'true', $pending[ $product->get_id() ]['delete'] );
 		$this->assertArrayHasKey( 'timestamp', $pending[ $product->get_id() ] );
 	}
 
 	/**
-	 * Test that `track_product_archive` skips products an adapter excluded via
-	 * `wc_stripe_agentic_commerce_should_sync_product`. An excluded product was
-	 * never on Stripe in the first place, so emitting an out_of_stock entry for
-	 * it on deletion would surface a SKU Stripe doesn't recognise.
+	 * A removal for an excluded product still queues: a `delete=true` row is
+	 * idempotent, and bailing on eligibility would mean exclude-then-trash
+	 * inside one resync window never lands a removal on Stripe at all.
 	 *
 	 * @return void
 	 */
-	public function test_track_product_archive_skips_excluded_product() {
+	public function test_track_product_archive_queues_delete_for_excluded_product() {
 		$product  = $this->create_simple_product_with_stock( 3 );
 		$callback = static fn( $sync, $candidate ) => $candidate->get_id() !== $product->get_id();
 		add_filter( 'wc_stripe_agentic_commerce_should_sync_product', $callback, 10, 2 );
@@ -933,30 +930,29 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 		try {
 			$this->sut->track_product_archive( $product );
 
-			$this->assertSame( [], get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] ) );
+			$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
+			$this->assertArrayHasKey( $product->get_id(), $pending );
+			$this->assertEquals( 'true', $pending[ $product->get_id() ]['delete'] );
 		} finally {
 			remove_filter( 'wc_stripe_agentic_commerce_should_sync_product', $callback, 10 );
 		}
 	}
 
 	/**
-	 * Test that `track_product_archive` evicts previously-queued inventory and
-	 * archive entries for a product whose visibility just flipped to excluded.
-	 * Guards both stale-entry families: a hidden product that had been queued
-	 * for an inventory delta or an archive must not flush to Stripe on the
-	 * next batch.
+	 * A removal event for a product whose visibility flipped to excluded evicts
+	 * its stale inventory delta (that data must not flush) but keeps the
+	 * archive queue populated with the removal itself.
 	 *
 	 * @return void
 	 */
-	public function test_track_product_archive_evicts_stale_entries_when_filter_now_excludes() {
+	public function test_track_product_archive_evicts_stale_inventory_when_filter_now_excludes() {
 		$product = $this->create_simple_product_with_stock( 7 );
 
-		// Seed both queues while the filter still allows it.
+		// Seed the inventory queue while the filter still allows it.
 		$this->sut->track_stock_change( $product );
-		$this->sut->track_product_archive( $product );
-		$this->assertArrayHasKey( $product->get_id(), get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] ) );
+		$this->assertArrayHasKey( $product->get_id(), get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_UPDATES_OPTION, [] ) );
 
-		// Flip the filter, then trigger another archive event.
+		// Flip the filter, then trigger an archive event.
 		$callback = static fn( $sync, $candidate ) => $candidate->get_id() !== $product->get_id();
 		add_filter( 'wc_stripe_agentic_commerce_should_sync_product', $callback, 10, 2 );
 
@@ -964,7 +960,7 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 			$this->sut->track_product_archive( $product );
 
 			$this->assertSame( [], get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_UPDATES_OPTION, [] ) );
-			$this->assertSame( [], get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] ) );
+			$this->assertArrayHasKey( $product->get_id(), get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] ) );
 		} finally {
 			remove_filter( 'wc_stripe_agentic_commerce_should_sync_product', $callback, 10 );
 		}
@@ -1010,11 +1006,12 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 	}
 
 	/**
-	 * Test that no new archives are added once the MAX_PENDING_UPDATES threshold is reached.
+	 * A removal dropped at the cap would be lost for good, because the full
+	 * catalog sync cannot emit delete rows for products that left its query.
 	 *
 	 * @return void
 	 */
-	public function test_track_product_archive_stops_accumulating_at_threshold() {
+	public function test_track_product_archive_retains_removals_past_threshold() {
 		$max           = WC_Stripe_Agentic_Commerce_Inventory_Tracker::MAX_PENDING_UPDATES;
 		$extra_product = $this->create_simple_product_with_stock( 1 );
 		$product_id    = $extra_product->get_id();
@@ -1038,8 +1035,8 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 
 		$after = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
 
-		$this->assertCount( $max, $after );
-		$this->assertArrayNotHasKey( $product_id, $after );
+		$this->assertCount( $max + 1, $after );
+		$this->assertArrayHasKey( $product_id, $after );
 	}
 
 	// -------------------------------------------------------------------------
@@ -1075,7 +1072,7 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 	}
 
 	/**
-	 * Test generate_archive_feed CSV contains correct id and availability columns.
+	 * Test generate_archive_feed CSV carries the id and a `delete=true` flag.
 	 *
 	 * @return void
 	 */
@@ -1084,6 +1081,10 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 		$product->set_regular_price( '19.99' );
 		$product->save();
 		$this->sut->track_product_archive( $product );
+		$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION );
+		// Simulate a full row left queued by an older version.
+		$pending[ $product->get_id() ] += array_fill_keys( WC_Stripe_Agentic_Commerce_Feed_Schema::get_csv_headers(), 'private catalog data' );
+		update_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, $pending );
 
 		$feed      = $this->sut->generate_archive_feed();
 		$file_path = $feed->get_file_path();
@@ -1099,17 +1100,15 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 		$expected_headers = WC_Stripe_Agentic_Commerce_Feed_Schema::get_csv_headers();
 		$this->assertEquals( $expected_headers, $header_cols );
 
-		// Verify data row contains the expected product data.
+		// Verify the data row is a removal: Stripe reads only id + delete.
 		$data_row = str_getcsv( reset( $lines ) );
 		$row      = array_combine( $header_cols, $data_row );
 
 		$this->assertEquals( (string) $product->get_id(), $row['id'] );
-		$this->assertEquals( 'out_of_stock', $row['availability'] );
-		$this->assertNotEmpty( $row['title'] );
-		$this->assertNotEmpty( $row['description'] );
-		$this->assertNotEmpty( $row['link'] );
-		$this->assertNotEmpty( $row['price'] );
-		$this->assertNotEmpty( $row['image_link'] );
+		$this->assertEquals( 'true', $row['delete'] );
+		$this->assertEmpty( $row['title'] );
+		$this->assertEmpty( $row['price'] );
+		$this->assertSame( [ 'id', 'delete' ], array_keys( array_filter( $row, static fn( $value ) => '' !== $value ) ) );
 
 		wp_delete_file( $file_path );
 	}
@@ -1208,23 +1207,44 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 	 *
 	 * @return void
 	 */
-	public function test_sync_archives_clears_pending_when_threshold_exceeded() {
+	public function test_sync_archives_flushes_full_queue_at_threshold() {
 		$this->complete_onboarding();
+		WC_Stripe_API::set_secret_key( 'sk_test_fake' );
 
 		$max     = WC_Stripe_Agentic_Commerce_Inventory_Tracker::MAX_PENDING_UPDATES;
 		$pending = [];
 		for ( $i = 1; $i <= $max; $i++ ) {
 			$pending[ $i ] = [
-				'id'        => $i,
+				'id'        => (string) $i,
+				'delete'    => 'true',
 				'timestamp' => time(),
 			];
 		}
 		update_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, $pending );
 
+		$uploaded = false;
+		add_filter(
+			'wc_stripe_agentic_commerce_files_api_pre_request',
+			function () use ( &$uploaded ) {
+				$uploaded = true;
+				return [ 'id' => 'file_test_123' ];
+			}
+		);
+		add_filter(
+			'wc_stripe_agentic_commerce_import_set_pre_request',
+			fn() => [
+				'id'     => 'impset_test_456',
+				'status' => 'pending',
+			]
+		);
+
 		$this->sut->sync_archives();
 
-		$after = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
-		$this->assertEmpty( $after );
+		// A full queue must upload, not defer: the full catalog sync cannot
+		// delete products that already left the feed query, so dropping the
+		// queue here would permanently orphan those entries on Stripe.
+		$this->assertTrue( $uploaded );
+		$this->assertEmpty( get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] ) );
 	}
 
 	/**
@@ -1238,11 +1258,14 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 
 		$product = $this->create_simple_product_with_stock( 5 );
 		$this->sut->track_product_archive( $product );
+		wp_trash_post( $product->get_id() );
 
 		// Short-circuit the Files API upload.
+		$uploaded = false;
 		add_filter(
 			'wc_stripe_agentic_commerce_files_api_pre_request',
-			function () {
+			function () use ( &$uploaded ) {
+				$uploaded = true;
 				return [ 'id' => 'file_test_arc_123' ];
 			}
 		);
@@ -1268,6 +1291,7 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 		try {
 			$this->sut->sync_archives();
 
+			$this->assertTrue( $uploaded );
 			$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
 			$this->assertEmpty( $pending );
 		} finally {
@@ -1281,14 +1305,13 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 	 * @return void
 	 */
 	/**
-	 * Same race as the inventory side: an archive event queued before the
-	 * filter flipped must not still ship if the merchant has since hidden
-	 * the product. Only fires when the product is still resolvable — the
-	 * permanent-delete case is covered separately.
+	 * Unlike the inventory side, an archive entry ships even when the filter has
+	 * since flipped to excluded: it is a `delete=true` removal signal, and an
+	 * excluded product is exactly one that should not stay on Stripe.
 	 *
 	 * @return void
 	 */
-	public function test_sync_archives_prunes_entries_whose_filter_now_excludes() {
+	public function test_sync_archives_ships_entries_even_when_filter_now_excludes() {
 		$this->complete_onboarding();
 		WC_Stripe_API::set_secret_key( 'sk_test_fake' );
 
@@ -1296,6 +1319,8 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 		$flipped_product = $this->create_simple_product_with_stock( 7 );
 		$this->sut->track_product_archive( $kept_product );
 		$this->sut->track_product_archive( $flipped_product );
+		wp_trash_post( $kept_product->get_id() );
+		wp_trash_post( $flipped_product->get_id() );
 
 		$flipped_id = $flipped_product->get_id();
 		$callback   = static fn( $sync, $candidate ) => $candidate->get_id() !== $flipped_id;
@@ -1325,20 +1350,19 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 			remove_filter( 'wc_stripe_agentic_commerce_should_sync_product', $callback, 10 );
 		}
 
-		$this->assertNotNull( $uploaded_ids, 'A feed should have been uploaded for the kept product.' );
+		$this->assertNotNull( $uploaded_ids, 'A feed should have been uploaded.' );
 		$this->assertContains( (string) $kept_product->get_id(), $uploaded_ids, 'Kept archive must be in the uploaded feed.' );
-		$this->assertNotContains( (string) $flipped_id, $uploaded_ids, 'Pruned archive must not be in the uploaded feed.' );
+		$this->assertContains( (string) $flipped_id, $uploaded_ids, 'The removal for the now-excluded product must still ship.' );
 
 		$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
-		$this->assertEmpty( $pending, 'Both entries cleared post-sync — kept was uploaded, flipped was pruned.' );
+		$this->assertEmpty( $pending, 'Both entries cleared post-sync after upload.' );
 	}
 
 	/**
 	 * Opposite policy from the inventory path: when an archive entry is queued
-	 * and the product is then permanently deleted, the row data has already
-	 * been mapped (Mapper output captured at archive time) and Stripe still
-	 * has the product in its catalog. We can't re-check the filter against a
-	 * non-existent product, so we keep the entry and let it ship.
+	 * and the product is then permanently deleted, the feed id was already
+	 * captured at archive time and Stripe still has the product in its catalog,
+	 * so the `delete=true` row must ship.
 	 *
 	 * @return void
 	 */
@@ -1384,21 +1408,16 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 	}
 
 	/**
-	 * Guards the one case prune can't cover: a product excluded by the filter
-	 * and then permanently deleted. prune keeps archive rows for unresolvable
-	 * products (it has no `WC_Product` to re-check), so the only place the
-	 * filter is honored for a to-be-deleted product is `track_product_archive`,
-	 * which evicts the queued row at delete time while the product still loads.
+	 * A product excluded by the filter and then permanently deleted still ships
+	 * its `delete=true` row: the removal is the exact outcome the exclusion
+	 * wanted, and it is the only signal that pulls the product off Stripe.
 	 *
-	 * Sequence: included → archived (row queued) → excluded → permanently
-	 * deleted. Without the eviction, prune's keep-policy would re-ship the
-	 * `out_of_stock` row for a product the merchant hid — the leak this filter
-	 * exists to close. Distinct from the eager track-time assertion: this drives
-	 * the full flush after the product is gone.
+	 * Sequence: included → archived (row queued) → excluded → delete-time
+	 * archive event → permanently deleted → flush.
 	 *
 	 * @return void
 	 */
-	public function test_sync_archives_does_not_ship_excluded_product_after_permanent_delete() {
+	public function test_sync_archives_ships_excluded_product_after_permanent_delete() {
 		$this->complete_onboarding();
 		WC_Stripe_API::set_secret_key( 'sk_test_fake' );
 
@@ -1415,13 +1434,22 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 		$callback = static fn( $sync, $candidate ) => $candidate->get_id() !== $id;
 		add_filter( 'wc_stripe_agentic_commerce_should_sync_product', $callback, 10, 2 );
 
-		$uploaded = false;
+		$uploaded_ids = null;
 		add_filter(
 			'wc_stripe_agentic_commerce_files_api_pre_request',
-			function () use ( &$uploaded ) {
-				$uploaded = true;
+			function ( $pre, $file_path ) use ( &$uploaded_ids ) {
+				$uploaded_ids = $this->read_column_from_csv( $file_path, 'id' );
 				return [ 'id' => 'file_test_123' ];
-			}
+			},
+			10,
+			2
+		);
+		add_filter(
+			'wc_stripe_agentic_commerce_import_set_pre_request',
+			fn() => [
+				'id'     => 'impset_test_456',
+				'status' => 'pending',
+			]
 		);
 
 		try {
@@ -1433,8 +1461,9 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 			remove_filter( 'wc_stripe_agentic_commerce_should_sync_product', $callback, 10 );
 		}
 
-		$this->assertFalse( $uploaded, 'Excluded product evicted at delete time must not ship despite prune keeping rows for deleted products.' );
-		$this->assertEmpty( get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] ), 'Eviction emptied the archive queue, so nothing remains to flush.' );
+		$this->assertNotNull( $uploaded_ids, 'The removal must upload despite the exclusion and permanent delete.' );
+		$this->assertContains( (string) $id, $uploaded_ids, 'The delete row must target the removed product.' );
+		$this->assertEmpty( get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] ), 'Queue cleared after a successful flush.' );
 	}
 
 	public function test_sync_archives_retains_pending_on_failure() {
@@ -1443,6 +1472,7 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 
 		$product = $this->create_simple_product_with_stock( 5 );
 		$this->sut->track_product_archive( $product );
+		wp_trash_post( $product->get_id() );
 
 		// Make the Files API upload throw an exception.
 		add_filter(
@@ -1533,5 +1563,574 @@ class WC_Stripe_Agentic_Commerce_Inventory_Tracker_Test extends WP_UnitTestCase 
 	 */
 	private function read_sku_ids_from_csv( string $file_path ): array {
 		return $this->read_column_from_csv( $file_path, 'sku_id' );
+	}
+
+	// -------------------------------------------------------------------------
+	// handle_status_transition
+	// -------------------------------------------------------------------------
+
+	/**
+	 * Unpublishing a product queues its `delete=true` row: a draft product
+	 * leaves the feed query, so no full sync could remove it otherwise.
+	 *
+	 * @dataProvider provide_leaving_publish_statuses
+	 * @param string $new_status Status the product moves to.
+	 * @return void
+	 */
+	public function test_handle_status_transition_queues_delete_when_leaving_publish( string $new_status ) {
+		$product = $this->create_simple_product_with_stock( 5 );
+
+		$this->sut->handle_status_transition( $new_status, 'publish', get_post( $product->get_id() ) );
+
+		$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
+		$this->assertArrayHasKey( $product->get_id(), $pending );
+		$this->assertEquals( 'true', $pending[ $product->get_id() ]['delete'] );
+	}
+
+	/**
+	 * Data provider of statuses a published product can move to that must queue
+	 * a removal.
+	 *
+	 * @return array<string, array{0: string}>
+	 */
+	public function provide_leaving_publish_statuses(): array {
+		return [
+			'draft'   => [ 'draft' ],
+			'private' => [ 'private' ],
+			'pending' => [ 'pending' ],
+		];
+	}
+
+	/**
+	 * Statuses retained in the feed must use its eligibility decision, not a queued archive.
+	 *
+	 * @dataProvider provide_feed_status_transitions
+	 * @param bool   $variation Whether to use a variation.
+	 * @param array  $query_args Feed query overrides.
+	 * @param string $hook Query filter used by the integration.
+	 * @param bool   $restore Whether to trash and restore after the status change.
+	 * @param bool   $sync Eligibility filter result.
+	 * @param array  $statuses Product statuses to save in order.
+	 * @param bool   $expect_archive Whether a removal should remain queued.
+	 */
+	public function test_status_transition_respects_feed_statuses( bool $variation, array $query_args, string $hook, bool $restore, bool $sync, array $statuses, bool $expect_archive ): void {
+		if ( $variation ) {
+			$parent  = WC_Helper_Product::create_variation_product();
+			$product = wc_get_product( $parent->get_children()[0] );
+		} else {
+			$product = $this->create_simple_product_with_stock( 5 );
+		}
+		$this->complete_onboarding();
+		$this->sut->register_hooks();
+		$query_filter = static fn( $args ) => array_merge( $args, $query_args );
+		$sync_filter  = static fn() => $sync;
+		add_filter( $hook, $query_filter );
+		add_filter( 'wc_stripe_agentic_commerce_should_sync_product', $sync_filter );
+		try {
+			foreach ( $statuses as $status ) {
+				$product->set_status( $status );
+				$product->save();
+			}
+			if ( $restore ) {
+				wp_trash_post( $product->get_id() );
+				$this->assertArrayHasKey( $product->get_id(), get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] ) );
+				wp_untrash_post( $product->get_id() );
+			}
+
+			$product = wc_get_product( $product->get_id() );
+			$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
+			$this->assertSame( end( $statuses ), $product->get_status() );
+			$this->assertSame( $expect_archive, isset( $pending[ $product->get_id() ] ) );
+			$row = ( new WC_Stripe_Agentic_Commerce_Product_Mapper() )->map_product( $product );
+			$this->assertSame( ! $sync, WC_Stripe_Agentic_Commerce_Product_Mapper::is_delete_row( $row ) );
+		} finally {
+			remove_filter( $hook, $query_filter );
+			remove_filter( 'wc_stripe_agentic_commerce_should_sync_product', $sync_filter );
+		}
+	}
+
+	public function provide_feed_status_transitions(): array {
+		$hook = 'wc_stripe_agentic_commerce_product_query_args';
+		return [
+			'default simple'           => [ false, [], $hook, false, true, [ 'draft' ], true ],
+			'default variation'        => [ true, [], $hook, false, true, [ 'draft' ], true ],
+			'included simple'          => [ false, [ 'status' => [ 'publish', 'draft' ] ], $hook, false, true, [ 'draft' ], false ],
+			'included variation'       => [ true, [ 'status' => [ 'publish', 'draft' ] ], $hook, false, true, [ 'draft' ], false ],
+			'restored simple'          => [ false, [ 'status' => [ 'publish', 'draft' ] ], $hook, true, true, [ 'draft' ], false ],
+			'restored variation'       => [ true, [ 'status' => [ 'publish', 'draft' ] ], $hook, true, true, [ 'draft' ], false ],
+			'excluded in feed'         => [ false, [ 'status' => [ 'publish', 'draft' ] ], $hook, false, false, [ 'draft' ], false ],
+			'upstream filter'          => [ true, [ 'status' => [ 'publish', 'draft' ] ], 'woocommerce_product_feed_args', false, true, [ 'draft' ], false ],
+			'legacy status key'        => [ false, [ 'post_status' => 'draft' ], $hook, false, true, [ 'draft' ], false ],
+			'comma separated'          => [ false, [ 'status' => 'publish,draft' ], $hook, false, true, [ 'draft' ], false ],
+			'any status'               => [ false, [ 'status' => 'any' ], $hook, false, true, [ 'draft' ], false ],
+			'any omits auto-draft'     => [ false, [ 'status' => 'any' ], $hook, false, true, [ 'auto-draft' ], true ],
+			'leave selected simple'    => [ false, [ 'status' => [ 'publish', 'draft' ] ], $hook, false, true, [ 'draft', 'pending' ], true ],
+			'leave selected variation' => [ true, [ 'status' => [ 'publish', 'draft' ] ], $hook, false, true, [ 'draft', 'pending' ], true ],
+			'excluded then leave'      => [ false, [ 'status' => [ 'publish', 'draft' ] ], $hook, false, false, [ 'draft', 'pending' ], true ],
+			'leave any status'         => [ false, [ 'status' => 'any' ], $hook, false, true, [ 'draft', 'auto-draft' ], true ],
+		];
+	}
+
+	/**
+	 * Returning to `publish` cancels a queued removal so a quick unpublish and
+	 * republish doesn't delete a live product from Stripe's catalog.
+	 *
+	 * @return void
+	 */
+	public function test_handle_status_transition_cancels_pending_on_republish() {
+		$product = $this->create_simple_product_with_stock( 5 );
+
+		$this->sut->handle_status_transition( 'draft', 'publish', get_post( $product->get_id() ) );
+		$this->assertArrayHasKey( $product->get_id(), get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] ) );
+
+		$this->sut->handle_status_transition( 'publish', 'draft', get_post( $product->get_id() ) );
+		$this->assertArrayNotHasKey( $product->get_id(), get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] ) );
+	}
+
+	/**
+	 * The trash transition is left to the `wp_trash_post` hook (which fires
+	 * while the product still loads), and transitions between two non-publish
+	 * statuses or on non-product posts must not queue anything.
+	 *
+	 * @return void
+	 */
+	public function test_handle_status_transition_ignores_trash_non_publish_and_non_products() {
+		$product = $this->create_simple_product_with_stock( 5 );
+		$page_id = $this->factory()->post->create( [ 'post_type' => 'page' ] );
+
+		$this->sut->handle_status_transition( 'trash', 'publish', get_post( $product->get_id() ) );
+		$this->sut->handle_status_transition( 'draft', 'pending', get_post( $product->get_id() ) );
+		$this->sut->handle_status_transition( 'draft', 'publish', get_post( $page_id ) );
+
+		$this->assertEmpty( get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] ) );
+	}
+
+	/**
+	 * Capture variation IDs before a variable parent's deletion erases
+	 * inherited identifiers; the parent itself is not a feed entry.
+	 *
+	 * @return void
+	 */
+	public function test_track_product_archive_expands_variable_parent_to_variations() {
+		$parent        = WC_Helper_Product::create_variation_product();
+		$variation_ids = $parent->get_children();
+
+		$this->sut->track_product_archive( $parent );
+
+		$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
+
+		$this->assertArrayNotHasKey( $parent->get_id(), $pending, 'The parent itself was never a feed entry.' );
+		foreach ( $variation_ids as $variation_id ) {
+			$this->assertArrayHasKey( $variation_id, $pending );
+			$this->assertEquals( 'true', $pending[ $variation_id ]['delete'] );
+		}
+	}
+
+	// -------------------------------------------------------------------------
+	// handle_product_type_change
+	// -------------------------------------------------------------------------
+
+	/**
+	 * Real saves invoke WooCommerce's variation cleanup before our type hook.
+	 * Only IDs without an eligible owner should reach the archive upload.
+	 *
+	 * @dataProvider provide_product_type_changes
+	 * @param string $old_type Original product type.
+	 * @param string $new_type Converted product type.
+	 * @param bool   $inherits_sku Whether a variation inherits the parent SKU.
+	 * @param array  $expected_ids IDs that must be removed.
+	 */
+	public function test_product_type_changes_remove_only_obsolete_ids( string $old_type, string $new_type, bool $inherits_sku, array $expected_ids ): void {
+		$class   = 'WC_Product_' . ucfirst( $old_type );
+		$product = new $class();
+		$product->set_name( 'Type change product' );
+		$product->set_status( 'publish' );
+		$product->set_sku( 'type-parent' );
+		$product->set_regular_price( '20' );
+		$product->save();
+
+		$add_variations = static function () use ( $product, $inherits_sku ) {
+			foreach ( [ $inherits_sku ? '' : 'type-child-a', 'type-child-b' ] as $sku ) {
+				$variation = new WC_Product_Variation();
+				$variation->set_parent_id( $product->get_id() );
+				// New variations have not read inherited fields when stock hooks run.
+				$variation->set_parent_data( $product->get_data() );
+				$variation->set_status( 'publish' );
+				$variation->set_sku( $sku );
+				$variation->set_regular_price( '20' );
+				$variation->save();
+			}
+		};
+		if ( 'variable' === $old_type ) {
+			$add_variations();
+		}
+
+		$this->complete_onboarding();
+		$this->sut->register_hooks();
+		WC_Stripe_API::set_secret_key( 'sk_test_fake' );
+		$uploaded_ids = [];
+		add_filter(
+			'wc_stripe_agentic_commerce_files_api_pre_request',
+			function ( $pre, $path ) use ( &$uploaded_ids ) {
+				$uploaded_ids = $this->read_column_from_csv( $path, 'id' );
+				return [ 'id' => 'file_type_change' ];
+			},
+			10,
+			2
+		);
+		add_filter(
+			'wc_stripe_agentic_commerce_import_set_pre_request',
+			static fn() => [
+				'id'     => 'impset_type_change',
+				'status' => 'pending',
+			]
+		);
+
+		$class     = 'WC_Product_' . ucfirst( $new_type );
+		$converted = new $class( $product->get_id() );
+		$converted->save();
+		$this->assertSame( $new_type, wc_get_product( $product->get_id() )->get_type() );
+		if ( 'variable' === $new_type ) {
+			$add_variations();
+		}
+
+		$this->sut->sync_archives();
+		$this->assertEqualsCanonicalizing( $expected_ids, $uploaded_ids );
+		$this->assertEmpty( get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION ) );
+	}
+
+	public function provide_product_type_changes(): array {
+		return [
+			'simple to external'       => [ 'simple', 'external', false, [ 'type-parent' ] ],
+			'simple to grouped'        => [ 'simple', 'grouped', false, [ 'type-parent' ] ],
+			'variable with own SKUs'   => [ 'simple', 'variable', false, [ 'type-parent' ] ],
+			'variable with shared SKU' => [ 'simple', 'variable', true, [] ],
+			'simple retaining a SKU'   => [ 'variable', 'simple', true, [ 'type-child-b' ] ],
+			'variable to external'     => [ 'variable', 'external', false, [ 'type-child-a', 'type-child-b' ] ],
+			'previously excluded type' => [ 'grouped', 'simple', false, [] ],
+		];
+	}
+
+	/**
+	 * The queued removal targets the feed id the product was exported under:
+	 * the SKU when one exists, not the numeric product ID.
+	 *
+	 * @return void
+	 */
+	public function test_track_product_archive_uses_sku_feed_id() {
+		$product = $this->create_simple_product_with_stock( 5 );
+		$product->set_sku( 'ARCHIVE-SKU-1' );
+		$product->save();
+
+		$this->sut->track_product_archive( $product );
+
+		$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
+		$this->assertEquals( 'ARCHIVE-SKU-1', $pending[ $product->get_id() ]['id'] );
+	}
+
+	/**
+	 * Real lifecycle hooks must retain the exported ID without sending catalog fields.
+	 *
+	 * @dataProvider provide_removal_lifecycles
+	 * @param bool   $variable Whether to create a variable family.
+	 * @param string $status Initial publication status.
+	 * @param string $action Lifecycle sequence.
+	 * @param bool   $custom_id Whether an integration customizes the exported ID.
+	 */
+	public function test_removal_lifecycle_payload( bool $variable, string $status, string $action, bool $custom_id ): void {
+		$product = $variable ? new WC_Product_Variable() : new WC_Product_Simple();
+		$product->set_name( 'Private catalog title' );
+		$product->set_description( 'Private catalog description' );
+		$product->set_regular_price( '12.34' );
+		$product->set_sku( '0' );
+		$product->set_status( $status );
+		$product->save();
+		if ( $variable ) {
+			foreach ( [ 1, 2 ] as $index ) {
+				$child = new WC_Product_Variation();
+				$child->set_parent_id( $product->get_id() );
+				$child->set_status( 'publish' );
+				$child->set_regular_price( '12.34' );
+				$child->save();
+			}
+		}
+		$this->complete_onboarding();
+		$this->sut->register_hooks();
+		WC_Stripe_API::set_secret_key( 'sk_test_fake' );
+		$map = static function ( $row ) {
+			$row['id'] = 'mapped-' . $row['id'];
+			return $row;
+		};
+		if ( $custom_id ) {
+			add_filter( 'wc_stripe_agentic_commerce_map_product', $map );
+		}
+		$rows = [];
+		add_filter(
+			'wc_stripe_agentic_commerce_files_api_pre_request',
+			static function ( $pre, $path ) use ( &$rows ) {
+				$handle = fopen( $path, 'r' );
+				$header = fgetcsv( $handle );
+				while ( false !== ( $values = fgetcsv( $handle ) ) ) {
+					$rows[] = array_combine( $header, $values );
+				}
+				fclose( $handle );
+				return [ 'id' => 'file_lifecycle' ];
+			},
+			10,
+			2
+		);
+		add_filter(
+			'wc_stripe_agentic_commerce_import_set_pre_request',
+			static fn() => [
+				'id'     => 'impset_lifecycle',
+				'status' => 'pending',
+			]
+		);
+		try {
+			if ( false !== strpos( $action, 'unpublish' ) ) {
+				$product->set_status( 'draft' );
+				$product->save();
+			}
+			if ( false !== strpos( $action, 'trash' ) ) {
+				wp_trash_post( $product->get_id() );
+			}
+			if ( false !== strpos( $action, 'delete' ) ) {
+				wp_delete_post( $product->get_id(), true );
+			}
+			$this->sut->sync_archives();
+			$this->assertNotEmpty( $rows );
+			foreach ( $rows as $row ) {
+				$this->assertSame(
+					[
+						'id'     => $custom_id ? 'mapped-0' : '0',
+						'delete' => 'true',
+					],
+					array_filter( $row, static fn( $value ) => '' !== $value )
+				);
+			}
+			$this->assertEmpty( get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION ) );
+		} finally {
+			remove_filter( 'wc_stripe_agentic_commerce_map_product', $map );
+		}
+	}
+
+	public function provide_removal_lifecycles(): array {
+		return [
+			'never published trash'        => [ false, 'draft', 'trash', false ],
+			'never published delete'       => [ false, 'draft', 'delete', true ],
+			'never published family'       => [ true, 'draft', 'delete', false ],
+			'simple unpublish cascade'     => [ false, 'publish', 'unpublish_trash_delete', true ],
+			'family unpublish cascade'     => [ true, 'publish', 'unpublish_trash_delete', true ],
+			'family trash'                 => [ true, 'publish', 'trash', false ],
+			'family force delete'          => [ true, 'publish', 'delete', false ],
+			'family trash then delete'     => [ true, 'publish', 'trash_delete', false ],
+			'custom ID on unpublish alone' => [ false, 'publish', 'unpublish', true ],
+		];
+	}
+
+	/**
+	 * Removing one shared-SKU variation must not delete its live sibling.
+	 *
+	 * @dataProvider provide_child_removals
+	 * @param string $action Child lifecycle operation.
+	 */
+	public function test_shared_id_archive_is_cancelled( string $action ): void {
+		$parent = WC_Helper_Product::create_variation_product();
+		$parent->set_sku( 'shared-archive' );
+		$parent->save();
+		$children = $parent->get_children();
+		foreach ( $children as $id ) {
+			$child = wc_get_product( $id );
+			$child->set_sku( '' );
+			$child->save();
+		}
+		$this->complete_onboarding();
+		$this->sut->register_hooks();
+		WC_Stripe_API::set_secret_key( 'sk_test_fake' );
+		if ( 'disable' === $action ) {
+			$child = wc_get_product( $children[0] );
+			$child->set_status( 'private' );
+			$child->save();
+		} else {
+			wp_delete_post( $children[0], true );
+		}
+		$this->assertNotEmpty( get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION ) );
+		$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION );
+		$filter  = function ( $sync ) use ( $action ) {
+			if ( 'exception' === $action ) {
+				throw new Exception( 'Family eligibility unavailable' );
+			}
+			return $sync;
+		};
+		add_filter( 'wc_stripe_agentic_commerce_should_sync_product', $filter );
+		$uploaded = [];
+		add_filter(
+			'wc_stripe_agentic_commerce_files_api_pre_request',
+			function ( $pre, $path ) use ( &$uploaded ) {
+				$uploaded = $this->read_column_from_csv( $path, 'id' );
+				return [ 'id' => 'file_shared' ];
+			},
+			10,
+			2
+		);
+		add_filter(
+			'wc_stripe_agentic_commerce_import_set_pre_request',
+			static fn() => [
+				'id'     => 'impset_shared',
+				'status' => 'pending',
+			]
+		);
+		update_option( WC_Stripe_Agentic_Commerce_Integration::LAST_UPLOAD_OPTION, [ 'hash' => 'existing' ] );
+		try {
+			$this->sut->sync_archives();
+			$this->assertSame( [], $uploaded );
+			if ( 'exception' === $action ) {
+				$this->assertSame( $pending, get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION ) );
+				$this->assertSame( [ 'hash' => 'existing' ], get_option( WC_Stripe_Agentic_Commerce_Integration::LAST_UPLOAD_OPTION ) );
+			} else {
+				$this->assertEmpty( get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION ) );
+			}
+		} finally {
+			remove_filter( 'wc_stripe_agentic_commerce_should_sync_product', $filter );
+			delete_option( WC_Stripe_Agentic_Commerce_Integration::LAST_UPLOAD_OPTION );
+		}
+	}
+
+	public function provide_child_removals(): array {
+		return [ [ 'disable' ], [ 'delete' ], [ 'exception' ] ];
+	}
+
+	/**
+	 * Eligibility callbacks can queue removals that still need a family check.
+	 *
+	 * @dataProvider provide_removals_during_family_check
+	 * @param bool $shared_id Whether the late removal shares an eligible sibling's ID.
+	 */
+	public function test_archives_queued_during_family_check_are_deferred( bool $shared_id ): void {
+		$parent = WC_Helper_Product::create_variation_product();
+		$parent->set_sku( 'shared-archive' );
+		$parent->save();
+		$children = $parent->get_children();
+		foreach ( $children as $id ) {
+			$child = wc_get_product( $id );
+			$child->set_sku( '' );
+			$child->save();
+		}
+		$late_id = $shared_id ? $children[1] : $this->create_simple_product_with_stock( 1 )->get_id();
+		$this->complete_onboarding();
+		$this->sut->register_hooks();
+		WC_Stripe_API::set_secret_key( 'sk_test_fake' );
+		as_unschedule_all_actions( WC_Stripe_Agentic_Commerce_Inventory_Tracker::ARCHIVE_SCHEDULED_ACTION );
+		wp_delete_post( $children[0], true );
+
+		$queued = false;
+		$retry  = false;
+		$filter = function ( $sync ) use ( $late_id, $shared_id, &$queued, &$retry ) {
+			if ( ! $queued ) {
+				$queued = true;
+				wp_delete_post( $late_id, true );
+			}
+			return $shared_id && ! $retry ? false : $sync;
+		};
+		add_filter( 'wc_stripe_agentic_commerce_should_sync_product', $filter );
+		$uploaded = [];
+		add_filter(
+			'wc_stripe_agentic_commerce_files_api_pre_request',
+			function ( $pre, $path ) use ( &$uploaded ) {
+				$uploaded[] = $this->read_column_from_csv( $path, 'id' );
+				return [ 'id' => 'file_deferred' ];
+			},
+			10,
+			2
+		);
+		add_filter(
+			'wc_stripe_agentic_commerce_import_set_pre_request',
+			static fn() => [
+				'id'     => 'impset_deferred',
+				'status' => 'pending',
+			]
+		);
+		$action_query = [
+			'hook'   => WC_Stripe_Agentic_Commerce_Inventory_Tracker::ARCHIVE_SCHEDULED_ACTION,
+			'group'  => 'wc-stripe',
+			'status' => ActionScheduler_Store::STATUS_PENDING,
+		];
+		try {
+			$actions = as_get_scheduled_actions( $action_query, 'ids' );
+			$this->assertCount( 1, $actions );
+			$action_id = (int) reset( $actions );
+			ActionScheduler::runner()->process_action( $action_id, 'PHPUnit' );
+			$this->assertSame( ActionScheduler_Store::STATUS_COMPLETE, ActionScheduler::store()->get_status( $action_id ) );
+			$this->assertSame( [], $uploaded );
+			$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
+			$this->assertCount( 2, $pending );
+			$this->assertArrayHasKey( $children[0], $pending );
+			$this->assertArrayHasKey( $late_id, $pending );
+
+			$actions = as_get_scheduled_actions( $action_query, 'ids' );
+			$this->assertCount( 1, $actions );
+			$retry     = true;
+			$action_id = (int) reset( $actions );
+			ActionScheduler::runner()->process_action( $action_id, 'PHPUnit' );
+			$this->assertSame( ActionScheduler_Store::STATUS_COMPLETE, ActionScheduler::store()->get_status( $action_id ) );
+			$this->assertSame( $shared_id ? [] : [ [ (string) $late_id ] ], $uploaded );
+			$this->assertEmpty( get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION ) );
+		} finally {
+			remove_filter( 'wc_stripe_agentic_commerce_should_sync_product', $filter );
+			as_unschedule_all_actions( WC_Stripe_Agentic_Commerce_Inventory_Tracker::ARCHIVE_SCHEDULED_ACTION );
+		}
+	}
+
+	public function provide_removals_during_family_check(): array {
+		return [
+			'unrelated removal with shared original' => [ false ],
+			'shared removal without shared original' => [ true ],
+		];
+	}
+
+	/**
+	 * Variable status changes use full-feed removals, avoiding stale child archives.
+	 *
+	 * @dataProvider provide_parent_restore_paths
+	 * @param bool $trash Use trash/restore instead of draft/republish.
+	 * @param bool $override Explicitly include children of an unpublished parent.
+	 */
+	public function test_parent_republish_preserves_child_eligibility( bool $trash, bool $override ): void {
+		$parent   = WC_Helper_Product::create_variation_product();
+		$children = $parent->get_children();
+		$disabled = wc_get_product( $children[0] );
+		$disabled->set_status( 'private' );
+		$disabled->save();
+		$this->complete_onboarding();
+		$this->sut->register_hooks();
+		if ( $override ) {
+			add_filter( 'wc_stripe_agentic_commerce_should_sync_product', '__return_true' );
+		}
+		try {
+			if ( $trash ) {
+				wp_trash_post( $parent->get_id() );
+				wp_untrash_post( $parent->get_id() );
+			} else {
+				$parent->set_status( 'draft' );
+				$parent->save();
+				$this->assertEmpty( get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION ) );
+				$row = ( new WC_Stripe_Agentic_Commerce_Product_Mapper() )->map_product( wc_get_product( $children[1] ) );
+				$this->assertSame( ! $override, WC_Stripe_Agentic_Commerce_Product_Mapper::is_delete_row( $row ) );
+			}
+			$parent = wc_get_product( $parent->get_id() );
+			$parent->set_status( 'publish' );
+			$parent->save();
+			$pending = get_option( WC_Stripe_Agentic_Commerce_Inventory_Tracker::PENDING_ARCHIVES_OPTION, [] );
+			$this->assertArrayNotHasKey( $children[1], $pending );
+			if ( $trash ) {
+				$this->assertArrayHasKey( $children[0], $pending );
+			}
+		} finally {
+			remove_filter( 'wc_stripe_agentic_commerce_should_sync_product', '__return_true' );
+		}
+	}
+
+	public function provide_parent_restore_paths(): array {
+		return [ [ false, false ], [ false, true ], [ true, false ] ];
 	}
 }

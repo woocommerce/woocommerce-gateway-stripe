@@ -761,6 +761,44 @@ class WC_Stripe_Agentic_Commerce_Feed_Preview_Test extends WP_UnitTestCase {
 		}
 		return $ids;
 	}
+
+	/**
+	 * @dataProvider provide_external_removal_rows
+	 * @param array $row External mapper output.
+	 * @param int   $excluded Expected exclusion count.
+	 * @param int   $invalid Expected invalid count.
+	 */
+	public function test_external_removal_preview_matches_validation( array $row, int $excluded, int $invalid ): void {
+		$product          = $this->create_valid_product();
+		$this->scoped_ids = [ $product->get_id() ];
+		add_filter( 'wc_stripe_agentic_commerce_product_query_args', [ $this, 'restrict_query' ] );
+		add_filter( 'wc_stripe_agentic_commerce_should_sync_product', '__return_false' );
+
+		$mapper = $this->createMock( \Automattic\WooCommerce\Internal\ProductFeed\Feed\ProductMapperInterface::class );
+		$mapper->method( 'map_product' )->willReturn( $row );
+		$integration = $this->getMockBuilder( WC_Stripe_Agentic_Commerce_Integration::class )->onlyMethods( [ 'get_product_mapper' ] )->getMock();
+		$integration->method( 'get_product_mapper' )->willReturn( $mapper );
+
+		$result = ( new WC_Stripe_Agentic_Commerce_Feed_Preview( $integration ) )->generate();
+		$this->assertSame( $excluded, $result['excluded_count'] );
+		$this->assertSame( $invalid, $result['invalid_count'] );
+		$this->assertSame( 0, $result['included_count'] );
+	}
+
+	public function provide_external_removal_rows(): array {
+		return [
+			'valid removal'    => [
+				[
+					'id'     => '0',
+					'delete' => 'true',
+				],
+				1,
+				0,
+			],
+			'malformed delete' => [ [ 'delete' => 'true' ], 0, 1 ],
+			'legacy exclusion' => [ [], 1, 0 ],
+		];
+	}
 }
 
 /**
