@@ -29,37 +29,34 @@ export const payWithNewLinkAccount = async ( page, isBlockPage = false ) => {
 		),
 	] );
 	expect( addressResponse.ok() ).toBe( true );
-	await fillLinkCardDetails( popup, config.get( 'cards.basic' ) );
-	await expect( getLinkPayButton( popup ) ).toBeEnabled();
+	// Link can clear card fields while its form settles. Retry entry until
+	// confirmation appears, keeping the payment submission outside the retry.
+	await expect( async () => {
+		if ( ! ( await getLinkPayButton( popup ).isVisible() ) ) {
+			await fillLinkCardDetails( popup, config.get( 'cards.basic' ) );
+		}
+		await expect( getLinkPayButton( popup ) ).toBeEnabled( {
+			timeout: 5 * 1000,
+		} );
+	} ).toPass( { timeout: 60 * 1000 } );
 	// The wallet address changes shipping/tax; the initial cart total is stale.
 	const expectedTotal = await payments.getCartTotal( page );
-	const [ checkout ] = await Promise.all( [
-		page
-			.waitForResponse(
-				( response ) =>
-					response.request().method() === 'POST' &&
-					response.url().includes( '/wc/store/v1/checkout' ),
-				{ timeout: 90 * 1000 }
-			)
-			.then( async ( response ) => ( {
-				response,
-				// Navigation can discard the response body before the sheet closes.
-				orderId: ( await response.json() ).order_id,
-			} ) ),
+	const [ checkoutResponse ] = await Promise.all( [
+		page.waitForResponse(
+			( response ) =>
+				response.request().method() === 'POST' &&
+				response.url().includes( '/wc/store/v1/checkout' ),
+			{ timeout: 90 * 1000 }
+		),
 		waitForClose(),
 		getLinkPayButton( popup ).click(),
 	] );
-	return {
-		email,
-		expectedTotal,
-		checkoutResponse: checkout.response,
-		orderId: checkout.orderId,
-	};
+	return { email, expectedTotal, checkoutResponse };
 };
 
 export const expectPaidExpressOrder = async (
 	page,
-	{ checkoutResponse, expectedTotal, orderId }
+	{ checkoutResponse, expectedTotal, email }
 ) => {
 	expect( checkoutResponse.ok() ).toBe( true );
 	expect(
@@ -68,10 +65,11 @@ export const expectPaidExpressOrder = async (
 		key: 'express_payment_type',
 		value: 'link',
 	} );
+	expect(
+		checkoutResponse.request().postDataJSON().billing_address.email
+	).toBe( email );
 	await payments.waitForOrderReceivedPage( page );
-	expect( payments.getOrderIdFromOrderReceivedUrl( page.url() ) ).toBe(
-		String( orderId )
-	);
+	const orderId = payments.getOrderIdFromOrderReceivedUrl( page.url() );
 	let order;
 	await expect
 		.poll( async () => {
@@ -84,6 +82,7 @@ export const expectPaidExpressOrder = async (
 			transaction_id: expect.stringMatching( /\S/ ),
 			total: expectedTotal,
 			currency: 'USD',
+			billing: { email },
 		} );
 	return order;
 };

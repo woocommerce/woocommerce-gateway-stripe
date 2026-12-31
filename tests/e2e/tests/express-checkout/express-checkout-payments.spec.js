@@ -144,7 +144,6 @@ for ( const scenario of scenarios ) {
 			const order = await expectPaidExpressOrder( page, payment );
 			if ( scenario.createsAccount ) {
 				expect( order.customer_id ).toBeGreaterThan( 0 );
-				expect( order.billing.email ).toBe( payment.email );
 			} else {
 				expect( order.customer_id ).toBe( customerId );
 			}
