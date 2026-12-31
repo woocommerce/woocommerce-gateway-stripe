@@ -1469,13 +1469,13 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 
 	/**
 	 * A capture Stripe accepts without reporting it as complete must leave the captured state
-	 * unknown: 'no' would make refunds void-only, and 'yes' would claim an unproven capture.
+	 * unknown: both 'no' and 'yes' values would cause downstream problems.
 	 *
 	 * @param array $capture_status_fields Status fields on the capture response.
 	 *
-	 * @dataProvider provide_unproven_capture_responses
+	 * @dataProvider provide_unexpected_capture_responses
 	 */
-	public function test_capture_payment_clears_captured_flag_when_capture_is_unproven( array $capture_status_fields ) {
+	public function test_capture_payment_clears_captured_flag_for_unexpected_capture_status( array $capture_status_fields ) {
 		$order = WC_Helper_Order::create_order();
 		$order->set_payment_method( 'stripe' );
 		$order->set_transaction_id( 'ch_123' );
@@ -1522,19 +1522,248 @@ class WC_Stripe_Order_Handler_Test extends WP_UnitTestCase {
 		$this->assertSame( '', $order->get_meta( '_stripe_charge_captured' ) );
 		$this->assertSame( 'ch_123', $order->get_transaction_id() );
 		$this->assertContains( 'Unable to verify whether charge has been captured.', $notes );
+		$this->assertStringNotContainsString( 'Stripe charge complete', implode( "\n", $notes ) );
 	}
 
 	/**
-	 * Data provider for {@see test_capture_payment_clears_captured_flag_when_capture_is_unproven()}.
+	 * Data provider for {@see test_capture_payment_clears_captured_flag_for_unexpected_capture_status()}.
 	 *
 	 * @return array[]
 	 */
-	public function provide_unproven_capture_responses(): array {
+	public function provide_unexpected_capture_responses(): array {
 		return [
-			'processing status'      => [ [ 'status' => WC_Stripe_Intent_Status::PROCESSING ] ],
-			'still requires capture' => [ [ 'status' => WC_Stripe_Intent_Status::REQUIRES_CAPTURE ] ],
-			'missing status'         => [ [] ],
+			'processing status'                        => [ [ 'status' => WC_Stripe_Intent_Status::PROCESSING ] ],
+			'processing status with uncaptured charge' => [
+				[
+					'status'  => WC_Stripe_Intent_Status::PROCESSING,
+					'charges' => [
+						'data' => [
+							[
+								'id'       => 'ch_123',
+								'object'   => 'charge',
+								'captured' => false,
+								'status'   => 'succeeded',
+							],
+						],
+					],
+				],
+			],
+			'processing status with captured charge'   => [
+				[
+					'status'  => WC_Stripe_Intent_Status::PROCESSING,
+					'charges' => [
+						'data' => [
+							[
+								'id'       => 'ch_123',
+								'object'   => 'charge',
+								'captured' => true,
+								'status'   => 'succeeded',
+							],
+						],
+					],
+				],
+			],
+			'missing status'                           => [ [] ],
 		];
+	}
+
+	/**
+	 * A capture response that still requires capture must not be recorded or returned as a capture,
+	 * and must leave the authorization open to a retry.
+	 *
+	 * @param array $charge_fields Charge-related fields on the first capture response.
+	 *
+	 * @dataProvider provide_charge_fields_for_uncaptured_response
+	 */
+	public function test_capture_payment_can_be_retried_when_intent_still_requires_capture( array $charge_fields ) {
+		$order            = $this->create_authorized_order();
+		$capture_requests = 0;
+
+		$http_callback = function ( $preempt, $request_args, $url ) use ( &$capture_requests, $charge_fields ) {
+			if ( 'https://api.stripe.com/v1/payment_intents/pi_123/capture' !== $url ) {
+				return $preempt;
+			}
+
+			++$capture_requests;
+
+			$intent = [
+				'id'     => 'pi_123',
+				'object' => 'payment_intent',
+			];
+
+			if ( 1 === $capture_requests ) {
+				return $this->make_stripe_response(
+					200,
+					array_merge( $intent, [ 'status' => WC_Stripe_Intent_Status::REQUIRES_CAPTURE ], $charge_fields )
+				);
+			}
+
+			return $this->make_stripe_response(
+				200,
+				array_merge(
+					$intent,
+					[
+						'status'  => WC_Stripe_Intent_Status::SUCCEEDED,
+						'charges' => [
+							'data' => [
+								[
+									'id'       => 'ch_123',
+									'object'   => 'charge',
+									'captured' => true,
+									'status'   => 'succeeded',
+								],
+							],
+						],
+					]
+				)
+			);
+		};
+		add_filter( 'pre_http_request', $http_callback, 10, 3 );
+
+		$hook_results   = [];
+		$capture_action = function ( $hooked_order, $result ) use ( &$hook_results ) {
+			$hook_results[] = $result;
+		};
+		add_action( 'woocommerce_stripe_process_manual_capture', $capture_action, 10, 2 );
+
+		try {
+			$first_result  = $this->order_handler->capture_payment( $order->get_id() );
+			$first_order   = wc_get_order( $order->get_id() );
+			$first_notes   = implode( "\n", wp_list_pluck( wc_get_order_notes( [ 'order_id' => $order->get_id() ] ), 'content' ) );
+			$second_result = $this->order_handler->capture_payment( $order->get_id() );
+		} finally {
+			remove_action( 'woocommerce_stripe_process_manual_capture', $capture_action, 10 );
+			remove_filter( 'pre_http_request', $http_callback );
+		}
+
+		$this->assertNull( $first_result, 'An uncaptured charge must not be returned as a capture result.' );
+		$this->assertEquals( new stdClass(), $hook_results[0] );
+		$this->assertSame( 'no', $first_order->get_meta( '_stripe_charge_captured' ) );
+		$this->assertStringContainsString( 'Unable to verify whether charge has been captured.', $first_notes );
+		$this->assertStringNotContainsString( 'Stripe charge complete', $first_notes );
+
+		$this->assertSame( 2, $capture_requests );
+		$this->assertSame( 'ch_123', $second_result->id ?? null );
+		$this->assertSame( 'yes', wc_get_order( $order->get_id() )->get_meta( '_stripe_charge_captured' ) );
+	}
+
+	/**
+	 * Data provider for {@see test_capture_payment_can_be_retried_when_intent_still_requires_capture()}.
+	 *
+	 * @return array[]
+	 */
+	public function provide_charge_fields_for_uncaptured_response(): array {
+		return [
+			'no charge details'        => [ [] ],
+			'valid, uncaptured charge' => [
+				[
+					'charges' => [
+						'data' => [
+							[
+								'id'       => 'ch_123',
+								'object'   => 'charge',
+								'captured' => false,
+								'status'   => 'succeeded',
+							],
+						],
+					],
+				],
+			],
+		];
+	}
+
+	/**
+	 * Cancelling after a capture that left the authorization open must release the customer's funds.
+	 */
+	public function test_cancel_payment_voids_authorization_after_capture_left_it_open() {
+		$order = $this->create_authorized_order();
+
+		$requested_urls = [];
+		$http_callback  = function ( $preempt, $request_args, $url ) use ( &$requested_urls ) {
+			$requested_urls[] = $url;
+
+			if ( 'https://api.stripe.com/v1/payment_intents/pi_123/capture' === $url ) {
+				return $this->make_stripe_response(
+					200,
+					[
+						'id'     => 'pi_123',
+						'object' => 'payment_intent',
+						'status' => WC_Stripe_Intent_Status::REQUIRES_CAPTURE,
+					]
+				);
+			}
+
+			if ( 'https://api.stripe.com/v1/payment_intents/pi_123/cancel' === $url ) {
+				return $this->make_stripe_response(
+					200,
+					[
+						'id'            => 'pi_123',
+						'object'        => 'payment_intent',
+						'status'        => WC_Stripe_Intent_Status::CANCELED,
+						'latest_charge' => 'ch_123',
+					]
+				);
+			}
+
+			if ( false !== strpos( $url, 'charges/ch_123' ) ) {
+				return $this->make_stripe_response(
+					200,
+					[
+						'id'       => 'ch_123',
+						'object'   => 'charge',
+						'captured' => false,
+						'refunds'  => [
+							'data' => [
+								[
+									'id'     => 're_123',
+									'object' => 'refund',
+									'amount' => 5000,
+									'status' => 'succeeded',
+								],
+							],
+						],
+					]
+				);
+			}
+
+			return $preempt;
+		};
+		add_filter( 'pre_http_request', $http_callback, 10, 3 );
+
+		try {
+			$this->order_handler->capture_payment( $order->get_id() );
+			$this->order_handler->cancel_payment( $order->get_id() );
+		} finally {
+			remove_filter( 'pre_http_request', $http_callback );
+		}
+
+		$this->assertContains( 'https://api.stripe.com/v1/payment_intents/pi_123/cancel', $requested_urls );
+		$this->assertNotContains( 'https://api.stripe.com/v1/refunds', $requested_urls );
+	}
+
+	/**
+	 * Creates an authorize-only order whose intent Stripe reports as awaiting capture.
+	 *
+	 * @return WC_Order
+	 */
+	private function create_authorized_order(): WC_Order {
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( 'stripe' );
+		$order->set_transaction_id( 'ch_123' );
+		$order->update_meta_data( '_stripe_charge_captured', 'no' );
+		$order->save();
+
+		$this->order_handler
+			->method( 'get_intent_from_order' )
+			->willReturn(
+				(object) [
+					'id'     => 'pi_123',
+					'object' => 'payment_intent',
+					'status' => WC_Stripe_Intent_Status::REQUIRES_CAPTURE,
+				]
+			);
+
+		return $order;
 	}
 
 	/**

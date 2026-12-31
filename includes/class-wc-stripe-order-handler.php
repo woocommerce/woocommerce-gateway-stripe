@@ -397,12 +397,10 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 		$payment_method = $order->get_payment_method( 'edit' );
 
 		if ( WC_Stripe_Helper::payment_method_allows_manual_capture( $payment_method ) ) {
-			$charge             = $order->get_transaction_id();
-			$is_stripe_captured = false;
-			// The intent's status, not the follow-up charge lookup, is what proves the capture:
-			// the lookup is a separate request that can fail after the money has moved.
-			$is_intent_captured  = false;
-			$is_capture_unproven = false;
+			$charge                  = $order->get_transaction_id();
+			$is_stripe_captured      = false;
+			$is_intent_captured      = false;
+			$intent_requires_capture = null;
 
 			if ( $charge && $order_helper->is_stripe_charge_authorized_only( $order ) ) {
 				$order_total = $order->get_total();
@@ -433,8 +431,9 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 							/* translators: error message */
 							$order->update_status( OrderStatus::FAILED, sprintf( __( 'Unable to capture charge! %s', 'woocommerce-gateway-stripe' ), $result->error->message ) );
 						} else {
-							$is_intent_captured  = WC_Stripe_Intent_Status::SUCCEEDED === ( $result->status ?? null );
-							$is_capture_unproven = ! $is_intent_captured;
+							$intent_status           = $result->status ?? null;
+							$is_intent_captured      = WC_Stripe_Intent_Status::SUCCEEDED === $intent_status;
+							$intent_requires_capture = WC_Stripe_Intent_Status::REQUIRES_CAPTURE === $intent_status;
 
 							try {
 								$result = $this->get_latest_charge_from_intent( $result );
@@ -445,10 +444,15 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 
 							// Check that we have a valid charge object.
 							$is_stripe_captured = $this->handle_capture_charge_response( $result, $order, $is_intent_captured );
+
+							// An authorized charge has a 'succeeded' status even while uncaptured, so callers
+							// that check the returned status would mistake it for a completed capture.
+							if ( ! $is_intent_captured ) {
+								$result = null;
+							}
 						}
 					} elseif ( WC_Stripe_Intent_Status::SUCCEEDED === $intent->status ) {
 						$is_intent_captured = true;
-
 						try {
 							$result = $this->get_latest_charge_from_intent( $intent );
 						} catch ( WC_Stripe_Exception $e ) {
@@ -512,9 +516,8 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 					// stays valid; only the fees are missing.
 					$order_helper->set_stripe_charge_captured( $order, true );
 					$order->save();
-				} elseif ( $is_capture_unproven ) {
-					// Stripe accepted the capture but didn't report it as complete. An unknown state
-					// makes refunds ask Stripe and keeps the cancel flow from voiding the charge.
+				} elseif ( false === $intent_requires_capture ) {
+					// The capture outcome was not clear, so remove the charge capture flag.
 					$order_helper->delete_stripe_charge_captured( $order );
 					$order->save();
 				}
@@ -1148,9 +1151,8 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 	}
 
 	/**
-	 * Check whether we have a valid, non-error charge response for a capture request.
-	 * If we have a valid charge response, return true.
-	 * Otherwise add an order note and return false.
+	 * Check whether the intent was captured and we have a valid, non-error charge response for it.
+	 * If so, return true. Otherwise add an order note and return false.
 	 *
 	 * @since x.x.x
 	 *
@@ -1185,6 +1187,12 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 		}
 
 		if ( 'charge' !== ( $charge_response->object ?? '' ) || empty( $charge_response->id ) ) {
+			$order->add_order_note( $default_note );
+			return false;
+		}
+
+		// If the intent is not captured, return false to match the intent state.
+		if ( ! $is_intent_captured ) {
 			$order->add_order_note( $default_note );
 			return false;
 		}
