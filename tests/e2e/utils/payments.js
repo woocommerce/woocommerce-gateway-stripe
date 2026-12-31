@@ -978,15 +978,21 @@ export const fillACHBankDetails = async ( page ) => {
  *
  * @param {Page} page Playwright page fixture.
  * @param {string} checkoutType The type of checkout ('blocks' or 'shortcode').
+ * @param {Object} blocksOptions Readiness options passed to setupBlocksCheckout().
  */
-export const setupACSSCheckout = async ( page, checkoutType = 'blocks' ) => {
+export const setupACSSCheckout = async (
+	page,
+	checkoutType = 'blocks',
+	blocksOptions = {}
+) => {
 	await emptyCart( page );
 	await setupCart( page );
 
 	if ( checkoutType === 'blocks' ) {
 		await setupBlocksCheckout(
 			page,
-			config.get( 'addresses.customer_canada.billing' )
+			config.get( 'addresses.customer_canada.billing' ),
+			blocksOptions
 		);
 
 		await selectBlocksPaymentMethod(

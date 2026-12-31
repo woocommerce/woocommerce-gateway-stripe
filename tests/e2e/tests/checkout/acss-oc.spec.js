@@ -1,6 +1,10 @@
 import { test, expect } from '@playwright/test';
 import { admin, payments } from '../../utils';
 
+// With Adaptive Pricing, Blocks overwrites an address typed before its initial cart sync; this frame renders after it.
+const OC_BLOCKS_FRAME =
+	'#radio-control-wc-payment-method-options-stripe__content iframe[name^="__privateStripeFrame"]';
+
 test.describe( 'ACSS under Optimized Checkout @acss-oc', () => {
 	test.afterAll( async ( { browser } ) => {
 		// AP must be disabled while OC still exposes its settings control.
@@ -27,7 +31,9 @@ test.describe( 'ACSS under Optimized Checkout @acss-oc', () => {
 				test( `customer can pay with ACSS @${ checkoutType }`, async ( {
 					page,
 				} ) => {
-					await payments.setupACSSCheckout( page, checkoutType );
+					await payments.setupACSSCheckout( page, checkoutType, {
+						paymentFrameSelector: OC_BLOCKS_FRAME,
+					} );
 
 					// A successful ordinary checkout must not mask OC or PMC being unavailable.
 					const mode = await page.evaluate( ( type ) => {
