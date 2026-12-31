@@ -2546,8 +2546,39 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 		}
 
 		$this->save_intent_to_order( $order, $intent );
+		WC_Stripe_Order_Helper::get_instance()->delete_unconfirmed_payments_for_intent( $order, $intent );
 
 		return $intent;
+	}
+
+	/**
+	 * Whether a payment found in Stripe must not be recorded on its order.
+	 *
+	 * The merchant may have cancelled the order or refunded the payment before it was found.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order      $order  The order.
+	 * @param stdClass      $intent The PaymentIntent that was found.
+	 * @param object|string $charge The charge of the PaymentIntent.
+	 * @return bool
+	 */
+	private function maybe_stop_recording_found_payment( WC_Order $order, stdClass $intent, $charge ): bool {
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$stored_order = $order_helper->get_uncached_order( $order ) ?? $order;
+
+		if ( $stored_order->has_status( OrderStatus::CANCELLED ) ) {
+			$this->handle_deferred_payment_for_cancelled_order( $stored_order, $intent->id );
+			return true;
+		}
+
+		/** This filter is documented in includes/class-wc-stripe-webhook-handler.php. */
+		if ( ! $stored_order->has_status( apply_filters( 'wc_stripe_allowed_payment_processing_statuses', [ OrderStatus::PENDING, OrderStatus::FAILED ], $stored_order ) ) ) {
+			WC_Stripe_Logger::debug( "Skipped processing deferred webhook for Stripe PaymentIntent {$intent->id} for order {$order->get_id()} - the order status changed." );
+			return true;
+		}
+
+		return $order_helper->maybe_hold_order_for_partial_refund( $stored_order, $charge, $intent );
 	}
 
 	/**
@@ -2560,7 +2591,8 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 		$intent = $this->get_intent_from_order( $order );
 		$this->throw_if_stored_intent_unavailable( $order, $intent );
 
-		if ( ! $intent ) {
+		$has_saved_intent = (bool) $intent;
+		if ( ! $has_saved_intent ) {
 			$intent = $this->save_missing_intent_to_order( $order, (string) $intent_id );
 		}
 
@@ -2578,6 +2610,10 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 
 		if ( ! $charge ) {
 			WC_Stripe_Logger::debug( "Skipped processing deferred webhook for Stripe PaymentIntent {$intent_id} for order {$order->get_id()} - no charge found." );
+			return;
+		}
+
+		if ( ! $has_saved_intent && $this->maybe_stop_recording_found_payment( $order, $intent, $charge ) ) {
 			return;
 		}
 

@@ -851,6 +851,98 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * The merchant can refund part of a payment, or change the order, before the job finds the payment.
+	 * The job must not mark such an order as paid.
+	 *
+	 * @dataProvider provide_changes_before_a_payment_is_found
+	 *
+	 * @param int         $amount_refunded Amount already refunded in Stripe.
+	 * @param string|null $new_status      Order status set while the job waits for Stripe, or null for none.
+	 * @param string      $expected_status Expected order status.
+	 * @param int         $expected_refund How many times the order goes to the cancelled order handler.
+	 */
+	public function test_deferred_webhook_does_not_mark_a_changed_order_as_paid( int $amount_refunded, ?string $new_status, string $expected_status, int $expected_refund ): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( 'stripe' );
+		$order->set_status( OrderStatus::FAILED );
+		$order->update_meta_data(
+			'_stripe_unconfirmed_payment',
+			[
+				'customer'  => 'cus_123',
+				'signature' => 'lost',
+				'time'      => time(),
+			]
+		);
+		$order->save();
+
+		$amount = (int) WC_Stripe_Helper::get_stripe_amount( $order->get_total(), $order->get_currency() );
+		$charge = array_merge(
+			self::MOCK_PAYMENT_INTENT['charges']['data'][0],
+			[
+				'object'          => 'charge',
+				'status'          => 'succeeded',
+				'captured'        => true,
+				'amount'          => $amount,
+				'amount_refunded' => $amount_refunded,
+				'refunded'        => false,
+			]
+		);
+		$intent = array_merge(
+			self::MOCK_PAYMENT_INTENT,
+			[
+				'object'          => 'payment_intent',
+				'status'          => 'succeeded',
+				'amount'          => $amount,
+				'amount_received' => $amount,
+				'currency'        => strtolower( $order->get_currency() ),
+				'metadata'        => [
+					'order_id'  => (string) $order->get_id(),
+					'order_key' => $order->get_order_key(),
+					'signature' => 'lost',
+				],
+			]
+		);
+
+		$this->mock_webhook_handler( [ 'handle_deferred_payment_intent_succeeded', 'get_intent_from_order' ] );
+		$this->mock_webhook_handler->method( 'get_latest_charge_from_intent' )->willReturnCallback(
+			function () use ( $order, $new_status, $charge ) {
+				if ( null !== $new_status ) {
+					wc_get_order( $order->get_id() )->update_status( $new_status );
+				}
+				return (object) $charge;
+			}
+		);
+		$this->mock_webhook_handler->expects( $this->exactly( $expected_refund ) )->method( 'handle_deferred_payment_for_cancelled_order' );
+
+		$respond = $this->mock_intent_lookup( 200, $intent );
+		try {
+			[ $data, $notification ] = $this->build_deferred_intent_succeeded_payload( $order );
+			$this->mock_webhook_handler->process_deferred_webhook( 'payment_intent.succeeded', $data, $notification );
+		} finally {
+			remove_filter( 'pre_http_request', $respond, 10 );
+		}
+
+		$stored_order = wc_get_order( $order->get_id() );
+		$this->assertSame( $expected_status, $stored_order->get_status() );
+		$this->assertSame( self::MOCK_PAYMENT_INTENT['id'], WC_Stripe_Order_Helper::get_instance()->get_stripe_intent_id( $stored_order ) );
+		$this->assertSame( [], $stored_order->get_meta( '_stripe_unconfirmed_payment', false ) );
+	}
+
+	/**
+	 * Data provider for test_deferred_webhook_does_not_mark_a_changed_order_as_paid().
+	 *
+	 * @return array<string, array{int, string|null, string, int}>
+	 */
+	public function provide_changes_before_a_payment_is_found(): array {
+		return [
+			'nothing changed: paid'           => [ 0, null, OrderStatus::PROCESSING, 0 ],
+			'partly refunded: on hold'        => [ 500, null, OrderStatus::ON_HOLD, 0 ],
+			'cancelled: sent to be refunded'  => [ 0, OrderStatus::CANCELLED, OrderStatus::CANCELLED, 1 ],
+			'put on hold: left to the seller' => [ 0, OrderStatus::ON_HOLD, OrderStatus::ON_HOLD, 0 ],
+		];
+	}
+
+	/**
 	 * When Stripe can't return the payment, the job must fail so that it is tried again. Ending it
 	 * normally would leave a charged order unpaid for good.
 	 */

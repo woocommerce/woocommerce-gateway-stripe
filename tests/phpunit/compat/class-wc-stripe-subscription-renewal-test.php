@@ -3976,6 +3976,119 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 		if ( null !== $payment && $is_same_order ) {
 			$this->assertSame( 'pi_123abc', $result['order']->get_meta( '_stripe_intent_id' ) );
 		}
+		if ( 0 === $expected_charges && null !== $payment ) {
+			$this->assertSame( [], $result['order']->get_meta( '_stripe_unconfirmed_payment', false ), 'A payment that was found needs no further lookup.' );
+		}
+	}
+
+	/**
+	 * Tests that a payment is found when it is not on the first page of the customer's payments.
+	 */
+	public function test_renewal_finds_a_lost_payment_on_a_later_page(): void {
+		$order = $this->create_renewal_order_with_saved_intent( '' );
+		$this->add_unconfirmed_payment_from_another_process( $order );
+
+		$urls = [];
+		$list = function ( $preempt, $request_args, $url ) use ( &$urls ) {
+			if ( 0 !== strpos( $url, 'https://api.stripe.com/v1/payment_intents?' ) ) {
+				return $preempt;
+			}
+			$urls[]  = $url;
+			$is_last = false !== strpos( $url, 'starting_after=pi_other' );
+
+			return $this->build_mock_response(
+				[
+					'object'   => 'list',
+					'has_more' => ! $is_last,
+					'data'     => [
+						$is_last
+							? array_merge( $this->get_successful_intent(), [ 'metadata' => [ 'signature' => 'lost' ] ] )
+							: [
+								'id'     => 'pi_other',
+								'object' => 'payment_intent',
+								'status' => WC_Stripe_Intent_Status::SUCCEEDED,
+							],
+					],
+				]
+			);
+		};
+		add_filter( 'pre_http_request', $list, 20, 3 );
+
+		try {
+			$result = $this->run_renewal_with_saved_intent( wc_get_order( $order->get_id() ), [] );
+		} finally {
+			remove_filter( 'pre_http_request', $list, 20 );
+		}
+
+		$this->assertCount( 2, $urls );
+		$this->assertSame( 0, $result['new_charges'] );
+		$this->assertSame( OrderStatus::PROCESSING, $result['order']->get_status() );
+	}
+
+	/**
+	 * Tests that a renewal sees a payment that another process sent after this order was loaded.
+	 *
+	 * With HPOS data caching on, reading the meta of the loaded order again still returns the old values.
+	 */
+	public function test_renewal_with_cached_order_finds_a_payment_sent_by_another_process(): void {
+		$previous_hpos    = get_option( 'woocommerce_custom_orders_table_enabled', 'no' );
+		$previous_caching = get_option( 'woocommerce_hpos_datastore_caching_enabled', 'no' );
+		add_filter( 'wc_allow_changing_orders_storage_while_sync_is_pending', '__return_true' );
+		update_option( 'woocommerce_custom_orders_table_enabled', 'yes' );
+		update_option( 'woocommerce_hpos_datastore_caching_enabled', 'yes' );
+
+		$list = function ( $preempt, $request_args, $url ) {
+			return 0 !== strpos( $url, 'https://api.stripe.com/v1/payment_intents?' ) ? $preempt : $this->build_mock_response(
+				[
+					'object'   => 'list',
+					'has_more' => false,
+					'data'     => [ array_merge( $this->get_successful_intent(), [ 'metadata' => [ 'signature' => 'lost' ] ] ) ],
+				]
+			);
+		};
+		add_filter( 'pre_http_request', $list, 20, 3 );
+
+		try {
+			$this->assertTrue( WC_Stripe_Woo_Compat_Utils::is_custom_orders_table_enabled() );
+			$order = wc_get_order( $this->create_renewal_order_with_saved_intent( '' )->get_id() );
+			$order->read_meta_data( true );
+			$this->add_unconfirmed_payment_from_another_process( $order );
+
+			$result = $this->run_renewal_with_saved_intent( $order, [] );
+		} finally {
+			remove_filter( 'pre_http_request', $list, 20 );
+			update_option( 'woocommerce_hpos_datastore_caching_enabled', $previous_caching );
+			update_option( 'woocommerce_custom_orders_table_enabled', $previous_hpos );
+			remove_filter( 'wc_allow_changing_orders_storage_while_sync_is_pending', '__return_true' );
+		}
+
+		$this->assertSame( 0, $result['new_charges'] );
+		$this->assertStringContainsString( 'recorded instead of charging the customer again', $result['notes'] );
+	}
+
+	/**
+	 * Notes a payment on an order straight in the database, which this request's caches cannot see.
+	 *
+	 * @param WC_Order $order The order.
+	 */
+	private function add_unconfirmed_payment_from_another_process( WC_Order $order ): void {
+		global $wpdb;
+
+		$is_hpos = WC_Stripe_Woo_Compat_Utils::is_custom_orders_table_enabled();
+		$wpdb->insert(
+			$is_hpos ? $wpdb->prefix . 'wc_orders_meta' : $wpdb->postmeta,
+			[
+				( $is_hpos ? 'order_id' : 'post_id' ) => $order->get_id(),
+				'meta_key'                            => '_stripe_unconfirmed_payment', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+				'meta_value'                          => maybe_serialize( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
+					[
+						'customer'  => 'cus_123abc',
+						'signature' => 'lost',
+						'time'      => time() - HOUR_IN_SECONDS,
+					]
+				),
+			]
+		);
 	}
 
 	/**

@@ -738,6 +738,52 @@ class WC_Stripe_Order_Helper {
 	}
 
 	/**
+	 * Removes the notes of a payment that was found in Stripe and saved on the order.
+	 *
+	 * @since x.x.x
+	 * @internal Not part of the public API; it can change without notice.
+	 *
+	 * @param WC_Order $order  The order.
+	 * @param stdClass $intent The PaymentIntent that was found.
+	 * @return void
+	 */
+	public function delete_unconfirmed_payments_for_intent( WC_Order $order, stdClass $intent ): void {
+		foreach ( $this->get_unconfirmed_payments( $order ) as $payment ) {
+			if ( ( $intent->metadata->signature ?? '' ) === $payment['signature'] ) {
+				$this->delete_unconfirmed_payment( $order, $payment );
+			}
+		}
+	}
+
+	/**
+	 * Puts an order on hold when part of its payment was already refunded in Stripe.
+	 *
+	 * @since x.x.x
+	 * @internal Not part of the public API; it can change without notice.
+	 *
+	 * @param WC_Order      $order  The order.
+	 * @param object|string $charge The charge that paid for it.
+	 * @param stdClass      $intent The PaymentIntent of the charge.
+	 * @return bool Whether the order was put on hold.
+	 */
+	public function maybe_hold_order_for_partial_refund( WC_Order $order, $charge, stdClass $intent ): bool {
+		if ( ! is_object( $charge ) || empty( $charge->amount_refunded ) || ! empty( $charge->refunded ) ) {
+			return false;
+		}
+
+		$order->update_status(
+			OrderStatus::ON_HOLD,
+			sprintf(
+				/* translators: %s is a link to the payment in the Stripe dashboard. */
+				__( 'Stripe: payment %s for this order succeeded, but it was partly refunded. Please review this order.', 'woocommerce-gateway-stripe' ),
+				WC_Stripe_Helper::get_external_link( WC_Stripe_Helper::get_transaction_url_for_id( $intent->id, empty( $intent->livemode ) ), $intent->id )
+			)
+		);
+
+		return true;
+	}
+
+	/**
 	 * Gets the Stripe setup intent for order.
 	 *
 	 * @since 10.0.0

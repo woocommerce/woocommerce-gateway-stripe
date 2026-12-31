@@ -2284,46 +2284,19 @@ trait WC_Stripe_Subscriptions_Trait {
 		$order_helper   = WC_Stripe_Order_Helper::get_instance();
 		$unchecked_note = __( 'Stripe: did not charge this renewal because we could not check whether an earlier payment went through. Check the customer\'s payments in the Stripe dashboard before retrying.', 'woocommerce-gateway-stripe' );
 
-		foreach ( $order_helper->get_unconfirmed_payments( $renewal_order ) as $payment ) {
-			$query = http_build_query(
-				[
-					'customer' => $payment['customer'],
-					// Allow for clock differences and slow requests.
-					'created'  => [
-						'gte' => $payment['time'] - 5 * MINUTE_IN_SECONDS,
-						'lte' => $payment['time'] + 10 * MINUTE_IN_SECONDS,
-					],
-					'limit'    => 100,
-				],
-				'',
-				'&'
-			);
-			$list  = WC_Stripe_API::request( [], "payment_intents?$query", 'GET' );
+		// Another process may have sent a payment since this order was loaded.
+		$stored_order = $order_helper->get_uncached_order( $renewal_order ) ?? $renewal_order;
 
-			// The store may have switched Stripe accounts.
-			if ( is_object( $list ) && 'resource_missing' === ( $list->error->code ?? '' ) ) {
-				continue;
-			}
-
-			if ( ! is_object( $list ) || ! is_array( $list->data ?? null ) ) {
-				$this->stop_renewal_with_unknown_payment( $renewal_order, $unchecked_note );
-			}
-
-			foreach ( $list->data as $intent ) {
-				if ( ( $intent->metadata->signature ?? '' ) !== $payment['signature'] || ! $this->did_intent_take_payment( $intent ) ) {
-					continue;
-				}
-
+		foreach ( $order_helper->get_unconfirmed_payments( $stored_order ) as $payment ) {
+			$intent = $this->find_intent_for_unconfirmed_payment( $renewal_order, $payment, $unchecked_note );
+			if ( null !== $intent ) {
 				// Save it, so that webhooks can match it too.
 				if ( null !== $order_helper->renew_order_payment_lock( $renewal_order ) ) {
 					$order_helper->add_payment_intent_to_order( $intent->id, $renewal_order );
+					$order_helper->delete_unconfirmed_payments_for_intent( $stored_order, $intent );
 				}
 
 				return $intent;
-			}
-
-			if ( ! empty( $list->has_more ) ) {
-				$this->stop_renewal_with_unknown_payment( $renewal_order, $unchecked_note );
 			}
 
 			// Stripe may still be working on a payment that was sent only minutes ago.
@@ -2333,6 +2306,61 @@ trait WC_Stripe_Subscriptions_Trait {
 		}
 
 		return null;
+	}
+
+	/**
+	 * Looks in Stripe for a payment that was sent for this renewal.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order                                               $renewal_order  The renewal order.
+	 * @param array{customer: string, signature: string, time: int} $payment        The note about the payment.
+	 * @param string                                                 $unchecked_note The order note for a failed lookup.
+	 * @return stdClass|null Null when Stripe did not take the payment.
+	 * @throws WC_Stripe_Exception When Stripe did not return the full list of payments.
+	 */
+	private function find_intent_for_unconfirmed_payment( WC_Order $renewal_order, array $payment, string $unchecked_note ): ?stdClass {
+		$query = [
+			'customer' => $payment['customer'],
+			// Allow for clock differences and slow requests.
+			'created'  => [
+				'gte' => $payment['time'] - 5 * MINUTE_IN_SECONDS,
+				'lte' => $payment['time'] + 10 * MINUTE_IN_SECONDS,
+			],
+			'limit'    => 100,
+		];
+
+		// The payment lock does not last long enough for an endless list.
+		for ( $page = 0; $page < 5; $page++ ) {
+			$list = WC_Stripe_API::request( [], 'payment_intents?' . http_build_query( $query, '', '&' ), 'GET' );
+
+			// The store may have switched Stripe accounts.
+			if ( is_object( $list ) && 'resource_missing' === ( $list->error->code ?? '' ) ) {
+				return null;
+			}
+
+			if ( ! is_object( $list ) || ! is_array( $list->data ?? null ) ) {
+				break;
+			}
+
+			foreach ( $list->data as $intent ) {
+				if ( ( $intent->metadata->signature ?? '' ) === $payment['signature'] && $this->did_intent_take_payment( $intent ) ) {
+					return $intent;
+				}
+			}
+
+			if ( empty( $list->has_more ) ) {
+				return null;
+			}
+
+			$last_intent = end( $list->data );
+			if ( empty( $last_intent->id ) ) {
+				break;
+			}
+			$query['starting_after'] = $last_intent->id;
+		}
+
+		$this->stop_renewal_with_unknown_payment( $renewal_order, $unchecked_note );
 	}
 
 	/**
@@ -2414,15 +2442,7 @@ trait WC_Stripe_Subscriptions_Trait {
 			return;
 		}
 
-		if ( ! empty( $charge->amount_refunded ) && empty( $charge->refunded ) ) {
-			$stored_order->update_status(
-				OrderStatus::ON_HOLD,
-				sprintf(
-					/* translators: %s is a link to the payment in the Stripe dashboard. */
-					__( 'Stripe: payment %s for this renewal succeeded, but it was partly refunded. Please review this order.', 'woocommerce-gateway-stripe' ),
-					$dashboard_link
-				)
-			);
+		if ( $order_helper->maybe_hold_order_for_partial_refund( $stored_order, $charge, $intent ) ) {
 			return;
 		}
 
