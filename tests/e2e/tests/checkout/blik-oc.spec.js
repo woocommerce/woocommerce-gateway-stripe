@@ -40,9 +40,10 @@ test.describe( 'BLIK under Optimized Checkout @blik-oc', () => {
 							type === 'blocks'
 								? window.wc.wcSettings.getSetting( 'stripe_data' )
 								: window.wc_stripe_upe_params;
+						// Classic localization converts booleans to '1' or ''; Blocks keeps booleans.
 						return {
-							oc: settings.isOCEnabled,
-							ap: settings.isAdaptivePricingEnabled,
+							oc: !! settings.isOCEnabled,
+							ap: !! settings.isAdaptivePricingEnabled,
 							pmc: settings.paymentMethodConfigurationId,
 						};
 					}, checkoutType );
