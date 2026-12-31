@@ -1410,11 +1410,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 
 			$refund_id  = $order_helper->get_stripe_refund_id( $order );
 			$currency   = $order->get_currency();
-			$raw_amount = $refund_object->amount;
-
-			if ( ! in_array( strtoupper( $currency ), WC_Stripe_Currency_Code::NO_DECIMAL_CURRENCY_CODES, true ) ) {
-				$raw_amount /= 100;
-			}
+			$raw_amount = WC_Stripe_Helper::convert_from_stripe_amount( (int) $refund_object->amount, $currency );
 
 			$amount = wc_price( $raw_amount, [ 'currency' => $currency ] );
 
@@ -1502,11 +1498,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 			$charge     = $order->get_transaction_id();
 			$refund_id  = $order_helper->get_stripe_refund_id( $order );
 			$currency   = $order->get_currency();
-			$raw_amount = $refund_object->amount;
-
-			if ( ! in_array( strtoupper( $currency ), WC_Stripe_Currency_Code::NO_DECIMAL_CURRENCY_CODES, true ) ) {
-				$raw_amount /= 100;
-			}
+			$raw_amount = WC_Stripe_Helper::convert_from_stripe_amount( (int) $refund_object->amount, $currency );
 
 			$amount = wc_price( $raw_amount, [ 'currency' => $currency ] );
 
@@ -1729,13 +1721,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	public function get_refund_amount( $notification ) {
 		if ( $this->is_partial_capture( $notification ) ) {
 			$refund_object = $this->get_refund_object( $notification );
-			$amount        = $refund_object->amount / 100;
-
-			if ( in_array( strtoupper( $notification->data->object->currency ), WC_Stripe_Currency_Code::NO_DECIMAL_CURRENCY_CODES, true ) ) {
-				$amount = $refund_object->amount;
-			}
-
-			return $amount;
+			return WC_Stripe_Helper::convert_from_stripe_amount( (int) $refund_object->amount, $notification->data->object->currency );
 		}
 
 		return false;
@@ -1750,13 +1736,8 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 */
 	public function get_partial_amount_to_charge( $notification ) {
 		if ( $this->is_partial_capture( $notification ) ) {
-			$amount = ( $notification->data->object->amount - $notification->data->object->amount_refunded ) / 100;
-
-			if ( in_array( strtoupper( $notification->data->object->currency ), WC_Stripe_Currency_Code::NO_DECIMAL_CURRENCY_CODES, true ) ) {
-				$amount = ( $notification->data->object->amount - $notification->data->object->amount_refunded );
-			}
-
-			return $amount;
+			$amount = $notification->data->object->amount - $notification->data->object->amount_refunded;
+			return WC_Stripe_Helper::convert_from_stripe_amount( (int) $amount, $notification->data->object->currency );
 		}
 
 		return false;

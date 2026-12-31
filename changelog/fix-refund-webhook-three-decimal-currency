@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Use the currency's decimal places when recording Stripe Dashboard refunds
