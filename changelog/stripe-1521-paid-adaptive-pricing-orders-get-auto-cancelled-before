@@ -1,4 +1,0 @@
-Significance: patch
-Type: fix
-
-Keep Adaptive Pricing orders from being auto-cancelled as unpaid while Stripe can still confirm their payment

@@ -1,4 +1,0 @@
-Significance: patch
-Type: dev
-
-Upgrade Playwright to stay compatible with GitHub CI environment

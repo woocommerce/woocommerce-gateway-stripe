@@ -1,5 +1,7 @@
+const path = require( 'path' );
+
 module.exports = {
-	testEnvironment: 'jsdom',
+	testEnvironment: '<rootDir>/tests/js/jest-environment.js',
 	testEnvironmentOptions: {
 		browsers: [ 'chrome', 'firefox', 'safari' ],
 	},
@@ -19,6 +21,16 @@ module.exports = {
 		// Global mock for wordpress/data but individual tests can override if necessary
 		'^@wordpress/data$': '<rootDir>/tests/js/__mocks__/wordpress-data.js',
 
+		// Older direct dependencies keep a different `@wordpress/a11y` hoisted, so
+		// without this a test's `jest.mock( '@wordpress/a11y' )` would miss the copy
+		// that `@wordpress/components` calls (e.g. `<Notice />`'s speak()). The
+		// components package's `exports` map blocks importing its nested copy by path.
+		'^@wordpress/a11y$': require.resolve( '@wordpress/a11y', {
+			paths: [
+				path.dirname( require.resolve( '@wordpress/components' ) ),
+			],
+		} ),
+
 		// @woocommerce/currency and @woocommerce/settings are webpack externals
 		// (loaded from WooCommerce globals at runtime) and are not installed as
 		// devDependencies.
@@ -35,20 +47,10 @@ module.exports = {
 		'^wcstripe(.*)$': '<rootDir>/client$1',
 	},
 	globalSetup: '<rootDir>/tests/js/jest-global-setup.js',
-	setupFiles: [
-		require.resolve(
-			'@wordpress/jest-preset-default/scripts/setup-globals.js'
-		),
-	],
 	globals: {
 		wc_stripe_express_checkout_params: {},
 	},
-	setupFilesAfterEnv: [
-		require.resolve(
-			'@wordpress/jest-preset-default/scripts/setup-test-framework.js'
-		),
-		'<rootDir>/tests/js/jest-setup.js',
-	],
+	setupFilesAfterEnv: [ '<rootDir>/tests/js/jest-setup.js' ],
 	testPathIgnorePatterns: [
 		'/node_modules/',
 		'/vendor/',

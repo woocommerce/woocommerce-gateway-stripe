@@ -1,6 +1,10 @@
 import { renderHook, act } from '@testing-library/react';
 import {
 	useEnabledPaymentMethodIds,
+	useApplePayEnabledSettings,
+	useGooglePayEnabledSettings,
+	useApplePayLocations,
+	useGooglePayLocations,
 	useGetAvailablePaymentMethodIds,
 	useSettings,
 	useGetOrderedPaymentMethodIds,
@@ -9,6 +13,10 @@ import {
 	useExpressCheckoutLocations,
 	useExpressCheckoutButtonSize,
 	useExpressCheckoutButtonType,
+	useApplePayButtonType,
+	useApplePayButtonTheme,
+	useGooglePayButtonType,
+	useGooglePayButtonTheme,
 	useIsStripeEnabled,
 	useTestMode,
 	useSavedCards,
@@ -179,6 +187,30 @@ describe( 'Settings hooks tests', () => {
 	} );
 
 	const generatedHookExpectations = {
+		useApplePayEnabledSettings: {
+			hook: useApplePayEnabledSettings,
+			storeKey: 'is_apple_pay_enabled',
+			testedValue: true,
+			fallbackValue: false,
+		},
+		useApplePayLocations: {
+			hook: useApplePayLocations,
+			storeKey: 'apple_pay_button_locations',
+			testedValue: [ 'checkout' ],
+			fallbackValue: [],
+		},
+		useGooglePayEnabledSettings: {
+			hook: useGooglePayEnabledSettings,
+			storeKey: 'is_google_pay_enabled',
+			testedValue: true,
+			fallbackValue: false,
+		},
+		useGooglePayLocations: {
+			hook: useGooglePayLocations,
+			storeKey: 'google_pay_button_locations',
+			testedValue: [ 'checkout' ],
+			fallbackValue: [],
+		},
 		useEnabledPaymentMethodIds: {
 			hook: useEnabledPaymentMethodIds,
 			storeKey: 'enabled_payment_method_ids',
@@ -190,6 +222,30 @@ describe( 'Settings hooks tests', () => {
 			storeKey: 'is_express_checkout_enabled',
 			testedValue: true,
 			fallbackValue: false,
+		},
+		useApplePayButtonType: {
+			hook: useApplePayButtonType,
+			storeKey: 'apple_pay_button_type',
+			testedValue: 'book',
+			fallbackValue: '',
+		},
+		useApplePayButtonTheme: {
+			hook: useApplePayButtonTheme,
+			storeKey: 'apple_pay_button_theme',
+			testedValue: 'light',
+			fallbackValue: '',
+		},
+		useGooglePayButtonType: {
+			hook: useGooglePayButtonType,
+			storeKey: 'google_pay_button_type',
+			testedValue: 'book',
+			fallbackValue: '',
+		},
+		useGooglePayButtonTheme: {
+			hook: useGooglePayButtonTheme,
+			storeKey: 'google_pay_button_theme',
+			testedValue: 'light',
+			fallbackValue: '',
 		},
 		useExpressCheckoutButtonSize: {
 			hook: useExpressCheckoutButtonSize,

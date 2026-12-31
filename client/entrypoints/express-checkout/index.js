@@ -4,6 +4,7 @@
 import { debounce } from 'lodash';
 import jQuery from 'jquery';
 import WCStripeAPI from '../../api';
+import { navigateTo } from 'wcstripe/utils/navigation';
 import { rebuildWalletContainer } from 'wcstripe/express-checkout/utils/rebuild-wallet-container';
 import { getStripeServerData } from 'wcstripe/stripe-utils/get-stripe-server-data';
 import { __ } from '@wordpress/i18n';
@@ -29,6 +30,7 @@ import {
 	shippingAddressChangeHandler,
 	shippingRateChangeHandler,
 } from 'wcstripe/express-checkout/event-handler';
+import { setStoreApiNonceRefresher } from 'wcstripe/express-checkout/store-api';
 import { getAddToCartVariationParams } from 'wcstripe/utils';
 import 'wcstripe/express-checkout/compatibility/wc-order-attribution';
 import 'wcstripe/express-checkout/compatibility/classic-checkout-custom-fields';
@@ -77,6 +79,7 @@ const initializeExpressCheckout = ( $ ) => {
 			} );
 		}
 	);
+	setStoreApiNonceRefresher( () => api.expressCheckoutRefreshNonces() );
 
 	let wcStripeECEError = '';
 	const defaultErrorMessage = __(
@@ -1325,7 +1328,7 @@ const initializeExpressCheckout = ( $ ) => {
 		completePayment: ( url ) => {
 			wcStripeECE.paymentInFlight = false;
 			onCompletePaymentHandler( url );
-			window.location = url;
+			navigateTo( url );
 		},
 
 		/**

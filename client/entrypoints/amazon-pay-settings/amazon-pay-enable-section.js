@@ -18,6 +18,7 @@ const AmazonPayEnableSection = () => {
 		<Card className="express-checkout-settings">
 			<CardBody>
 				<CheckboxControl
+					__nextHasNoMarginBottom
 					checked={ isAmazonPayEnabled }
 					onChange={ updateIsAmazonPayEnabled }
 					label={ __(

@@ -5,8 +5,8 @@ defined( 'ABSPATH' ) || exit;
 /**
  * Keeps legacy webhook credentials when they may be needed to delete an old endpoint.
  *
- * @since x.x.x
- * @version x.x.x
+ * @since 11.3.0
+ * @version 11.3.0
  */
 class WC_Stripe_Remove_Duplicate_Webhook_Keys {
 	private const MIGRATION_OPTION = 'wc_stripe_removed_duplicate_webhook_keys';
@@ -14,8 +14,8 @@ class WC_Stripe_Remove_Duplicate_Webhook_Keys {
 	/**
 	 * Runs once so a rollback cannot cause a later upgrade to remove restored legacy credentials.
 	 *
-	 * @since x.x.x
-	 * @version x.x.x
+	 * @since 11.3.0
+	 * @version 11.3.0
 	 * @return void
 	 */
 	public function maybe_migrate(): void {

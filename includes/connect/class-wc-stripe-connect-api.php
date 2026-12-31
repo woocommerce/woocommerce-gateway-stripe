@@ -115,7 +115,7 @@ if ( ! class_exists( 'WC_Stripe_Connect_API' ) ) {
 		 * Deauthorizes a Connect account connection via the WooCommerce Connect Server,
 		 * revoking the platform-issued API keys on Stripe's side.
 		 *
-		 * @since x.x.x
+		 * @since 11.3.0
 		 *
 		 * @param string $account_id The connected Stripe account ID (acct_...).
 		 * @param string $secret_key Secret key for that account.
@@ -141,7 +141,7 @@ if ( ! class_exists( 'WC_Stripe_Connect_API' ) ) {
 		 * The disconnect screen waits for revocation, so retries need a bounded budget
 		 * instead of repeating the normal 60-second OAuth timeout.
 		 *
-		 * @since x.x.x
+		 * @since 11.3.0
 		 *
 		 * @param string $url  Connect server URL.
 		 * @param array  $args HTTP request arguments.
@@ -177,7 +177,7 @@ if ( ! class_exists( 'WC_Stripe_Connect_API' ) ) {
 		/**
 		 * Permanent rejections must not consume the remaining retry budget.
 		 *
-		 * @since x.x.x
+		 * @since 11.3.0
 		 *
 		 * @param array|WP_Error $response HTTP response.
 		 * @return bool
@@ -265,7 +265,14 @@ if ( ! class_exists( 'WC_Stripe_Connect_API' ) ) {
 			}
 
 			$http_timeout = 60; // 1 minute
-			wc_set_time_limit( $http_timeout + 10 );
+			// The limit applies to the whole PHP process, which can be a long-running import or queue
+			// runner, so never lower it. Zero means there is no limit.
+			$minimum_time_limit = $http_timeout + 10; // 70 seconds
+			$current_time_limit = (int) ini_get( 'max_execution_time' );
+			if ( $current_time_limit > 0 && $current_time_limit < $minimum_time_limit ) {
+				wc_set_time_limit( $minimum_time_limit );
+			}
+
 			$args = [
 				'headers'     => $headers,
 				'method'      => $method,

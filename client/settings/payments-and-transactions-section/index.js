@@ -81,6 +81,7 @@ const PaymentsAndTransactionsSection = () => {
 					{ __( 'Payments settings', 'woocommerce-gateway-stripe' ) }
 				</h4>
 				<CheckboxControl
+					__nextHasNoMarginBottom
 					checked={ isSavedCardsEnabled }
 					onChange={ setIsSavedCardsEnabled }
 					label={ __(
@@ -93,6 +94,7 @@ const PaymentsAndTransactionsSection = () => {
 					) }
 				/>
 				<CheckboxControl
+					__nextHasNoMarginBottom
 					checked={ isSepaTokensForIdealEnabled }
 					onChange={ setIsSepaTokensForIdealEnabled }
 					label={ __(
@@ -105,6 +107,7 @@ const PaymentsAndTransactionsSection = () => {
 					) }
 				/>
 				<CheckboxControl
+					__nextHasNoMarginBottom
 					checked={ isSepaTokensForBancontactEnabled }
 					onChange={ setIsSepaTokensForBancontactEnabled }
 					label={ __(
@@ -131,6 +134,8 @@ const PaymentsAndTransactionsSection = () => {
 				</h4>
 				<StatementDescriptorInputWrapper>
 					<TextControl
+						__next40pxDefaultSize
+						__nextHasNoMarginBottom
 						help={ interpolateComponents( {
 							mixedString: __(
 								'You can change the description your customers will see on their bank statement in your {{settingsLink}}Stripe account settings{{/settingsLink}}. Set this to a recognizable name – e.g. the legal entity name or website address – to avoid potential disputes and chargebacks.',
@@ -152,6 +157,7 @@ const PaymentsAndTransactionsSection = () => {
 				</StatementDescriptorInputWrapper>
 
 				<CheckboxControl
+					__nextHasNoMarginBottom
 					checked={ isShortAccountStatementEnabled }
 					onChange={ setIsShortAccountStatementEnabled }
 					label={ __(
@@ -166,6 +172,8 @@ const PaymentsAndTransactionsSection = () => {
 				{ isShortAccountStatementEnabled && (
 					<StatementDescriptorInputWrapper>
 						<TextControl
+							__next40pxDefaultSize
+							__nextHasNoMarginBottom
 							help={ interpolateComponents( {
 								mixedString: __(
 									"We'll use the shortened descriptor in combination with the customer order number. You can change the shortened description in your {{settingsLink}}Stripe account settings{{/settingsLink}}.",

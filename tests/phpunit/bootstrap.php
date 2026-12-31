@@ -85,6 +85,11 @@ unset( $_test_token );
 
 require $_tests_dir . '/includes/bootstrap.php';
 
+// Reload roles so administrators get the capabilities WooCommerce added during its
+// install (e.g. `manage_woocommerce`). Without this, user capability checks keep
+// using the roles as they were before WooCommerce installed.
+wp_roles()->for_site();
+
 /**
  * Block outbound HTTP requests to prevent unintentional, slow API calls that will fail.
  * Return an HTTP 400 response to reflect that this was a blocked, bad request, as returning

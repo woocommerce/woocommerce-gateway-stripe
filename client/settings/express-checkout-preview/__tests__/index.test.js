@@ -5,13 +5,9 @@ import { loadStripe } from '@stripe/stripe-js';
 import ExpressCheckoutPreview from '..';
 import { getDefaultBorderRadius } from 'wcstripe/express-checkout/utils';
 
-// `<Notice />` from `@wordpress/components` calls into `@wordpress/a11y` via its
-// bundled dependency path; silence the speak() side effect in tests.
-const realPathToA11yModule =
-	'@wordpress/components/node_modules/@wordpress/a11y';
-
-jest.mock( realPathToA11yModule, () => ( {
-	...jest.requireActual( realPathToA11yModule ),
+// `<Notice />` from `@wordpress/components` calls `@wordpress/a11y`'s speak(); silence it in tests.
+jest.mock( '@wordpress/a11y', () => ( {
+	...jest.requireActual( '@wordpress/a11y' ),
 	speak: jest.fn(),
 } ) );
 
@@ -50,6 +46,7 @@ describe( 'ExpressCheckoutPreview', () => {
 		size: 'default',
 		requireExpressCheckoutEnabled: true,
 		isExpressCheckoutEnabled: true,
+		disabledMessage: 'Enable Apple Pay to see the preview.',
 		errorMessage: 'Failed to preview the Apple Pay or Google Pay button.',
 	};
 
@@ -94,7 +91,7 @@ describe( 'ExpressCheckoutPreview', () => {
 		);
 
 		expect(
-			screen.getByText( /The preview is only available when/ )
+			screen.getByText( eceProps.disabledMessage )
 		).toBeInTheDocument();
 		expect(
 			screen.queryByTestId( 'express-checkout-element' )
@@ -108,11 +105,12 @@ describe( 'ExpressCheckoutPreview', () => {
 			<ExpressCheckoutPreview
 				{ ...amazonProps }
 				isExpressCheckoutEnabled={ false }
+				disabledMessage={ eceProps.disabledMessage }
 			/>
 		);
 
 		expect(
-			screen.queryByText( /The preview is only available when/ )
+			screen.queryByText( eceProps.disabledMessage )
 		).not.toBeInTheDocument();
 		expect(
 			screen.getByTestId( 'express-checkout-element' )
@@ -126,7 +124,7 @@ describe( 'ExpressCheckoutPreview', () => {
 			screen.getByTestId( 'express-checkout-element' )
 		).toBeInTheDocument();
 		expect(
-			screen.queryByText( /The preview is only available when/ )
+			screen.queryByText( eceProps.disabledMessage )
 		).not.toBeInTheDocument();
 	} );
 

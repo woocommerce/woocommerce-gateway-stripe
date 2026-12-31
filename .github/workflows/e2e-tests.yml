@@ -17,14 +17,111 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ steps.detect.outputs.code }}
+      secrets-available: ${{ steps.secrets.outputs.available }}
     steps:
+      # Every e2e job needs these secrets.
+      # When we are on a fork, the secrets are not available, so we skip the e2e jobs with a warning.
+      # When we are in the main repo, missing secrets are a problem, so we fail the job.
+      - name: Check for e2e secrets
+        id: secrets
+        env:
+          HAS_E2E_SECRETS: ${{ secrets.E2E_GH_TOKEN != '' && secrets.E2E_STRIPE_PUBLISHABLE_KEY != '' && secrets.E2E_STRIPE_SECRET_KEY != '' }}
+          # The second check covers PRs opened within a fork, where the head and base repos match.
+          IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository || github.event.repository.fork }}
+        run: |
+          echo "available=$HAS_E2E_SECRETS" >> "$GITHUB_OUTPUT"
+          if [ "$HAS_E2E_SECRETS" = "true" ]; then
+            exit 0
+          fi
+
+          if [ "$IS_FORK" = "true" ]; then
+            echo "::warning title=E2E tests skipped::The E2E tests did not run because workflow runs from forks do not have access to the required secrets."
+            exit 0
+          fi
+
+          echo "::error title=E2E secrets missing::The E2E tests cannot run because one or more required secrets are unavailable: E2E_GH_TOKEN, E2E_STRIPE_PUBLISHABLE_KEY, E2E_STRIPE_SECRET_KEY."
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: detect
         uses: ./.github/actions/detect-code-changes
 
-  test:
+  # Build the plugin once and hand the output to the e2e matrix jobs as an artifact.
+  build:
+    name: Build plugin
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.secrets-available == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # PHP
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2.41.0
+        with:
+          php-version: 7.4
+          tools: composer
+          coverage: none
+
+      - name: Cache Composer deps
+        id: composer-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ./vendor
+          key: ${{ runner.os }}-vendor-${{ hashFiles('composer.lock') }}
+
+      - name: Install composer dependencies
+        if: ${{ steps.composer-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: composer install --no-progress
+
+      # Node
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Cache Node deps
+        id: node-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ./node_modules
+            ~/.cache/ms-playwright
+          key: ${{ runner.os }}-node_modules-${{ hashFiles('package-lock.json') }}
+
+      - name: Install node dependencies
+        if: ${{ steps.node-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: npm ci
+
+      # Build
+
+      - name: Build plugin package
+        shell: bash
+        run: npm run build
+
+      # Note that we store the vendor/ directory from the build processs for use in the e2e jobs.
+      - name: Upload plugin build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: e2e-plugin-build
+          path: |
+            ./build
+            ./assets
+            ./release/woocommerce-gateway-stripe/vendor
+          if-no-files-found: error
+          retention-days: 5
+          # "Re-run all jobs" re-runs this job within the same run, where artifact names must be unique.
+          overwrite: true
+
+  test:
+    needs: [changes, build]
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.secrets-available == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -40,31 +137,25 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Download plugin build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-plugin-build
+          path: .
+
       # PHP
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2.40.0
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2.41.0
         with:
           php-version: 7.4
           tools: composer
           coverage: none
 
-      - name: Cache Composer deps
-        id: composer-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ./vendor
-          key: ${{ runner.os }}-vendor-${{ hashFiles('composer.lock') }}
-
-      - name: Install composer dependencies
-        if: ${{ steps.composer-cache.outputs.cache-hit == false }}
-        shell: bash
-        run: composer install --no-progress
-
       # Node
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: '.nvmrc'
 
@@ -82,12 +173,13 @@ jobs:
         shell: bash
         run: npm ci
 
-      # Build
-
-      - name: Build plugin package
+      # Run after `npm ci`, as that triggers `composer install`, which
+      # would re-populate the vendor/ directory with development dependencies.
+      - name: Use production vendor directory from the plugin build
         shell: bash
         run: |
-          npm run build
+          rm -rf ./vendor
+          cp -R ./release/woocommerce-gateway-stripe/vendor ./vendor
 
       # E2E test environment
 

@@ -23,6 +23,11 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	private const WEBHOOK_SECRET = 'whsec_1234567890';
 
 	/**
+	 * Made-up debug entries in the format Stripe can append to the `Stripe-Signature` header.
+	 */
+	private const SIGNATURE_DEBUG_ENTRIES = 'secret=whsec_****abcd,destination=we_1234567890abcdefghijklmn,payload=0a1b2c3d';
+
+	/**
 	 * The webhook handler instance for testing.
 	 *
 	 * @var WC_Stripe_Webhook_Handler
@@ -119,7 +124,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		$methods = array_diff( $methods, $exclude_methods );
 
 		$this->mock_webhook_handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( $methods )
+			->onlyMethods( $methods )
 			->getMock();
 
 		// Set process_response mock to use the real method.
@@ -672,7 +677,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		];
 
 		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'defer_webhook_processing' ] )
+			->onlyMethods( [ 'defer_webhook_processing' ] )
 			->getMock();
 		$handler->expects( $this->once() )
 			->method( 'defer_webhook_processing' )
@@ -811,7 +816,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		WC_Stripe_Order_Helper::set_instance( $order_helper );
 
 		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'handle_deferred_payment_intent_succeeded', 'defer_webhook_processing' ] )
+			->onlyMethods( [ 'handle_deferred_payment_intent_succeeded', 'defer_webhook_processing' ] )
 			->getMock();
 
 		// Settlement must not run while the order is locked.
@@ -855,7 +860,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		WC_Stripe_Order_Helper::set_instance( $order_helper );
 
 		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'handle_deferred_payment_intent_succeeded', 'defer_webhook_processing' ] )
+			->onlyMethods( [ 'handle_deferred_payment_intent_succeeded', 'defer_webhook_processing' ] )
 			->getMock();
 
 		$handler->expects( $this->once() )
@@ -914,7 +919,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		WC_Stripe_Order_Helper::set_instance( $order_helper );
 
 		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'defer_webhook_processing' ] )
+			->onlyMethods( [ 'defer_webhook_processing' ] )
 			->getMock();
 
 		$handler->expects( $this->once() )
@@ -968,7 +973,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		WC_Stripe_Order_Helper::set_instance( $order_helper );
 
 		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'defer_webhook_processing' ] )
+			->onlyMethods( [ 'defer_webhook_processing' ] )
 			->getMock();
 		$handler->expects( $locked ? $this->once() : $this->never() )->method( 'defer_webhook_processing' );
 
@@ -1028,7 +1033,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		];
 
 		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'process_payment_intent' ] )
+			->onlyMethods( [ 'process_payment_intent' ] )
 			->getMock();
 		$handler->method( 'process_payment_intent' )->willReturn( $requeued );
 
@@ -1083,7 +1088,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		];
 
 		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'process_payment_intent' ] )
+			->onlyMethods( [ 'process_payment_intent' ] )
 			->getMock();
 
 		$handler->expects( $this->once() )
@@ -1120,7 +1125,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		];
 
 		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods(
+			->onlyMethods(
 				[
 					'get_intent_from_order',
 					'get_latest_charge_from_intent',
@@ -1181,7 +1186,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		);
 
 		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods(
+			->onlyMethods(
 				[
 					'get_intent_from_order',
 					'get_latest_charge_from_intent',
@@ -1238,6 +1243,9 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	 * @param bool  $valid Whether the charge can settle the order.
 	 */
 	public function test_payment_intent_webhook_payment_hooks( bool $deferred, array $charge_properties, bool $pre_order, bool $valid ): void {
+		// The real lock, so the test can check it is released.
+		WC_Stripe_Order_Helper::set_instance( null );
+
 		$order            = WC_Helper_Order::create_order();
 		$intent           = (object) self::MOCK_PAYMENT_INTENT;
 		$intent->metadata = (object) [
@@ -1247,7 +1255,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		$charge           = (object) array_merge( self::MOCK_PAYMENT_INTENT['charges']['data'][0], $charge_properties );
 
 		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'is_unreleased_charged_upfront_pre_order' ] )
+			->onlyMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'is_unreleased_charged_upfront_pre_order' ] )
 			->getMock();
 		$handler->method( 'get_intent_from_order' )->willReturn( $intent );
 		$handler->method( 'get_latest_charge_from_intent' )->willReturn( $charge );
@@ -1309,6 +1317,12 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 			$this->assertNull( $order->get_date_paid() );
 			$this->assertEmpty( $order->get_transaction_id() );
 		}
+
+		// A rejected charge throws, and the lock must still be released, or later events for the
+		// order would be deferred until it expires.
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$this->assertFalse( $order_helper->lock_order_payment( $order ) );
+		$order_helper->unlock_order_payment( $order );
 	}
 
 	/**
@@ -1594,6 +1608,527 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * A dashboard capture must leave the order paid at its original total, with any released
+	 * authorization recorded once as a refund, even when Stripe delivers the event twice. The
+	 * refund must exist before the order is marked paid, since that sends the customer emails.
+	 *
+	 * @dataProvider provider_dashboard_capture
+	 *
+	 * @param string $order_total       Order total when the capture happens.
+	 * @param array  $charge_overrides  Capture-specific charge properties.
+	 * @param string $expected_refunded Expected total refunded on the order.
+	 */
+	public function test_process_webhook_capture_settles_dashboard_capture( string $order_total, array $charge_overrides, string $expected_refunded ) {
+		$order        = $this->create_authorized_order( 'ch_dashboard_capture', $order_total );
+		$notification = $this->build_capture_notification( 'charge.captured', 'ch_dashboard_capture', $charge_overrides );
+
+		$refunded_when_paid = [];
+		$record_refunded    = static function ( $order_id ) use ( &$refunded_when_paid ) {
+			$refunded_when_paid[] = wc_format_decimal( wc_get_order( $order_id )->get_total_refunded(), 2 );
+		};
+		add_action( 'woocommerce_payment_complete', $record_refunded );
+
+		$this->mock_webhook_handler->process_webhook_capture( $notification );
+
+		// The notifications carry no balance transaction, so nothing saves the order before the
+		// release is recorded. A stale "not captured" flag would turn a later refund into a void.
+		$this->assertTrue( WC_Stripe_Order_Helper::get_instance()->is_stripe_charge_captured( wc_get_order( $order->get_id() ) ) );
+
+		$this->mock_webhook_handler->process_webhook_capture( $notification );
+
+		remove_action( 'woocommerce_payment_complete', $record_refunded );
+
+		$this->assertSame( [ $expected_refunded ], $refunded_when_paid );
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( OrderStatus::PROCESSING, $order->get_status() );
+		$this->assertSame( $order_total, $order->get_total() );
+		$this->assertSame( $expected_refunded, wc_format_decimal( $order->get_total_refunded(), 2 ) );
+		$this->assertCount( '0.00' === $expected_refunded ? 0 : 1, $order->get_refunds() );
+	}
+
+	/**
+	 * Capture shapes: partial on current API versions (no refund object), partial on API versions
+	 * before 2025-03-31 (the release is a Stripe refund, left to charge.refunded), a capture of an
+	 * order the merchant reduced beforehand (nothing left to refund), a charge in another currency
+	 * than the order (amounts can't be compared, so nothing is refunded), and a full capture.
+	 */
+	public function provider_dashboard_capture(): array {
+		return [
+			'partial capture, current API' => [
+				'20.00',
+				[ 'amount_captured' => 500 ],
+				'15.00',
+			],
+			'partial capture, older API'   => [
+				'20.00',
+				[
+					'amount_captured' => 500,
+					'amount_refunded' => 1500,
+				],
+				'0.00',
+			],
+			'order reduced before capture' => [
+				'15.00',
+				[ 'amount_captured' => 1500 ],
+				'0.00',
+			],
+			'charge in another currency'   => [
+				'20.00',
+				[
+					'amount_captured' => 500,
+					'currency'        => 'eur',
+				],
+				'0.00',
+			],
+			'full capture'                 => [
+				'20.00',
+				[ 'amount_captured' => 2000 ],
+				'0.00',
+			],
+		];
+	}
+
+	/**
+	 * A release in another currency than the order can't be recorded, and nothing else records it,
+	 * so the merchant must be told to add it.
+	 */
+	public function test_process_webhook_capture_asks_merchant_to_record_release_in_other_currency() {
+		$order = $this->create_authorized_order( 'ch_other_currency' );
+
+		$this->mock_webhook_handler->process_webhook_capture(
+			$this->build_capture_notification(
+				'charge.captured',
+				'ch_other_currency',
+				[
+					'amount_captured' => 500,
+					'currency'        => 'eur',
+				]
+			)
+		);
+
+		$notes = wp_list_pluck( wc_get_order_notes( [ 'order_id' => $order->get_id() ] ), 'content' );
+		$this->assertCount( 1, preg_grep( '/charge is in EUR and the order in USD/', $notes ) );
+	}
+
+	/**
+	 * Two deliveries of the same event can run at once, and the refund lock is not atomic, so both
+	 * could record the release. The one that loses the release lock must leave it to the other,
+	 * without telling the merchant to record it by hand.
+	 */
+	public function test_process_webhook_capture_leaves_release_to_concurrent_delivery() {
+		$order     = $this->create_authorized_order( 'ch_release_locked' );
+		$lock_name = 'wc_stripe_capture_release_lock_ch_release_locked';
+		$owner     = WC_Stripe_Option_Lock::acquire( $lock_name, MINUTE_IN_SECONDS );
+
+		try {
+			$this->mock_webhook_handler->process_webhook_capture( $this->build_capture_notification( 'charge.captured', 'ch_release_locked', [ 'amount_captured' => 500 ] ) );
+		} finally {
+			WC_Stripe_Option_Lock::release( $lock_name, $owner );
+		}
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertCount( 0, $order->get_refunds() );
+
+		$notes = wp_list_pluck( wc_get_order_notes( [ 'order_id' => $order->get_id() ] ), 'content' );
+		$this->assertCount( 0, preg_grep( '/could not be recorded as a refund/', $notes ) );
+	}
+
+	/**
+	 * A concurrent delivery of the same event may record the release in another process after this one
+	 * measured it. Without a persistent object cache, this process's cached refund total doesn't see
+	 * that refund, so the recheck under the refund lock must read the database, or the release is
+	 * recorded twice.
+	 */
+	public function test_process_webhook_capture_rechecks_release_against_database() {
+		$order    = $this->create_authorized_order( 'ch_concurrent_release' );
+		$order_id = $order->get_id();
+
+		// The partial capture note is added after the release is first measured and before the lock,
+		// so it stands in for the other process recording the release in between.
+		$record_concurrently = static function () use ( $order_id, &$record_concurrently ) {
+			remove_action( 'wp_insert_comment', $record_concurrently );
+
+			wc_create_refund(
+				[
+					'order_id' => $order_id,
+					'amount'   => '15.00',
+				]
+			);
+
+			// Leaves the total this process had cached, as if the refund came from another process.
+			// The key is WooCommerce's own, from WC_Order::get_total_refunded().
+			wp_cache_set( WC_Cache_Helper::get_cache_prefix( 'orders' ) . 'total_refunded' . $order_id, 0, 'orders' );
+		};
+		add_action( 'wp_insert_comment', $record_concurrently );
+
+		$this->mock_webhook_handler->process_webhook_capture( $this->build_capture_notification( 'charge.captured', 'ch_concurrent_release', [ 'amount_captured' => 500 ] ) );
+
+		remove_action( 'wp_insert_comment', $record_concurrently );
+
+		$this->assertCount( 1, wc_get_order( $order_id )->get_refunds() );
+	}
+
+	/**
+	 * The customer was never charged the released amount, so its refund must not send the "partially
+	 * refunded" email. A refund the merchant makes later on the same order must still send it.
+	 */
+	public function test_process_webhook_capture_skips_refund_email_for_release_only() {
+		$order = $this->create_authorized_order( 'ch_release_email' );
+
+		reset_phpmailer_instance();
+		$this->mock_webhook_handler->process_webhook_capture( $this->build_capture_notification( 'charge.captured', 'ch_release_email', [ 'amount_captured' => 500 ] ) );
+		$release_emails = $this->get_sent_partial_refund_emails();
+		$this->assertCount( 1, wc_get_order( $order->get_id() )->get_refunds(), 'The release must be recorded as a refund.' );
+
+		reset_phpmailer_instance();
+		wc_create_refund(
+			[
+				'order_id' => $order->get_id(),
+				'amount'   => '2.00',
+			]
+		);
+		$merchant_refund_emails = $this->get_sent_partial_refund_emails();
+
+		$this->assertCount( 0, $release_emails );
+		$this->assertCount( 1, $merchant_refund_emails );
+	}
+
+	/**
+	 * Returns the "partially refunded" emails sent since the mailer was last reset.
+	 *
+	 * @return array
+	 */
+	private function get_sent_partial_refund_emails(): array {
+		return array_filter(
+			tests_retrieve_phpmailer_instance()->mock_sent,
+			static function ( $mail ) {
+				return false !== stripos( $mail['subject'], 'partially refunded' );
+			}
+		);
+	}
+
+	/**
+	 * When the release can't be recorded because a refund is in progress, nothing else will record
+	 * it on current API versions, so the order must still be paid and the merchant told to add it.
+	 */
+	public function test_process_webhook_capture_asks_merchant_to_record_release_when_refund_locked() {
+		$order = $this->create_authorized_order( 'ch_locked' );
+		WC_Stripe_Order_Helper::get_instance()->lock_order_refund( $order );
+
+		$this->mock_webhook_handler->process_webhook_capture( $this->build_capture_notification( 'charge.captured', 'ch_locked', [ 'amount_captured' => 500 ] ) );
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( OrderStatus::PROCESSING, $order->get_status() );
+		$this->assertCount( 0, $order->get_refunds() );
+
+		$notes = wp_list_pluck( wc_get_order_notes( [ 'order_id' => $order->get_id() ] ), 'content' );
+		$this->assertCount( 1, preg_grep( '/could not be recorded as a refund/', $notes ) );
+	}
+
+	/**
+	 * On older API versions, the release also arrives as charge.refunded, before or after
+	 * charge.captured. Either way the order must end up paid, with the release refunded once.
+	 *
+	 * @dataProvider provider_release_refund_event_order
+	 *
+	 * @param string[] $event_order The charge events, in delivery order.
+	 */
+	public function test_process_webhook_capture_and_refund_record_release_once( array $event_order ) {
+		// $15 of $20 captured: a duplicate $5 refund would still pass WooCommerce's over-refund
+		// check, so only the stored Stripe refund ID prevents it.
+		$order            = $this->create_authorized_order( 'ch_release_order' );
+		$charge_overrides = [
+			'amount_captured' => 1500,
+			'amount_refunded' => 500,
+			'refunds'         => (object) [
+				'data' => [
+					(object) [
+						'id'     => 're_release_order',
+						'amount' => 500,
+					],
+				],
+			],
+		];
+
+		// With the refund event first, the capture event checks the charge with Stripe: only the
+		// release is refunded, so the order must still be settled.
+		$stub_charge_retrieval = $this->stub_charge_retrieval( 'ch_release_order', false );
+		add_filter( 'pre_http_request', $stub_charge_retrieval, 10, 3 );
+
+		foreach ( $event_order as $event_type ) {
+			$notification = $this->build_capture_notification( $event_type, 'ch_release_order', $charge_overrides );
+			if ( 'charge.refunded' === $event_type ) {
+				$this->mock_webhook_handler->process_webhook_refund( $notification );
+			} else {
+				$this->mock_webhook_handler->process_webhook_capture( $notification );
+			}
+		}
+
+		remove_filter( 'pre_http_request', $stub_charge_retrieval );
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( OrderStatus::PROCESSING, $order->get_status() );
+		$this->assertSame( '20.00', $order->get_total() );
+		$this->assertSame( '5.00', wc_format_decimal( $order->get_total_refunded(), 2 ) );
+		$this->assertCount( 1, $order->get_refunds() );
+	}
+
+	/**
+	 * Both delivery orders of the capture and refund events.
+	 */
+	public function provider_release_refund_event_order(): array {
+		return [
+			'refund event first'  => [ [ 'charge.refunded', 'charge.captured' ] ],
+			'capture event first' => [ [ 'charge.captured', 'charge.refunded' ] ],
+		];
+	}
+
+	/**
+	 * A refund of all the captured money can be processed before a delayed charge.captured, whose
+	 * charge still shows no refunds. Stripe keeps nothing then, so the order must not be marked paid,
+	 * whether the refund is larger than the released amount or not.
+	 *
+	 * @dataProvider provider_captured_amount_refunded_first
+	 *
+	 * @param int    $captured_amount   The captured and then refunded amount, in cents.
+	 * @param string $expected_refunded Expected total refunded on the order.
+	 */
+	public function test_process_webhook_capture_does_not_settle_order_refunded_before_capture( int $captured_amount, string $expected_refunded ) {
+		$order = $this->create_authorized_order( 'ch_refunded_first' );
+
+		$stub_charge_retrieval = $this->stub_charge_retrieval( 'ch_refunded_first', true );
+		add_filter( 'pre_http_request', $stub_charge_retrieval, 10, 3 );
+
+		$this->mock_webhook_handler->process_webhook_refund(
+			$this->build_capture_notification(
+				'charge.refunded',
+				'ch_refunded_first',
+				[
+					'amount_captured' => $captured_amount,
+					'amount_refunded' => $captured_amount,
+					'refunded'        => true,
+					'refunds'         => (object) [
+						'data' => [
+							(object) [
+								'id'     => 're_captured_money',
+								'amount' => $captured_amount,
+							],
+						],
+					],
+				]
+			)
+		);
+		$this->mock_webhook_handler->process_webhook_capture(
+			$this->build_capture_notification( 'charge.captured', 'ch_refunded_first', [ 'amount_captured' => $captured_amount ] )
+		);
+
+		remove_filter( 'pre_http_request', $stub_charge_retrieval );
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( OrderStatus::ON_HOLD, $order->get_status() );
+		$this->assertNull( $order->get_date_paid() );
+		$this->assertSame( $expected_refunded, wc_format_decimal( $order->get_total_refunded(), 2 ) );
+	}
+
+	/**
+	 * When Stripe can't tell whether the charge was refunded, settling the order would stick, since
+	 * a redelivered event skips the check once the order is paid. The delivery must fail with a
+	 * plain 500 instead, so Stripe retries it, and leave the order unpaid.
+	 */
+	public function test_check_for_webhook_fails_capture_when_refund_check_is_unavailable() {
+		$this->configure_webhook_secrets();
+		$order = $this->create_authorized_order( 'ch_refund_check_down' );
+
+		$this->mock_webhook_handler->process_webhook_refund(
+			$this->build_capture_notification(
+				'charge.refunded',
+				'ch_refund_check_down',
+				[
+					'amount_captured' => 1500,
+					'amount_refunded' => 1500,
+					'refunded'        => true,
+					'refunds'         => (object) [
+						'data' => [
+							(object) [
+								'id'     => 're_captured_money',
+								'amount' => 1500,
+							],
+						],
+					],
+				]
+			)
+		);
+
+		$capture_event = $this->build_capture_notification( 'charge.captured', 'ch_refund_check_down', [ 'amount_captured' => 1500 ] );
+		$event_body    = $this->build_webhook_event_body(
+			[
+				'id'   => 'evt_capture_refund_check_down',
+				'type' => $capture_event->type,
+				'data' => $capture_event->data,
+			]
+		);
+
+		// Runs after dispatch_webhook()'s filter, which blocks every other outgoing request.
+		$stub_charge_retrieval = $this->stub_charge_retrieval( 'ch_refund_check_down', null );
+		add_filter( 'pre_http_request', $stub_charge_retrieval, 20, 3 );
+		try {
+			$status = $this->dispatch_signed_webhook( $event_body );
+		} finally {
+			remove_filter( 'pre_http_request', $stub_charge_retrieval, 20 );
+		}
+
+		$this->assertSame( 500, $status );
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( OrderStatus::ON_HOLD, $order->get_status() );
+		$this->assertNull( $order->get_date_paid() );
+	}
+
+	/**
+	 * Captured amounts of a $20 authorization: a refund larger than the $5 release, and one smaller
+	 * than the $15 release, which the order alone can't tell apart from the release itself.
+	 */
+	public function provider_captured_amount_refunded_first(): array {
+		return [
+			'$15 captured and refunded' => [ 1500, '15.00' ],
+			'$5 captured and refunded'  => [ 500, '5.00' ],
+		];
+	}
+
+	/**
+	 * Fakes Stripe's response for retrieving a charge, the call the capture event makes to check
+	 * whether the charge was refunded since the event was created.
+	 *
+	 * @param string    $charge_id The charge ID.
+	 * @param bool|null $refunded  Whether Stripe reports the charge as refunded in full, or null for a rate limit error.
+	 * @return callable The pre_http_request filter.
+	 */
+	private function stub_charge_retrieval( string $charge_id, ?bool $refunded ): callable {
+		return static function ( $return_value, $parsed_args, $url ) use ( $charge_id, $refunded ) {
+			if ( WC_Stripe_API::ENDPOINT . 'charges/' . $charge_id !== $url ) {
+				return $return_value;
+			}
+
+			if ( null === $refunded ) {
+				return [
+					'headers'  => [],
+					'body'     => wp_json_encode(
+						[
+							'error' => [
+								'type'    => 'invalid_request_error',
+								'code'    => 'rate_limit',
+								'message' => 'Too many requests hit the API too quickly.',
+							],
+						]
+					),
+					'response' => [
+						'code'    => 429,
+						'message' => 'Too Many Requests',
+					],
+					'cookies'  => [],
+					'filename' => null,
+				];
+			}
+
+			return [
+				'headers'  => [],
+				'body'     => wp_json_encode(
+					[
+						'id'       => $charge_id,
+						'object'   => 'charge',
+						'refunded' => $refunded,
+					]
+				),
+				'response' => [
+					'code'    => 200,
+					'message' => 'OK',
+				],
+				'cookies'  => [],
+				'filename' => null,
+			];
+		};
+	}
+
+	/**
+	 * When a concurrent delivery records the release while this one is in flight, it must not be
+	 * recorded again. The concurrent request is simulated from the order-note hook, which fires
+	 * after the release is first measured and before the refund lock is taken.
+	 */
+	public function test_process_webhook_capture_does_not_record_release_recorded_concurrently() {
+		// $15 of $20 captured: a second $5 refund would still pass WooCommerce's over-refund check.
+		$order        = $this->create_authorized_order( 'ch_concurrent' );
+		$notification = $this->build_capture_notification( 'charge.captured', 'ch_concurrent', [ 'amount_captured' => 1500 ] );
+
+		$record_concurrently = static function ( $note_id, $noted_order ) use ( &$record_concurrently ) {
+			remove_action( 'woocommerce_order_note_added', $record_concurrently );
+			wc_create_refund(
+				[
+					'order_id' => $noted_order->get_id(),
+					'amount'   => '5.00',
+				]
+			);
+		};
+		add_action( 'woocommerce_order_note_added', $record_concurrently, 10, 2 );
+
+		$this->mock_webhook_handler->process_webhook_capture( $notification );
+
+		remove_action( 'woocommerce_order_note_added', $record_concurrently );
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertSame( OrderStatus::PROCESSING, $order->get_status() );
+		$this->assertSame( '5.00', wc_format_decimal( $order->get_total_refunded(), 2 ) );
+		$this->assertCount( 1, $order->get_refunds() );
+	}
+
+	/**
+	 * Creates a Stripe order whose $20 charge is authorized but not captured yet.
+	 *
+	 * @param string $charge_id   The authorized charge ID.
+	 * @param string $order_total The order total, lower than the authorization if the merchant edited the order.
+	 * @return WC_Order
+	 */
+	private function create_authorized_order( string $charge_id, string $order_total = '20.00' ): WC_Order {
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( 'stripe' );
+		$order->set_currency( 'USD' );
+		$order->set_total( $order_total );
+		$order->set_transaction_id( $charge_id );
+		$order->set_status( OrderStatus::ON_HOLD );
+		WC_Stripe_Order_Helper::get_instance()->set_stripe_charge_captured( $order, false );
+		$order->save();
+
+		return $order;
+	}
+
+	/**
+	 * Builds a charge event for a captured $20 authorization.
+	 *
+	 * @param string $type             The event type ('charge.captured' or 'charge.refunded').
+	 * @param string $charge_id        The charge ID.
+	 * @param array  $charge_overrides Charge properties to override the defaults.
+	 * @return object
+	 */
+	private function build_capture_notification( string $type, string $charge_id, array $charge_overrides ): object {
+		$charge = (object) array_merge(
+			[
+				'id'              => $charge_id,
+				'object'          => 'charge',
+				'captured'        => true,
+				'amount'          => 2000,
+				'amount_refunded' => 0,
+				'currency'        => 'usd',
+			],
+			$charge_overrides
+		);
+
+		return (object) [
+			'type' => $type,
+			'data' => (object) [ 'object' => $charge ],
+		];
+	}
+
+	/**
 	 * Repeat unexpected-charge detections for the same PaymentIntent on the same order must be no-ops: only one
 	 * note is added and the action fires exactly once, even when multiple webhook paths detect it.
 	 */
@@ -1725,6 +2260,79 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	 *
 	 * @return void
 	 */
+	/** @dataProvider provide_order_changes_before_the_lock */
+	public function test_handle_checkout_session_success_skips_an_order_changed_before_the_lock( string $change ): void {
+		$checkout_session_id = 'cs_test_settled_before_lock';
+
+		$order = WC_Helper_Order::create_order();
+		$order->set_status( OrderStatus::PENDING );
+		$order->save();
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_checkout_session_id( $order, $checkout_session_id );
+		$order->save_meta_data();
+
+		WC_Stripe_Database_Cache::delete( 'checkout_session_lock_' . $checkout_session_id );
+		WC_Stripe_Database_Cache::delete( 'checkout_session_' . $checkout_session_id );
+
+		// Another request pays (for example reconciliation) or deletes the order right before the webhook gets the lock.
+		$order_helper = $this->createPartialMock(
+			WC_Stripe_Order_Helper::class,
+			[ 'lock_order_payment', 'unlock_order_payment' ]
+		);
+		$order_helper->method( 'lock_order_payment' )->willReturnCallback(
+			static function ( WC_Order $locked_order ) use ( $change ) {
+				$current_order = wc_get_order( $locked_order->get_id() );
+				if ( 'deleted' === $change ) {
+					$current_order->delete( true );
+				} else {
+					$current_order->payment_complete( 'ch_settled_before_lock' );
+				}
+				return false;
+			}
+		);
+		// Unlocking can save the order, so it must get the paid copy, never the pending one read before the lock.
+		$order_helper->expects( 'deleted' === $change ? $this->never() : $this->once() )
+			->method( 'unlock_order_payment' )
+			->with(
+				$this->callback(
+					static function ( WC_Order $unlocked_order ) {
+						return $unlocked_order->is_paid();
+					}
+				)
+			);
+		WC_Stripe_Order_Helper::set_instance( $order_helper );
+
+		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
+			->onlyMethods( [ 'process_checkout_session_payment' ] )
+			->getMock();
+		$handler->expects( $this->never() )->method( 'process_checkout_session_payment' );
+
+		$notification = (object) [
+			'type' => 'checkout.session.completed',
+			'data' => (object) [
+				'object' => (object) [
+					'id'             => $checkout_session_id,
+					'payment_intent' => 'pi_test_settled_before_lock',
+					'amount_total'   => WC_Stripe_Helper::get_stripe_amount( (float) $order->get_total(), $order->get_currency() ),
+					'currency'       => strtolower( $order->get_currency() ),
+				],
+			],
+		];
+
+		$this->assertFalse( $handler->process_checkout_session_success( $notification ) );
+		if ( 'deleted' === $change ) {
+			$this->assertFalse( wc_get_order( $order->get_id() ) );
+		} else {
+			$this->assertTrue( wc_get_order( $order->get_id() )->is_paid() );
+		}
+	}
+
+	public static function provide_order_changes_before_the_lock(): array {
+		return [
+			'paid'    => [ 'paid' ],
+			'deleted' => [ 'deleted' ],
+		];
+	}
+
 	public function test_handle_checkout_session_success_requeues_when_order_payment_locked(): void {
 		$checkout_session_id = 'cs_test_locked_requeue';
 
@@ -1793,6 +2401,362 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 
 		// Settlement is deferred to the retry, so the order must still be unsettled.
 		$this->assertTrue( wc_get_order( $order->get_id() )->has_status( OrderStatus::PENDING ) );
+	}
+
+	/**
+	 * When a completed Checkout Session's PaymentIntent can't be fetched or has no charge yet, settlement
+	 * must defer instead of fataling on `$charge->is_webhook_response = true` or giving up, and must leave
+	 * the save-payment-method flag in place so the retry can save the SEPA mandate from the charge.
+	 *
+	 * @dataProvider provide_missing_charge_values
+	 *
+	 * @param mixed $missing_charge What get_latest_charge_from_intent() returns when there is no charge.
+	 * @param bool  $intent_found   Whether get_intent_from_order() finds the PaymentIntent.
+	 * @return void
+	 */
+	public function test_handle_checkout_session_success_defers_when_charge_missing( $missing_charge, bool $intent_found = true ): void {
+		$checkout_session_id = 'cs_test_missing_charge_' . gettype( $missing_charge ) . ( $intent_found ? '' : '_no_intent' );
+		$intent_id           = 'pi_test_missing_charge';
+		$order_helper        = WC_Stripe_Order_Helper::get_instance();
+
+		$order = WC_Helper_Order::create_order();
+		$order->set_status( OrderStatus::PENDING );
+		$order->save();
+		$order_helper->update_stripe_checkout_session_id( $order, $checkout_session_id );
+		$order_helper->update_should_save_stripe_payment_method( $order, true );
+		$order->save_meta_data();
+
+		WC_Stripe_Database_Cache::delete( 'checkout_session_lock_' . $checkout_session_id );
+		WC_Stripe_Database_Cache::delete( 'checkout_session_' . $checkout_session_id );
+
+		$order_currency = $order->get_currency();
+		if ( 'USD' === $order_currency ) {
+			$presentment_currency = 'eur';
+			$presentment_amount   = WC_Stripe_Helper::get_stripe_amount( round( 1.1 * (float) $order->get_total(), 2 ), $presentment_currency );
+		} else {
+			$presentment_currency = 'usd';
+			$presentment_amount   = WC_Stripe_Helper::get_stripe_amount( round( 0.9 * (float) $order->get_total(), 2 ), $presentment_currency );
+		}
+
+		$notification = (object) [
+			'type' => 'checkout.session.completed',
+			'data' => (object) [
+				'object' => (object) [
+					'id'                  => $checkout_session_id,
+					'payment_intent'      => $intent_id,
+					'amount_total'        => WC_Stripe_Helper::get_stripe_amount( (float) $order->get_total(), $order_currency ),
+					'currency'            => strtolower( $order_currency ),
+					'presentment_details' => (object) [
+						'presentment_amount'   => $presentment_amount,
+						'presentment_currency' => $presentment_currency,
+					],
+				],
+			],
+		];
+
+		$start          = time();
+		$mock_scheduler = $this->createMock( WC_Stripe_Action_Scheduler_Service::class );
+		$mock_scheduler->expects( $this->once() )
+			->method( 'schedule_job' )
+			->with(
+				$this->callback(
+					function ( $timestamp ) use ( $start ) {
+						$this->assertIsInt( $timestamp );
+						$this->assertGreaterThanOrEqual( $start + 10, $timestamp );
+						$this->assertLessThan( $start + MINUTE_IN_SECONDS, $timestamp );
+
+						return true;
+					}
+				),
+				'wc_stripe_deferred_webhook',
+				$this->callback(
+					function ( $args ) use ( $checkout_session_id ) {
+						return 'checkout.session.completed' === ( $args['type'] ?? '' )
+							&& ( $args['data']['session_id'] ?? '' ) === $checkout_session_id
+							&& 1 === (int) ( $args['data']['charge_retry_count'] ?? 0 )
+							&& 0 === (int) ( $args['data']['retry_count'] ?? 0 );
+					}
+				)
+			);
+
+		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
+			->onlyMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'process_response' ] )
+			->getMock();
+
+		$intent = (object) array_merge(
+			self::MOCK_PAYMENT_INTENT,
+			[
+				'id'             => $intent_id,
+				'payment_method' => (object) [
+					'id'   => 'pm_test_ideal',
+					'type' => WC_Stripe_Payment_Methods::IDEAL,
+				],
+			]
+		);
+		// get_intent_from_order() returns false when Stripe answers the lookup with an error.
+		$handler->method( 'get_intent_from_order' )->willReturn( $intent_found ? $intent : false );
+		$handler->method( 'get_latest_charge_from_intent' )->willReturn( $missing_charge );
+		$handler->expects( $this->never() )->method( 'process_response' );
+
+		$prop = new ReflectionProperty( WC_Stripe_Webhook_Handler::class, 'action_scheduler_service' );
+		$prop->setAccessible( true );
+		$prop->setValue( $handler, $mock_scheduler );
+
+		$handler->process_checkout_session_success( $notification );
+
+		$updated_order = wc_get_order( $order->get_id() );
+		$this->assertTrue( $updated_order->has_status( OrderStatus::PENDING ) );
+		$this->assertTrue( $order_helper->get_should_save_stripe_payment_method( $updated_order ) );
+		$this->assertOrderHasNoteContaining(
+			$updated_order,
+			'Local currency purchase via Adaptive Pricing. Amount paid was: '
+				. strtoupper( $presentment_currency ) . ' '
+				. WC_Stripe_Helper::get_woocommerce_amount_from_stripe_amount( $presentment_amount, $presentment_currency )
+		);
+	}
+
+	/**
+	 * Data provider for test_handle_checkout_session_success_defers_when_charge_missing.
+	 *
+	 * `get_latest_charge_from_intent()` returns null when the intent has no charge, and an empty
+	 * string when `get_charge_object()` is given an empty charge ID.
+	 *
+	 * @return array<string, array{0: mixed, 1?: bool}>
+	 */
+	public function provide_missing_charge_values(): array {
+		return [
+			'null charge'          => [ null ],
+			'empty string charge'  => [ '' ],
+			'intent lookup failed' => [ null, false ],
+		];
+	}
+
+	/**
+	 * The Adaptive Pricing order note is recorded on the first pass, even when settlement defers
+	 * for a failed intent lookup or a missing charge, and is not repeated when the retry settles the order.
+	 *
+	 * @dataProvider provide_first_pass_intent_lookup_fails
+	 *
+	 * @param bool $first_intent_lookup_fails Whether the first pass defers on the intent lookup rather than the charge.
+	 * @return void
+	 */
+	public function test_adaptive_pricing_note_added_once_across_missing_charge_retry( bool $first_intent_lookup_fails ): void {
+		$checkout_session_id = 'cs_test_ap_note_once' . ( $first_intent_lookup_fails ? '_no_intent' : '' );
+		$order_helper        = WC_Stripe_Order_Helper::get_instance();
+
+		$order = WC_Helper_Order::create_order();
+		$order->set_status( OrderStatus::PENDING );
+		$order->save();
+		$order_helper->update_stripe_checkout_session_id( $order, $checkout_session_id );
+		$order->save_meta_data();
+
+		WC_Stripe_Database_Cache::delete( 'checkout_session_lock_' . $checkout_session_id );
+		WC_Stripe_Database_Cache::delete( 'checkout_session_' . $checkout_session_id );
+
+		$notification = (object) [
+			'type' => 'checkout.session.completed',
+			'data' => (object) [
+				'object' => (object) [
+					'id'                  => $checkout_session_id,
+					'payment_intent'      => 'pi_test_ap_note_once',
+					'amount_total'        => WC_Stripe_Helper::get_stripe_amount( (float) $order->get_total(), $order->get_currency() ),
+					'currency'            => strtolower( $order->get_currency() ),
+					'presentment_details' => (object) [
+						'presentment_amount'   => 7800,
+						'presentment_currency' => 'eur',
+					],
+				],
+			],
+		];
+
+		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
+			->onlyMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'process_response' ] )
+			->getMock();
+
+		$intent = (object) array_merge(
+			self::MOCK_PAYMENT_INTENT,
+			[
+				'payment_method' => null,
+			]
+		);
+		$charge = (object) self::MOCK_PAYMENT_INTENT['charges']['data'][0];
+		if ( $first_intent_lookup_fails ) {
+			$handler->method( 'get_intent_from_order' )->willReturnOnConsecutiveCalls( false, $intent );
+			$handler->method( 'get_latest_charge_from_intent' )->willReturn( $charge );
+		} else {
+			$handler->method( 'get_intent_from_order' )->willReturn( $intent );
+			$handler->method( 'get_latest_charge_from_intent' )->willReturnOnConsecutiveCalls( null, $charge );
+		}
+		$handler->expects( $this->once() )->method( 'process_response' );
+
+		// One job re-queues the deferred event, the other backfills the intent metadata once the retry settles.
+		$mock_scheduler = $this->createMock( WC_Stripe_Action_Scheduler_Service::class );
+		$mock_scheduler->expects( $this->exactly( 2 ) )->method( 'schedule_job' );
+		$prop = new ReflectionProperty( WC_Stripe_Webhook_Handler::class, 'action_scheduler_service' );
+		$prop->setAccessible( true );
+		$prop->setValue( $handler, $mock_scheduler );
+
+		$count_adaptive_pricing_notes = function () use ( $order ): int {
+			$notes = wc_get_order_notes( [ 'order_id' => $order->get_id() ] );
+			return count(
+				array_filter(
+					$notes,
+					static function ( $note ) {
+						return false !== strpos( $note->content, 'Local currency purchase via Adaptive Pricing' );
+					}
+				)
+			);
+		};
+
+		$handler->process_checkout_session_success( $notification );
+		$this->assertSame( 1, $count_adaptive_pricing_notes() );
+		$this->assertTrue( $order_helper->is_stripe_adaptive_pricing_note_recorded( wc_get_order( $order->get_id() ), 'EUR', '78.00' ) );
+
+		$handler->process_checkout_session_success( $notification );
+		$this->assertSame( 1, $count_adaptive_pricing_notes() );
+	}
+
+	/**
+	 * Data provider for test_adaptive_pricing_note_added_once_across_missing_charge_retry.
+	 *
+	 * @return array<string, array{0: bool}>
+	 */
+	public function provide_first_pass_intent_lookup_fails(): array {
+		return [
+			'charge missing on first pass'      => [ false ],
+			'intent lookup fails on first pass' => [ true ],
+		];
+	}
+
+	/**
+	 * A deferred missing-charge retry must bump only the charge retry count, stop once that limit is
+	 * reached, and neither consume nor be blocked by the order lookup retry count. The webhook action
+	 * waits while the event is re-queued, and fires once the retries give up.
+	 *
+	 * @dataProvider provide_missing_charge_deferred_retry_counts
+	 *
+	 * @param int  $retry_count        Order lookup retry count carried by the deferred job.
+	 * @param int  $charge_retry_count Missing-charge retry count carried by the deferred job.
+	 * @param bool $expect_requeue     Whether another job should be scheduled.
+	 */
+	public function test_missing_charge_deferred_retry_bumps_count_until_limit( int $retry_count, int $charge_retry_count, bool $expect_requeue ): void {
+		$checkout_session_id = 'cs_test_missing_charge_retry_' . $retry_count . '_' . $charge_retry_count;
+		$intent_id           = 'pi_test_missing_charge_retry_' . $retry_count . '_' . $charge_retry_count;
+
+		$order = WC_Helper_Order::create_order();
+		$order->set_status( OrderStatus::PENDING );
+		$order->save();
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_checkout_session_id( $order, $checkout_session_id );
+		$order->save_meta_data();
+
+		WC_Stripe_Database_Cache::delete( 'checkout_session_lock_' . $checkout_session_id );
+		WC_Stripe_Database_Cache::delete( 'checkout_session_' . $checkout_session_id );
+
+		$notification = (object) [
+			'type' => 'checkout.session.completed',
+			'data' => (object) [
+				'object' => (object) [
+					'id'             => $checkout_session_id,
+					'payment_intent' => $intent_id,
+					'amount_total'   => WC_Stripe_Helper::get_stripe_amount( (float) $order->get_total(), $order->get_currency() ),
+					'currency'       => strtolower( $order->get_currency() ),
+				],
+			],
+		];
+
+		$start          = time();
+		$mock_scheduler = $this->createMock( WC_Stripe_Action_Scheduler_Service::class );
+		if ( $expect_requeue ) {
+			$mock_scheduler->expects( $this->once() )
+				->method( 'schedule_job' )
+				->with(
+					$this->callback(
+						function ( $timestamp ) use ( $start ) {
+							$this->assertIsInt( $timestamp );
+							$this->assertGreaterThanOrEqual( $start + 10, $timestamp );
+							$this->assertLessThan( $start + MINUTE_IN_SECONDS, $timestamp );
+
+							return true;
+						}
+					),
+					'wc_stripe_deferred_webhook',
+					$this->callback(
+						function ( $args ) use ( $checkout_session_id, $retry_count, $charge_retry_count ) {
+							return 'checkout.session.completed' === ( $args['type'] ?? '' )
+								&& ( $args['data']['session_id'] ?? '' ) === $checkout_session_id
+								&& (int) ( $args['data']['retry_count'] ?? 0 ) === $retry_count
+								&& ( $charge_retry_count + 1 ) === (int) ( $args['data']['charge_retry_count'] ?? 0 );
+						}
+					)
+				);
+		} else {
+			$mock_scheduler->expects( $this->never() )->method( 'schedule_job' );
+		}
+
+		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
+			->onlyMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'process_response' ] )
+			->getMock();
+
+		$handler->method( 'get_intent_from_order' )
+			->willReturn(
+				(object) array_merge(
+					self::MOCK_PAYMENT_INTENT,
+					[
+						'id'             => $intent_id,
+						'payment_method' => null,
+					]
+				)
+			);
+		$handler->method( 'get_latest_charge_from_intent' )->willReturn( null );
+		$handler->expects( $this->never() )->method( 'process_response' );
+
+		$prop = new ReflectionProperty( WC_Stripe_Webhook_Handler::class, 'action_scheduler_service' );
+		$prop->setAccessible( true );
+		$prop->setValue( $handler, $mock_scheduler );
+
+		$received = 0;
+		$listener = static function () use ( &$received ) {
+			++$received;
+		};
+		add_action( 'wc_stripe_webhook_received', $listener );
+
+		try {
+			$handler->process_deferred_webhook(
+				'checkout.session.completed',
+				[
+					'session_id'         => $checkout_session_id,
+					'retry_count'        => $retry_count,
+					'charge_retry_count' => $charge_retry_count,
+				],
+				$notification
+			);
+		} finally {
+			remove_action( 'wc_stripe_webhook_received', $listener );
+		}
+
+		if ( $expect_requeue ) {
+			$this->assertSame( 0, $received );
+		} else {
+			$this->assertSame( 1, $received );
+		}
+
+		$this->assertTrue( wc_get_order( $order->get_id() )->has_status( OrderStatus::PENDING ) );
+	}
+
+	/**
+	 * Data provider for test_missing_charge_deferred_retry_bumps_count_until_limit.
+	 *
+	 * @return array<string, array{0: int, 1: int, 2: bool}>
+	 */
+	public function provide_missing_charge_deferred_retry_counts(): array {
+		return [
+			'retry below the limit increments the count'        => [ 0, 1, true ],
+			'last permitted retry increments the count'         => [ 0, 2, true ],
+			'retry limit schedules no further job'              => [ 0, 3, false ],
+			'exhausted order lookup retries do not block'       => [ 3, 0, true ],
+			'order lookup retry count is carried, not consumed' => [ 2, 1, true ],
+			'charge limit applies regardless of order lookups'  => [ 1, 3, false ],
+		];
 	}
 
 	/**
@@ -1875,7 +2839,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		];
 
 		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'handle_checkout_session_success' ] )
+			->onlyMethods( [ 'handle_checkout_session_success' ] )
 			->getMock();
 
 		$handler->expects( $this->once() )
@@ -1897,6 +2861,40 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 			[ 'session_id' => $checkout_session_id ],
 			$notification
 		);
+	}
+
+	/**
+	 * The handler instance is shared by every job in an Action Scheduler batch, including order
+	 * reconciliation checks, so a deferred event must not report an order an earlier job resolved.
+	 */
+	public function test_process_deferred_webhook_does_not_report_an_order_resolved_by_an_earlier_job(): void {
+		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
+			->setMethods( [ 'handle_checkout_session_success' ] )
+			->getMock();
+		$handler->method( 'handle_checkout_session_success' )->willReturn( false );
+		$resolved_order = new ReflectionProperty( WC_Stripe_Webhook_Handler::class, 'resolved_order' );
+		$resolved_order->setAccessible( true );
+		$resolved_order->setValue( $handler, WC_Helper_Order::create_order() );
+
+		$received_orders = [];
+		$received_action = static function ( $webhook_type, $event, $order ) use ( &$received_orders ) {
+			$received_orders[] = $order;
+		};
+		add_action( 'wc_stripe_webhook_received', $received_action, 10, 3 );
+		try {
+			$handler->process_deferred_webhook(
+				'checkout.session.completed',
+				[ 'session_id' => 'cs_test_deferred_without_order' ],
+				(object) [
+					'type' => 'checkout.session.completed',
+					'data' => (object) [ 'object' => (object) [ 'id' => 'cs_test_deferred_without_order' ] ],
+				]
+			);
+		} finally {
+			remove_action( 'wc_stripe_webhook_received', $received_action, 10 );
+		}
+
+		$this->assertSame( [ null ], $received_orders );
 	}
 
 	/**
@@ -2026,7 +3024,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		];
 
 		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'handle_checkout_session_failure' ] )
+			->onlyMethods( [ 'handle_checkout_session_failure' ] )
 			->getMock();
 
 		$handler->expects( $this->once() )
@@ -2371,6 +3369,162 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Test that dispute creation does not send the failed order email by default, but can be overridden by a filter.
+	 *
+	 * @dataProvider provide_dispute_creation_email_test_cases
+	 *
+	 * @param bool|null $filter_result Whether the filter should return true or false, or null to not specify a filter.
+	 * @param bool      $expect_email  Whether the email should be sent.
+	 * @return void
+	 */
+	public function test_dispute_creation_email_handling( ?bool $filter_result, bool $expect_email ): void {
+		$charge_id = 'ch_test_dispute';
+
+		$order = WC_Helper_Order::create_order();
+		$order->set_status( OrderStatus::PROCESSING );
+		$order->set_transaction_id( $charge_id );
+		$order->save();
+
+		$notification = (object) [
+			'type' => 'charge.dispute.created',
+			'data' => (object) [
+				'object' => (object) [
+					'charge' => $charge_id,
+					'status' => 'needs_response',
+				],
+			],
+		];
+
+		$webhook_handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
+			->onlyMethods( [ 'send_failed_order_email' ] )
+			->getMock();
+		$webhook_handler->expects( $expect_email ? $this->once() : $this->never() )->method( 'send_failed_order_email' );
+
+		$send_email_filter = null;
+		$passed_order_id   = null;
+		if ( null !== $filter_result ) {
+			$send_email_filter = function ( $should_send, $order_id ) use ( $filter_result, &$passed_order_id ) {
+				$passed_order_id = $order_id;
+				return $filter_result;
+			};
+			add_filter( 'wc_stripe_send_failed_order_email_for_dispute', $send_email_filter, 10, 2 );
+		}
+
+		try {
+			$webhook_handler->process_webhook_dispute( $notification );
+		} finally {
+			if ( null !== $send_email_filter ) {
+				remove_filter( 'wc_stripe_send_failed_order_email_for_dispute', $send_email_filter, 10 );
+			}
+		}
+
+		// If we specified a filter, ensure that the filter was called with the expected order ID.
+		if ( null !== $send_email_filter ) {
+			$this->assertSame( $order->get_id(), $passed_order_id );
+		}
+
+		$this->assertSame( OrderStatus::ON_HOLD, wc_get_order( $order->get_id() )->get_status() );
+	}
+
+	/**
+	 * Data provider for {@see test_dispute_creation_email_handling()}.
+	 *
+	 * @return array
+	 */
+	public static function provide_dispute_creation_email_test_cases(): array {
+		return [
+			'no filter does not send email'    => [ null, false ],
+			'filter true sends email'          => [ true, true ],
+			'filter false does not send email' => [ false, false ],
+		];
+	}
+
+	/**
+	 * Test for `process_webhook_dispute_closed`.
+	 *
+	 * @dataProvider provide_test_process_webhook_dispute_closed
+	 *
+	 * @since x.x.x
+	 *
+	 * @param string $initial_status  The order status before dispute.
+	 * @param string $dispute_status  The dispute closed status ('lost', 'won', 'warning_closed').
+	 * @param string $expected_status The expected final order status.
+	 * @param string $expected_note   The expected note pattern.
+	 * @return void
+	 */
+	public function test_process_webhook_dispute_closed( string $initial_status, string $dispute_status, string $expected_status, string $expected_note ): void {
+		$charge_id = 'ch_test_dispute_closed_' . $dispute_status;
+
+		$order = WC_Helper_Order::create_order();
+		$order->set_status( $initial_status );
+		$order->set_transaction_id( $charge_id );
+		$order->save();
+
+		// Simulate dispute creation putting order on hold.
+		$notification_created = (object) [
+			'type' => 'charge.dispute.created',
+			'data' => (object) [
+				'object' => (object) [
+					'charge' => $charge_id,
+					'status' => 'needs_response',
+				],
+			],
+		];
+		$this->mock_webhook_handler->process_webhook_dispute( $notification_created );
+		$this->assertSame( OrderStatus::ON_HOLD, wc_get_order( $order->get_id() )->get_status() );
+
+		// Simulate dispute closed notification.
+		$notification_closed = (object) [
+			'type' => 'charge.dispute.closed',
+			'data' => (object) [
+				'object' => (object) [
+					'charge' => $charge_id,
+					'status' => $dispute_status,
+				],
+			],
+		];
+		$this->mock_webhook_handler->process_webhook_dispute_closed( $notification_closed );
+
+		$final_order = wc_get_order( $order->get_id() );
+		$this->assertSame( $expected_status, $final_order->get_status() );
+		$this->assert_order_has_note_matching( $expected_note, $final_order->get_id() );
+	}
+
+	/**
+	 * Provider for {@see test_process_webhook_dispute_closed()}.
+	 *
+	 * @return array
+	 */
+	public function provide_test_process_webhook_dispute_closed() {
+		return [
+			'dispute lost transitions to failed'                => [
+				'initial status'  => OrderStatus::PROCESSING,
+				'dispute status'  => 'lost',
+				'expected status' => OrderStatus::FAILED,
+				'expected note'   => '/The dispute was lost or accepted./',
+			],
+			'dispute won reverts to pre-hold processing status' => [
+				'initial status'  => OrderStatus::PROCESSING,
+				'dispute status'  => 'won',
+				'expected status' => OrderStatus::PROCESSING,
+				'expected note'   => '/The dispute was resolved in your favor./',
+			],
+			'dispute won reverts to pre-hold completed status'  => [
+				'initial status'  => OrderStatus::COMPLETED,
+				'dispute status'  => 'won',
+				'expected status' => OrderStatus::COMPLETED,
+				'expected note'   => '/The dispute was resolved in your favor./',
+			],
+			'warning closed reverts to pre-hold status'         => [
+				'initial status'  => OrderStatus::PROCESSING,
+				'dispute status'  => 'warning_closed',
+				'expected status' => OrderStatus::PROCESSING,
+				'expected note'   => '/The inquiry or retrieval was closed./',
+			],
+		];
+	}
+
+	/**
 	 * Test for `process_payment_intent`.
 	 *
 	 * @param string $event_type The event type.
@@ -2470,6 +3624,291 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Another request can settle or cancel the order between the status check and taking the lock.
+	 * A late payment_failed must then leave a paid order alone, and a payment for an order cancelled
+	 * in between must still reach the deferred job that refunds or voids it.
+	 *
+	 * @param string $type          The payment_intent event type.
+	 * @param string $status        The status the other request leaves the order in.
+	 * @param bool   $expect_deferred Whether the event must be deferred.
+	 * @dataProvider provide_order_changed_before_lock
+	 */
+	public function test_process_payment_intent_rechecks_the_order_status_once_locked( string $type, string $status, bool $expect_deferred ): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_status( OrderStatus::PENDING );
+		$order->save();
+
+		// Stands in for the other request: it changes the order and releases the lock just before
+		// this one takes it.
+		$order_helper = $this->createPartialMock( WC_Stripe_Order_Helper::class, [ 'lock_order_payment' ] );
+		$order_helper->method( 'lock_order_payment' )->willReturnCallback(
+			function ( $locked_order ) use ( $status ) {
+				$changed_order = wc_get_order( $locked_order->get_id() );
+				$changed_order->set_status( $status );
+				$changed_order->save();
+				return false;
+			}
+		);
+		WC_Stripe_Order_Helper::set_instance( $order_helper );
+
+		$notification = json_decode(
+			wp_json_encode(
+				[
+					'type' => $type,
+					'data' => [
+						'object' => [
+							'object'               => 'payment_intent',
+							'id'                   => 'pi_mock',
+							'status'               => WC_Stripe_Intent_Status::SUCCEEDED,
+							'payment_method_types' => [ 'card' ],
+							'metadata'             => [
+								'order_id'  => $order->get_id(),
+								'order_key' => $order->get_order_key(),
+							],
+							'last_payment_error'   => [ 'message' => 'Your card was declined.' ],
+						],
+					],
+				]
+			)
+		);
+
+		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
+			->onlyMethods( [ 'defer_webhook_processing' ] )
+			->getMock();
+		$handler->expects( $expect_deferred ? $this->once() : $this->never() )
+			->method( 'defer_webhook_processing' );
+
+		$result = $handler->process_payment_intent( $notification );
+
+		$this->assertSame( $expect_deferred, $result );
+		$this->assertSame( $status, wc_get_order( $order->get_id() )->get_status() );
+	}
+
+	/**
+	 * On HPOS, unlocking saves the order when it removes a lock left by an older plugin version. That
+	 * save must use the copy read under the lock, so save callbacks don't see an order cancelled in
+	 * between as pending.
+	 */
+	public function test_process_payment_intent_unlocks_with_the_order_read_under_the_lock_on_hpos(): void {
+		$previous_hpos_setting = get_option( 'woocommerce_custom_orders_table_enabled', 'no' );
+		add_filter( 'wc_allow_changing_orders_storage_while_sync_is_pending', '__return_true' );
+		update_option( 'woocommerce_custom_orders_table_enabled', 'yes' );
+
+		// WooCommerce skips the save after a meta change when the order was modified within the same
+		// second, which is always true in a fast test. Forcing it during a save would recurse.
+		$saves_running  = 0;
+		$saved_statuses = [];
+		$before_save    = static function () use ( &$saves_running ) {
+			++$saves_running;
+		};
+		$after_save     = static function ( $saved_order ) use ( &$saves_running, &$saved_statuses ) {
+			--$saves_running;
+			$saved_statuses[] = $saved_order->get_status();
+		};
+		$force_save     = static function ( $should_save ) use ( &$saves_running ) {
+			return 0 === $saves_running ? true : $should_save;
+		};
+
+		try {
+			$this->assertTrue( WC_Stripe_Woo_Compat_Utils::is_custom_orders_table_enabled() );
+
+			$order = WC_Helper_Order::create_order();
+			$order->set_status( OrderStatus::PENDING );
+			// An expired lock from an older plugin version, which only wrote the meta.
+			$order->update_meta_data( '_stripe_lock_payment', time() - 1 );
+			$order->save();
+
+			// Stands in for the other request: it cancels the order just before this one takes the lock.
+			$order_helper = $this->createPartialMock( WC_Stripe_Order_Helper::class, [ 'lock_order_payment' ] );
+			$order_helper->method( 'lock_order_payment' )->willReturnCallback(
+				function ( $locked_order ) {
+					$cancelled_order = wc_get_order( $locked_order->get_id() );
+					$cancelled_order->set_status( OrderStatus::CANCELLED );
+					$cancelled_order->save();
+					return false;
+				}
+			);
+			WC_Stripe_Order_Helper::set_instance( $order_helper );
+
+			$notification = json_decode(
+				wp_json_encode(
+					[
+						'type' => 'payment_intent.succeeded',
+						'data' => [
+							'object' => [
+								'object'   => 'payment_intent',
+								'id'       => 'pi_mock',
+								'status'   => WC_Stripe_Intent_Status::SUCCEEDED,
+								'metadata' => [
+									'order_id'  => $order->get_id(),
+									'order_key' => $order->get_order_key(),
+								],
+							],
+						],
+					]
+				)
+			);
+
+			$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
+				->onlyMethods( [ 'defer_webhook_processing' ] )
+				->getMock();
+
+			add_action( 'woocommerce_before_order_object_save', $before_save );
+			add_action( 'woocommerce_after_order_object_save', $after_save );
+			add_filter( 'woocommerce_orders_table_datastore_should_save_after_meta_change', $force_save );
+			$handler->process_payment_intent( $notification );
+		} finally {
+			remove_action( 'woocommerce_after_order_object_save', $after_save );
+			remove_action( 'woocommerce_before_order_object_save', $before_save );
+			remove_filter( 'woocommerce_orders_table_datastore_should_save_after_meta_change', $force_save );
+			update_option( 'woocommerce_custom_orders_table_enabled', $previous_hpos_setting );
+			remove_filter( 'wc_allow_changing_orders_storage_while_sync_is_pending', '__return_true' );
+		}
+
+		// The cancelling save, then the unlock's save, which must not bring back the pending status.
+		$this->assertSame( [ OrderStatus::CANCELLED, OrderStatus::CANCELLED ], $saved_statuses );
+	}
+
+	/**
+	 * With HPOS data caching on, the raw order row is cached too. The status check under the lock
+	 * must read past that cache, or a late payment_failed fails an order another process just paid.
+	 */
+	public function test_process_payment_intent_rechecks_past_the_hpos_row_cache(): void {
+		global $wpdb;
+
+		$previous_hpos_setting    = get_option( 'woocommerce_custom_orders_table_enabled', 'no' );
+		$previous_caching_setting = get_option( 'woocommerce_hpos_datastore_caching_enabled', 'no' );
+		add_filter( 'wc_allow_changing_orders_storage_while_sync_is_pending', '__return_true' );
+		update_option( 'woocommerce_custom_orders_table_enabled', 'yes' );
+		update_option( 'woocommerce_hpos_datastore_caching_enabled', 'yes' );
+
+		try {
+			$this->assertTrue( WC_Stripe_Woo_Compat_Utils::is_custom_orders_table_enabled() );
+
+			$order = WC_Helper_Order::create_order();
+			$order->set_status( OrderStatus::PENDING );
+			$order->save();
+			$orders_table = Automattic\WooCommerce\Internal\DataStores\Orders\OrdersTableDataStore::get_orders_table_name();
+
+			// Stands in for another process: it pays the order in the database, which this request's
+			// caches can't see, just before this one takes the lock.
+			$order_helper = $this->createPartialMock( WC_Stripe_Order_Helper::class, [ 'lock_order_payment' ] );
+			$order_helper->method( 'lock_order_payment' )->willReturnCallback(
+				function ( $locked_order ) use ( $wpdb, $orders_table ) {
+					$wpdb->update( $orders_table, [ 'status' => 'wc-' . OrderStatus::PROCESSING ], [ 'id' => $locked_order->get_id() ] );
+					return false;
+				}
+			);
+			WC_Stripe_Order_Helper::set_instance( $order_helper );
+
+			$notification = json_decode(
+				wp_json_encode(
+					[
+						'type' => 'payment_intent.payment_failed',
+						'data' => [
+							'object' => [
+								'object'               => 'payment_intent',
+								'id'                   => 'pi_mock',
+								'payment_method_types' => [ 'card' ],
+								'metadata'             => [
+									'order_id'  => $order->get_id(),
+									'order_key' => $order->get_order_key(),
+								],
+								'last_payment_error'   => [ 'message' => 'Your card was declined.' ],
+							],
+						],
+					]
+				)
+			);
+
+			$result        = $this->mock_webhook_handler->process_payment_intent( $notification );
+			$stored_status = $wpdb->get_var( $wpdb->prepare( "SELECT status FROM {$orders_table} WHERE id = %d", $order->get_id() ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		} finally {
+			update_option( 'woocommerce_hpos_datastore_caching_enabled', $previous_caching_setting );
+			update_option( 'woocommerce_custom_orders_table_enabled', $previous_hpos_setting );
+			remove_filter( 'wc_allow_changing_orders_storage_while_sync_is_pending', '__return_true' );
+		}
+
+		$this->assertFalse( $result );
+		$this->assertSame( 'wc-' . OrderStatus::PROCESSING, $stored_status );
+	}
+
+	/**
+	 * The allowed statuses can depend on the order's data, such as its payment type. When the other
+	 * request changes that data too, the check under the lock must ask the filter again.
+	 */
+	public function test_process_payment_intent_asks_for_the_allowed_statuses_again_once_locked(): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_status( OrderStatus::PENDING );
+		$order->update_meta_data( '_test_allow_on_hold', 'yes' );
+		$order->save();
+
+		// Stands in for a callback like the voucher one, which allows on-hold for some payment types only.
+		$allow_on_hold = static function ( $statuses, $filtered_order ) {
+			if ( 'yes' === $filtered_order->get_meta( '_test_allow_on_hold' ) ) {
+				$statuses[] = OrderStatus::ON_HOLD;
+			}
+			return $statuses;
+		};
+		add_filter( 'wc_stripe_allowed_payment_processing_statuses', $allow_on_hold, 10, 2 );
+
+		// Stands in for the other request: it puts the order on hold with data the filter no longer
+		// allows, just before this one takes the lock.
+		$order_helper = $this->createPartialMock( WC_Stripe_Order_Helper::class, [ 'lock_order_payment' ] );
+		$order_helper->method( 'lock_order_payment' )->willReturnCallback(
+			function ( $locked_order ) {
+				$changed_order = wc_get_order( $locked_order->get_id() );
+				$changed_order->update_meta_data( '_test_allow_on_hold', 'no' );
+				$changed_order->set_status( OrderStatus::ON_HOLD );
+				$changed_order->save();
+				return false;
+			}
+		);
+		WC_Stripe_Order_Helper::set_instance( $order_helper );
+
+		$notification = json_decode(
+			wp_json_encode(
+				[
+					'type' => 'payment_intent.payment_failed',
+					'data' => [
+						'object' => [
+							'object'               => 'payment_intent',
+							'id'                   => 'pi_mock',
+							'payment_method_types' => [ 'card' ],
+							'metadata'             => [
+								'order_id'  => $order->get_id(),
+								'order_key' => $order->get_order_key(),
+							],
+							'last_payment_error'   => [ 'message' => 'Your card was declined.' ],
+						],
+					],
+				]
+			)
+		);
+
+		try {
+			$result = $this->mock_webhook_handler->process_payment_intent( $notification );
+		} finally {
+			remove_filter( 'wc_stripe_allowed_payment_processing_statuses', $allow_on_hold, 10 );
+		}
+
+		$this->assertFalse( $result );
+		$this->assertSame( OrderStatus::ON_HOLD, wc_get_order( $order->get_id() )->get_status() );
+	}
+
+	/**
+	 * Data provider for test_process_payment_intent_rechecks_the_order_status_once_locked.
+	 *
+	 * @return array
+	 */
+	public function provide_order_changed_before_lock(): array {
+		return [
+			'payment_failed after the order was paid' => [ 'payment_intent.payment_failed', OrderStatus::PROCESSING, false ],
+			'succeeded after the order was cancelled' => [ 'payment_intent.succeeded', OrderStatus::CANCELLED, true ],
+		];
+	}
+
+	/**
 	 * Test that when a PaymentIntent is in the `processing` status,
 	 * the order is updated to on-hold and the transaction ID is set.
 	 */
@@ -2502,7 +3941,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		$order->save();
 
 		$this->mock_webhook_handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'lock_order_payment' ] )
+			->onlyMethods( [ 'lock_order_payment' ] )
 			->getMock();
 
 		$this->mock_webhook_handler->method( 'lock_order_payment' )->willReturn( false );
@@ -2659,7 +4098,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		$intent        = $this->build_succeeded_intent_notification( $order, $intent_amount )->data->object;
 
 		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'maybe_mark_order_as_pre_ordered', 'process_response' ] )
+			->onlyMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'maybe_mark_order_as_pre_ordered', 'process_response' ] )
 			->getMock();
 		$handler->method( 'get_intent_from_order' )->willReturn( $intent );
 		$handler->method( 'get_latest_charge_from_intent' )
@@ -2698,7 +4137,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		$notification  = $this->build_succeeded_intent_notification( $order, $intent_amount );
 
 		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'get_latest_charge_from_intent', 'maybe_mark_order_as_pre_ordered' ] )
+			->onlyMethods( [ 'get_latest_charge_from_intent', 'maybe_mark_order_as_pre_ordered' ] )
 			->getMock();
 		$handler->method( 'get_latest_charge_from_intent' )
 			->willReturn( (object) self::MOCK_PAYMENT_INTENT['charges']['data'][0] );
@@ -3030,6 +4469,82 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 				'expected process payment calls'                   => 0,
 				'expected process payment intent incomplete calls' => 0,
 			],
+		];
+	}
+
+	/**
+	 * Test how many admin failed order emails a `payment_intent.payment_failed` event sends.
+	 *
+	 * @dataProvider provide_payment_intent_payment_failed_admin_email_expectations
+	 *
+	 * @param string $initial_status  Status the order is in when the webhook arrives.
+	 * @param int    $expected_emails Number of admin failed order emails expected.
+	 * @return void
+	 */
+	public function test_payment_intent_payment_failed_sends_admin_failed_order_email( string $initial_status, int $expected_emails ): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_status( $initial_status );
+		$order->save();
+
+		WC_Stripe_Order_Helper::set_instance( null );
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_upe_payment_type( $order, WC_Stripe_Payment_Methods::CARD );
+		$order->save_meta_data();
+
+		$failed_order_emails = 0;
+		$count_emails        = function ( $sent, $email_id ) use ( &$failed_order_emails ) {
+			if ( 'failed_order' === $email_id ) {
+				++$failed_order_emails;
+			}
+		};
+		add_action( 'woocommerce_email_sent', $count_emails, 10, 2 );
+
+		$notification = json_decode(
+			wp_json_encode(
+				[
+					'type' => 'payment_intent.payment_failed',
+					'data' => [
+						'object' => [
+							'object'               => 'payment_intent',
+							'amount'               => 5000,
+							'currency'             => 'usd',
+							'payment_method_types' => [ 'card' ],
+							'id'                   => 'pi_mock',
+							'charges'              => [
+								[
+									'metadata' => [
+										'order_id'  => $order->get_id(),
+										'order_key' => $order->get_order_key(),
+									],
+								],
+							],
+							'last_payment_error'   => [
+								'message' => 'Your card was declined.',
+							],
+						],
+					],
+				]
+			)
+		);
+
+		try {
+			$this->mock_webhook_handler->process_payment_intent( $notification );
+		} finally {
+			remove_action( 'woocommerce_email_sent', $count_emails, 10 );
+		}
+
+		$this->assertSame( OrderStatus::FAILED, wc_get_order( $order->get_id() )->get_status() );
+		$this->assertSame( $expected_emails, $failed_order_emails );
+	}
+
+	/**
+	 * Data provider for {@see test_payment_intent_payment_failed_sends_admin_failed_order_email()}.
+	 *
+	 * @return array
+	 */
+	public function provide_payment_intent_payment_failed_admin_email_expectations(): array {
+		return [
+			'pending order, webhook fails it' => [ OrderStatus::PENDING, 1 ],
+			'order already failed'            => [ OrderStatus::FAILED, 0 ],
 		];
 	}
 
@@ -3445,6 +4960,160 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * A failed or canceled refund must not undo the outcome of a dispute or release a dispute/review hold.
+	 *
+	 * @param string $order_status                Order status when the refund update arrives.
+	 * @param bool   $order_status_final          Whether a closed dispute has made the status final.
+	 * @param string $status_before_hold          Stored pre-hold status, or an empty string when there is none.
+	 * @param string $refund_status               Refund status in the notification.
+	 * @param string $failure_reason              Refund failure reason in the notification.
+	 * @param string $expected_status             Expected order status afterwards.
+	 * @param string $expected_status_before_hold Expected stored pre-hold status afterwards.
+	 * @return void
+	 *
+	 * @dataProvider provide_test_process_webhook_refund_updated_with_dispute_or_hold
+	 */
+	public function test_process_webhook_refund_updated_with_dispute_or_hold(
+		string $order_status,
+		bool $order_status_final,
+		string $status_before_hold,
+		string $refund_status,
+		string $failure_reason,
+		string $expected_status,
+		string $expected_status_before_hold
+	): void {
+		$refund_id = 'refund_123';
+		$charge_id = 'ch_123';
+
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( 'stripe' );
+		$order->set_transaction_id( $charge_id );
+		$order->set_status( $order_status );
+		if ( '' !== $status_before_hold ) {
+			$order->update_meta_data( '_stripe_status_before_hold', $status_before_hold );
+		}
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$order_helper->update_stripe_refund_id( $order, $refund_id );
+		if ( $order_status_final ) {
+			$order_helper->set_stripe_status_final( $order, true );
+		}
+		$order->save();
+
+		// WooCommerce already creates a full refund when the status becomes refunded.
+		if ( ! wc_get_order( $order->get_id() )->get_refunds() ) {
+			wc_create_refund(
+				[
+					'order_id' => $order->get_id(),
+					'amount'   => 10,
+				]
+			);
+		}
+
+		$notification = (object) [
+			'data' => (object) [
+				'object' => (object) [
+					'id'             => $refund_id,
+					'charge'         => $charge_id,
+					'amount'         => 1000,
+					'failure_reason' => $failure_reason,
+					'status'         => $refund_status,
+				],
+			],
+		];
+
+		$this->mock_webhook_handler
+			->expects( $this->once() )
+			->method( 'send_failed_refund_emails' );
+
+		$this->mock_webhook_handler->process_webhook_refund_updated( $notification );
+
+		$updated_order = wc_get_order( $order->get_id() );
+
+		$this->assertSame( $expected_status, $updated_order->get_status() );
+		$this->assertSame( $expected_status_before_hold, $updated_order->get_meta( '_stripe_status_before_hold' ) );
+		$this->assertSame( $refund_status, $updated_order->get_meta( '_stripe_refund_status' ) );
+		$this->assertSame( $failure_reason, $updated_order->get_meta( '_stripe_refund_failure_reason' ) );
+		$this->assertSame( 0.0, (float) $updated_order->get_total_refunded() );
+		$this->assert_order_has_note_matching(
+			'/Refund ' . $refund_status . ' for .* - Refund ID: ' . $refund_id . ' - Reason: /',
+			$order->get_id()
+		);
+	}
+
+	/**
+	 * Provider for `test_process_webhook_refund_updated_with_dispute_or_hold`.
+	 *
+	 * @return array
+	 */
+	public function provide_test_process_webhook_refund_updated_with_dispute_or_hold() {
+		return [
+			'lost dispute keeps the order failed'                  => [
+				'order status'                => OrderStatus::FAILED,
+				'order status final'          => true,
+				'status before hold'          => OrderStatus::REFUNDED,
+				'refund status'               => 'failed',
+				'failure reason'              => 'charge_for_pending_refund_disputed',
+				'expected status'             => OrderStatus::FAILED,
+				'expected status before hold' => OrderStatus::REFUNDED,
+			],
+			'won dispute reverts the refund that failed'           => [
+				'order status'                => OrderStatus::REFUNDED,
+				'order status final'          => true,
+				'status before hold'          => OrderStatus::REFUNDED,
+				'refund status'               => 'failed',
+				'failure reason'              => 'charge_for_pending_refund_disputed',
+				'expected status'             => OrderStatus::PROCESSING,
+				'expected status before hold' => OrderStatus::REFUNDED,
+			],
+			'later refund after a won dispute still reverts'       => [
+				'order status'                => OrderStatus::REFUNDED,
+				'order status final'          => true,
+				'status before hold'          => OrderStatus::COMPLETED,
+				'refund status'               => 'failed',
+				'failure reason'              => 'expired_or_canceled_card',
+				'expected status'             => OrderStatus::PROCESSING,
+				'expected status before hold' => OrderStatus::COMPLETED,
+			],
+			'open dispute keeps the hold after a failed refund'    => [
+				'order status'                => OrderStatus::ON_HOLD,
+				'order status final'          => false,
+				'status before hold'          => OrderStatus::REFUNDED,
+				'refund status'               => 'failed',
+				'failure reason'              => 'charge_for_pending_refund_disputed',
+				'expected status'             => OrderStatus::ON_HOLD,
+				'expected status before hold' => OrderStatus::PROCESSING,
+			],
+			'open dispute keeps the hold after a canceled refund'  => [
+				'order status'                => OrderStatus::ON_HOLD,
+				'order status final'          => false,
+				'status before hold'          => OrderStatus::REFUNDED,
+				'refund status'               => 'canceled',
+				'failure reason'              => 'charge_for_pending_refund_disputed',
+				'expected status'             => OrderStatus::ON_HOLD,
+				'expected status before hold' => OrderStatus::PROCESSING,
+			],
+			'hold keeps a pre-hold status that was not a refund'   => [
+				'order status'                => OrderStatus::ON_HOLD,
+				'order status final'          => false,
+				'status before hold'          => OrderStatus::COMPLETED,
+				'refund status'               => 'failed',
+				'failure reason'              => 'charge_for_pending_refund_disputed',
+				'expected status'             => OrderStatus::ON_HOLD,
+				'expected status before hold' => OrderStatus::COMPLETED,
+			],
+			'no dispute or hold still reverts the refunded status' => [
+				'order status'                => OrderStatus::REFUNDED,
+				'order status final'          => false,
+				'status before hold'          => '',
+				'refund status'               => 'failed',
+				'failure reason'              => 'charge_for_pending_refund_disputed',
+				'expected status'             => OrderStatus::PROCESSING,
+				'expected status before hold' => '',
+			],
+		];
+	}
+
+	/**
 	 * Test that checkout session failure returns early when no order is found.
 	 *
 	 * @return void
@@ -3625,7 +5294,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		WC_Stripe_Order_Helper::set_instance( $order_helper );
 
 		$webhook_handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'send_failed_order_email' ] )
+			->onlyMethods( [ 'send_failed_order_email' ] )
 			->getMock();
 
 		$webhook_handler->expects( $this->never() )->method( 'send_failed_order_email' );
@@ -3708,7 +5377,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		);
 
 		$webhook_handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'send_failed_order_email' ] )
+			->onlyMethods( [ 'send_failed_order_email' ] )
 			->getMock();
 		$webhook_handler->expects( $this->never() )->method( 'send_failed_order_email' );
 
@@ -3762,7 +5431,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		$order = $this->create_checkout_session_order( 'cs_test_expired_no_email' );
 
 		$webhook_handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'send_failed_order_email' ] )
+			->onlyMethods( [ 'send_failed_order_email' ] )
 			->getMock();
 		$webhook_handler->expects( $this->never() )->method( 'send_failed_order_email' );
 
@@ -3780,7 +5449,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		$order = $this->create_checkout_session_order( 'cs_test_async_email' );
 
 		$webhook_handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'send_failed_order_email' ] )
+			->onlyMethods( [ 'send_failed_order_email' ] )
 			->getMock();
 		$webhook_handler->expects( $this->once() )
 			->method( 'send_failed_order_email' )
@@ -3849,6 +5518,141 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 
 		$this->assertSame( OrderStatus::FAILED, wc_get_order( $order->get_id() )->get_status() );
 		$this->assert_order_has_note_containing( 'The async payment for this checkout session has failed.', $order->get_id() );
+	}
+
+	/**
+	 * Provider for checkout session failure events arriving inline or as a deferred retry.
+	 *
+	 * @return array
+	 */
+	public function provide_locked_checkout_session_failure_events(): array {
+		return [
+			'expired, inline'                => [ 'checkout.session.expired', false, OrderStatus::CANCELLED ],
+			'expired, deferred'              => [ 'checkout.session.expired', true, OrderStatus::CANCELLED ],
+			'async payment failed, inline'   => [ 'checkout.session.async_payment_failed', false, OrderStatus::FAILED ],
+			'async payment failed, deferred' => [ 'checkout.session.async_payment_failed', true, OrderStatus::FAILED ],
+		];
+	}
+
+	/**
+	 * A failure event that finds the order payment lock taken must be retried, not dropped.
+	 *
+	 * A dropped event can leave an expired order Pending, and a failed async payment depending on
+	 * `charge.failed` alone. The action is held for the retry that handles the event, so it fires once.
+	 *
+	 * @dataProvider provide_locked_checkout_session_failure_events
+	 *
+	 * @param string $event_type      Checkout session failure event type.
+	 * @param bool   $deferred        Whether the event runs as a deferred retry instead of inline.
+	 * @param string $expected_status Order status after the retry.
+	 * @return void
+	 */
+	public function test_checkout_session_failure_requeues_while_order_payment_locked( string $event_type, bool $deferred, string $expected_status ): void {
+		$session_id = 'cs_test_locked_failure';
+		$order      = $this->create_checkout_session_order( $session_id, OrderStatus::ON_HOLD );
+
+		// A real helper, so the handler's own lock_order_payment() call reports the order as locked.
+		$order_helper = new WC_Stripe_Order_Helper();
+		WC_Stripe_Order_Helper::set_instance( $order_helper );
+		$this->assertFalse( $order_helper->lock_order_payment( $order ) );
+
+		$notification = $this->build_checkout_session_notification( $event_type, $session_id );
+		$handler      = new WC_Stripe_Webhook_Handler();
+		$retry_args   = [
+			'type'         => $event_type,
+			'data'         => [ 'session_id' => $session_id ],
+			'notification' => $notification,
+		];
+
+		$fired    = 0;
+		$listener = function () use ( &$fired ) {
+			++$fired;
+		};
+		add_action( 'wc_stripe_webhook_received', $listener );
+
+		$start = time();
+		try {
+			if ( $deferred ) {
+				$handler->process_deferred_webhook( $event_type, [ 'session_id' => $session_id ], $notification );
+			} else {
+				$handler->process_webhook( wp_json_encode( $notification ) );
+			}
+			$retry_at = as_next_scheduled_action( 'wc_stripe_deferred_webhook', $retry_args, WC_Stripe_Action_Scheduler_Service::GROUP_ID );
+
+			// The lock is released within seconds, so the retry must not wait for the 2-minute deferred delay.
+			$this->assertIsInt( $retry_at );
+			$this->assertGreaterThanOrEqual( $start + 10, $retry_at );
+			$this->assertLessThan( $start + MINUTE_IN_SECONDS, $retry_at );
+			$this->assertSame( OrderStatus::ON_HOLD, wc_get_order( $order->get_id() )->get_status() );
+			$this->assertSame( 0, $fired, 'wc_stripe_webhook_received must wait for the retry that handles the event.' );
+
+			$order_helper->unlock_order_payment( $order );
+			$handler->process_deferred_webhook( $retry_args['type'], $retry_args['data'], $retry_args['notification'] );
+
+			$this->assertSame( $expected_status, wc_get_order( $order->get_id() )->get_status() );
+			$this->assertSame( 1, $fired, 'wc_stripe_webhook_received must fire once, from the retry.' );
+		} finally {
+			remove_action( 'wc_stripe_webhook_received', $listener );
+			as_unschedule_all_actions( 'wc_stripe_deferred_webhook', $retry_args, WC_Stripe_Action_Scheduler_Service::GROUP_ID );
+			$order_helper->unlock_order_payment( $order );
+		}
+	}
+
+	/**
+	 * Provider for order changes made by another request just before the failure handler gets the lock.
+	 *
+	 * @return array
+	 */
+	public function provide_order_changes_before_checkout_session_failure_lock(): array {
+		return [
+			'order paid'       => [ 'checkout.session.async_payment_failed', 'paid', OrderStatus::PROCESSING ],
+			'session unlinked' => [ 'checkout.session.expired', 'unlinked', OrderStatus::PENDING ],
+		];
+	}
+
+	/**
+	 * A failure event must not cancel or fail an order that was paid, or moved on to another payment
+	 * attempt, between the order lookup and the lock.
+	 *
+	 * @dataProvider provide_order_changes_before_checkout_session_failure_lock
+	 *
+	 * @param string $event_type      Checkout session failure event type.
+	 * @param string $change          What the other request does: 'paid' or 'unlinked'.
+	 * @param string $expected_status Order status after the event.
+	 * @return void
+	 */
+	public function test_checkout_session_failure_skips_an_order_changed_before_the_lock( string $event_type, string $change, string $expected_status ): void {
+		$session_id = 'cs_test_changed_before_lock';
+		$order_id   = $this->create_checkout_session_order( $session_id )->get_id();
+
+		$order_helper = new WC_Stripe_Order_Helper();
+		WC_Stripe_Order_Helper::set_instance( $order_helper );
+
+		// Taking the lock inserts its row, so the other request's change lands right before that query.
+		$changed      = false;
+		$change_order = function ( $query ) use ( &$changed, $order_id, $order_helper, $change ) {
+			if ( ! $changed && str_starts_with( $query, 'INSERT IGNORE' ) && str_contains( $query, 'wc_stripe_order_payment_lock_' . $order_id ) ) {
+				$changed = true;
+				$order   = $order_helper->get_uncached_order( wc_get_order( $order_id ) );
+				if ( 'paid' === $change ) {
+					$order->payment_complete( 'ch_test_changed_before_lock' );
+				} else {
+					$order_helper->delete_stripe_checkout_session_id( $order );
+					$order->save();
+				}
+			}
+			return $query;
+		};
+		add_filter( 'query', $change_order );
+		try {
+			( new WC_Stripe_Webhook_Handler() )->process_checkout_session_failure( $this->build_checkout_session_notification( $event_type, $session_id ) );
+		} finally {
+			remove_filter( 'query', $change_order );
+		}
+
+		$this->assertTrue( $changed, 'The order must change before the lock is taken.' );
+		$this->assertSame( $expected_status, $order_helper->get_uncached_order( wc_get_order( $order_id ) )->get_status() );
+		$this->assertFalse( get_option( 'wc_stripe_order_payment_lock_' . $order_id ), 'The lock must be released.' );
 	}
 
 	/**
@@ -4210,7 +6014,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 
 		// Rebuild mock webhook handler with necessary methods mocked.
 		$this->mock_webhook_handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'process_response' ] )
+			->onlyMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'process_response' ] )
 			->getMock();
 
 		// Include 'payment_method' to avoid undefined-property notice (phpunit converts notices/warnings to exceptions).
@@ -4337,7 +6141,25 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		$prop->setAccessible( true );
 		$prop->setValue( $this->mock_webhook_handler, $mock_scheduler );
 
-		$this->mock_webhook_handler->process_checkout_session_success( $notification );
+		$received_order  = null;
+		$received_count  = 0;
+		$received_action = static function ( $webhook_type, $event, $order ) use ( &$received_order, &$received_count ) {
+			++$received_count;
+			$received_order = $order;
+		};
+		add_action( 'wc_stripe_webhook_received', $received_action, 10, 3 );
+		try {
+			$this->mock_webhook_handler->process_webhook( wp_json_encode( $notification ) );
+		} finally {
+			remove_action( 'wc_stripe_webhook_received', $received_action, 10 );
+		}
+
+		$this->assertSame( 1, $received_count, 'The received action should fire once for the processed event.' );
+		$this->assertSame(
+			$expect_settled ? $order->get_id() : null,
+			$received_order instanceof WC_Order ? $received_order->get_id() : null,
+			'A mismatched session must not expose a settled order to webhook callbacks.'
+		);
 
 		$notes          = wc_get_order_notes( [ 'order_id' => $order->get_id() ] );
 		$mismatch_notes = array_filter(
@@ -4535,7 +6357,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		];
 
 		$this->mock_webhook_handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'process_response' ] )
+			->onlyMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'process_response' ] )
 			->getMock();
 		$this->mock_webhook_handler->method( 'get_intent_from_order' )
 			->willReturn( (object) array_merge( self::MOCK_PAYMENT_INTENT, [ 'payment_method' => null ] ) );
@@ -4622,7 +6444,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		];
 
 		$this->mock_webhook_handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'process_response' ] )
+			->onlyMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'process_response' ] )
 			->getMock();
 		$this->mock_webhook_handler->method( 'get_intent_from_order' )
 			->willReturn( (object) array_merge( self::MOCK_PAYMENT_INTENT, [ 'payment_method' => null ] ) );
@@ -4762,7 +6584,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 
 		// Rebuild mock webhook handler where process_response throws an exception.
 		$this->mock_webhook_handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'process_response' ] )
+			->onlyMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'process_response' ] )
 			->getMock();
 
 		// Include 'payment_method' to avoid undefined-property notice (phpunit converts notices/warnings to exceptions).
@@ -4831,7 +6653,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		$mock_scheduler->expects( $this->once() )->method( 'schedule_job' );
 
 		$this->mock_webhook_handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'process_response' ] )
+			->onlyMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'process_response' ] )
 			->getMock();
 
 		$this->mock_webhook_handler->method( 'get_intent_from_order' )
@@ -4959,7 +6781,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		$mock_scheduler->expects( $this->once() )->method( 'schedule_job' );
 
 		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'process_response' ] )
+			->onlyMethods( [ 'get_intent_from_order', 'get_latest_charge_from_intent', 'process_response' ] )
 			->getMock();
 
 		$handler->method( 'get_intent_from_order' )
@@ -5081,7 +6903,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		);
 
 		$handler = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
-			->setMethods( [ 'get_connected_account_id' ] )
+			->onlyMethods( [ 'get_connected_account_id' ] )
 			->getMock();
 		$handler->method( 'get_connected_account_id' )->willReturn( $connected_account );
 
@@ -5132,7 +6954,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 
 		$status = $this->dispatch_unsigned_webhook( $this->build_webhook_event_body( [ 'pending_webhooks' => $pending_webhooks_value ] ) );
 
-		$this->assertSame( 204, $status, 'An unsigned webhook should be rejected with a 204.' );
+		$this->assertSame( 400, $status, 'An unsigned webhook should be rejected with a 400.' );
 		$pending_webhooks_option_name = 'test' === $mode ? WC_Stripe_Webhook_State::OPTION_TEST_PENDING_WEBHOOKS : WC_Stripe_Webhook_State::OPTION_LIVE_PENDING_WEBHOOKS;
 		$this->assertNull(
 			WC_Stripe_Option_Inspector::read_option_as_string( $pending_webhooks_option_name ),
@@ -5222,18 +7044,22 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	 * on a mismatch. Uses the committed sample event so reviewers can replay the same body.
 	 */
 	public function test_event_belongs_to_connected_account_reads_context_from_real_agentic_event() {
-		$event         = json_decode( file_get_contents( __DIR__ . '/dummy-data/agentic_customize_checkout_event.json' ) );
+		$event         = json_decode( file_get_contents( __DIR__ . '/dummy-data/agentic_customize_checkout_event.json' ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- This fixture is read from the local test tree, not a remote URL.
 		$event_account = 'acct_sample_connected'; // The `context` value in the fixture.
 		$reflection    = new ReflectionMethod( WC_Stripe_Webhook_Handler::class, 'event_belongs_to_connected_account' );
 		$reflection->setAccessible( true );
 
 		$this->assertSame( $event_account, $event->context, 'Fixture is expected to carry the account in `context`.' );
 
-		$matching = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )->setMethods( [ 'get_connected_account_id' ] )->getMock();
+		$matching = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
+			->onlyMethods( [ 'get_connected_account_id' ] )
+			->getMock();
 		$matching->method( 'get_connected_account_id' )->willReturn( $event_account );
 		$this->assertTrue( $reflection->invoke( $matching, $event ) );
 
-		$mismatched = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )->setMethods( [ 'get_connected_account_id' ] )->getMock();
+		$mismatched = $this->getMockBuilder( WC_Stripe_Webhook_Handler::class )
+			->onlyMethods( [ 'get_connected_account_id' ] )
+			->getMock();
 		$mismatched->method( 'get_connected_account_id' )->willReturn( 'acct_someone_else' );
 		$this->assertFalse( $reflection->invoke( $mismatched, $event ) );
 	}
@@ -5358,7 +7184,7 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 		);
 		$end_time = time();
 
-		$this->assertSame( 204, $status, 'A request that fails validation should be rejected with a 204.' );
+		$this->assertSame( 400, $status, 'A request that fails validation should be rejected with a 400.' );
 
 		$after = $this->snapshot_webhook_state_options();
 
@@ -5437,6 +7263,212 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 			'empty headers'                 => [ 'empty_headers' ],
 			'empty body'                    => [ 'empty_body' ],
 		];
+	}
+
+	/**
+	 * Inactive-mode deliveries share the endpoint URL but cannot validate against the active secret.
+	 *
+	 * @param string $mode            Store mode.
+	 * @param mixed  $livemode        Event mode flag.
+	 * @param int    $expected_status Expected HTTP response.
+	 * @dataProvider provide_failed_webhook_modes
+	 */
+	public function test_check_for_webhook_acknowledges_only_explicit_inactive_mode_on_validation_failure( string $mode, $livemode, int $expected_status ): void {
+		$this->configure_webhook_secrets( 'test' === $mode ? 'yes' : 'no' );
+		WC_Stripe_Webhook_State_Fixtures::delete_all_options();
+
+		$status = $this->dispatch_unsigned_webhook( $this->build_webhook_event_body( [ 'livemode' => $livemode ] ) );
+
+		$this->assertSame( $expected_status, $status );
+		$this->assertSame( 0, WC_Stripe_Webhook_State::get_last_webhook_success_at() );
+	}
+
+	/**
+	 * @return array
+	 */
+	public function provide_failed_webhook_modes(): array {
+		return [
+			'live store, live event' => [ 'live', true, 400 ],
+			'live store, test event' => [ 'live', false, 204 ],
+			'test store, test event' => [ 'test', false, 400 ],
+			'test store, live event' => [ 'test', true, 204 ],
+		];
+	}
+
+	/**
+	 * Inactive-mode events must not report failures or duplicates for the active connection.
+	 *
+	 * @param string $mode Store mode.
+	 * @dataProvider provide_live_and_test_modes
+	 */
+	public function test_check_for_webhook_preserves_state_for_inactive_mode_with_duplicate_endpoints( string $mode ): void {
+		$this->configure_webhook_secrets( 'test' === $mode ? 'yes' : 'no' );
+		WC_Stripe_Webhook_State_Fixtures::delete_all_options();
+		$this->seed_webhook_state_options();
+		$before = $this->snapshot_webhook_state_options();
+
+		$status = $this->with_duplicate_webhook_endpoints(
+			function () use ( $mode ) {
+				return $this->dispatch_unsigned_webhook( $this->build_webhook_event_body( [ 'livemode' => 'test' === $mode ] ) );
+			}
+		);
+
+		$this->assertSame( 204, $status );
+		$this->assertSame( $before, $this->snapshot_webhook_state_options() );
+	}
+
+	/**
+	 * Only the `t` and `v1` entries of the signature header take part in validation, whatever else
+	 * the header carries and whatever order its entries are in.
+	 *
+	 * @param string $header_template Header value, with `{timestamp}`, `{signature}` (signed with the store's
+	 *                                secret) and `{other_signature}` (signed with another secret) placeholders.
+	 * @param string $expected_result Expected validation result constant.
+	 * @dataProvider provide_signature_header_formats
+	 */
+	public function test_validate_request_reads_timestamp_and_v1_signatures_from_header( string $header_template, string $expected_result ): void {
+		$body = $this->build_webhook_event_body();
+
+		$this->assertSame(
+			$expected_result,
+			( new WC_Stripe_Webhook_Handler() )->validate_request(
+				[ 'STRIPE-SIGNATURE' => $this->build_signature_header( $header_template, $body ) ],
+				$body,
+				self::WEBHOOK_SECRET
+			)
+		);
+	}
+
+	/**
+	 * Data provider for {@see test_validate_request_reads_timestamp_and_v1_signatures_from_header()}.
+	 *
+	 * @return array
+	 */
+	public function provide_signature_header_formats(): array {
+		$debug_entries = self::SIGNATURE_DEBUG_ENTRIES;
+
+		return [
+			'timestamp and signature'                           => [ 't={timestamp},v1={signature}', WC_Stripe_Webhook_State::VALIDATION_SUCCEEDED ],
+			'test mode v0 entry'                                => [ 't={timestamp},v1={signature},v0={other_signature}', WC_Stripe_Webhook_State::VALIDATION_SUCCEEDED ],
+			'debug entries after the signatures'                => [ 't={timestamp},v1={signature},v0={other_signature},' . $debug_entries, WC_Stripe_Webhook_State::VALIDATION_SUCCEEDED ],
+			'debug entries without a v0 entry'                  => [ 't={timestamp},v1={signature},' . $debug_entries, WC_Stripe_Webhook_State::VALIDATION_SUCCEEDED ],
+			'debug entries before the signatures'               => [ $debug_entries . ',t={timestamp},v1={signature}', WC_Stripe_Webhook_State::VALIDATION_SUCCEEDED ],
+			'rolled secret, matching signature first'           => [ 't={timestamp},v1={signature},v1={other_signature},v0={other_signature}', WC_Stripe_Webhook_State::VALIDATION_SUCCEEDED ],
+			'rolled secret, matching signature last'            => [ 't={timestamp},v1={other_signature},v1={signature},v0={other_signature}', WC_Stripe_Webhook_State::VALIDATION_SUCCEEDED ],
+			'signature before the timestamp'                    => [ 'v1={signature},t={timestamp},v0={other_signature}', WC_Stripe_Webhook_State::VALIDATION_SUCCEEDED ],
+			'entry without a value'                             => [ 't={timestamp},v1={signature},unknown', WC_Stripe_Webhook_State::VALIDATION_SUCCEEDED ],
+			'debug entries with a signature for another secret' => [ 't={timestamp},v1={other_signature},' . $debug_entries, WC_Stripe_Webhook_State::VALIDATION_FAILED_SIGNATURE_MISMATCH ],
+			'matching signature only in a non-v1 entry'         => [ 't={timestamp},v1={other_signature},v0={signature},payload={signature}', WC_Stripe_Webhook_State::VALIDATION_FAILED_SIGNATURE_MISMATCH ],
+			'no v1 entry'                                       => [ 't={timestamp},v0={signature}', WC_Stripe_Webhook_State::VALIDATION_FAILED_SIGNATURE_INVALID ],
+			'empty v1 entry'                                    => [ 't={timestamp},v1=', WC_Stripe_Webhook_State::VALIDATION_FAILED_SIGNATURE_INVALID ],
+			'no timestamp entry'                                => [ 'v1={signature}', WC_Stripe_Webhook_State::VALIDATION_FAILED_SIGNATURE_INVALID ],
+			'non-numeric timestamp'                             => [ 't=now,v1={signature}', WC_Stripe_Webhook_State::VALIDATION_FAILED_SIGNATURE_INVALID ],
+			'asterisk as the signature'                         => [ 't={timestamp},v1=*', WC_Stripe_Webhook_State::VALIDATION_FAILED_SIGNATURE_MISMATCH ],
+			'asterisk in the signature scheme'                  => [ 't={timestamp},v*={signature}', WC_Stripe_Webhook_State::VALIDATION_FAILED_SIGNATURE_INVALID ],
+			'numeric entry whose name ends in t'                => [ 'secret=1,t={timestamp},v1={signature}', WC_Stripe_Webhook_State::VALIDATION_SUCCEEDED ],
+			'timestamp followed by other characters'            => [ 't={timestamp}abc,v1={signature}', WC_Stripe_Webhook_State::VALIDATION_FAILED_SIGNATURE_INVALID ],
+		];
+	}
+
+	/**
+	 * The timestamp is read from the `t` entry wherever it is in the header, and has to be within
+	 * five minutes of now in either direction.
+	 *
+	 * Every signature here is valid for the header's own timestamp, so a request passes only when
+	 * that exact timestamp was read, and fails on the timestamp alone.
+	 *
+	 * @param string $header_template  Header value with `{timestamp}`, `{signature}` and `{other_signature}` placeholders.
+	 * @param int    $timestamp_offset Seconds between now and the header's timestamp; negative is in the past.
+	 * @param string $expected_result  Expected validation result constant.
+	 * @dataProvider provide_signature_header_timestamps
+	 */
+	public function test_validate_request_checks_timestamp_read_from_header( string $header_template, int $timestamp_offset, string $expected_result ): void {
+		$body = $this->build_webhook_event_body();
+
+		$this->assertSame(
+			$expected_result,
+			( new WC_Stripe_Webhook_Handler() )->validate_request(
+				[ 'STRIPE-SIGNATURE' => $this->build_signature_header( $header_template, $body, $timestamp_offset ) ],
+				$body,
+				self::WEBHOOK_SECRET
+			)
+		);
+	}
+
+	/**
+	 * Data provider for {@see test_validate_request_checks_timestamp_read_from_header()}.
+	 *
+	 * @return array
+	 */
+	public function provide_signature_header_timestamps(): array {
+		$debug_entries = self::SIGNATURE_DEBUG_ENTRIES;
+		$plain         = 't={timestamp},v1={signature}';
+		$with_debug    = 't={timestamp},v1={signature},v0={other_signature},' . $debug_entries;
+		$timestamp_end = $debug_entries . ',v1={signature},t={timestamp}';
+
+		// The tolerance is five minutes. The offsets stay 15 seconds clear of it, because the clock can
+		// move on between building the header and validating it.
+		$inside_tolerance  = 5 * MINUTE_IN_SECONDS - 15;
+		$outside_tolerance = 5 * MINUTE_IN_SECONDS + 15;
+
+		return [
+			'15 seconds inside the tolerance, in the past'                    => [ $plain, -$inside_tolerance, WC_Stripe_Webhook_State::VALIDATION_SUCCEEDED ],
+			'15 seconds inside the tolerance, in the future'                  => [ $plain, $inside_tolerance, WC_Stripe_Webhook_State::VALIDATION_SUCCEEDED ],
+			'15 seconds outside the tolerance, in the past'                   => [ $plain, -$outside_tolerance, WC_Stripe_Webhook_State::VALIDATION_FAILED_TIMESTAMP_MISMATCH ],
+			'15 seconds outside the tolerance, in the future'                 => [ $plain, $outside_tolerance, WC_Stripe_Webhook_State::VALIDATION_FAILED_TIMESTAMP_MISMATCH ],
+			'15 seconds inside the tolerance, with debug entries'             => [ $with_debug, -$inside_tolerance, WC_Stripe_Webhook_State::VALIDATION_SUCCEEDED ],
+			'15 seconds outside the tolerance, with debug entries'            => [ $with_debug, -$outside_tolerance, WC_Stripe_Webhook_State::VALIDATION_FAILED_TIMESTAMP_MISMATCH ],
+			'15 seconds inside the tolerance, timestamp after other entries'  => [ $timestamp_end, -$inside_tolerance, WC_Stripe_Webhook_State::VALIDATION_SUCCEEDED ],
+			'15 seconds outside the tolerance, timestamp after other entries' => [ $timestamp_end, -$outside_tolerance, WC_Stripe_Webhook_State::VALIDATION_FAILED_TIMESTAMP_MISMATCH ],
+		];
+	}
+
+	/**
+	 * Stripe's debug entries in the signature header must not cause a valid delivery to be rejected.
+	 */
+	public function test_check_for_webhook_processes_delivery_with_debug_entries_in_signature_header(): void {
+		$this->configure_webhook_secrets();
+		WC_Stripe_Webhook_State_Fixtures::delete_all_options();
+
+		$created = time() - 30;
+		$body    = $this->build_webhook_event_body( [ 'created' => $created ] );
+
+		$status = $this->dispatch_webhook(
+			$body,
+			[
+				'USER-AGENT'       => 'Stripe/1.0 (+https://docs.stripe.com/webhooks)',
+				'CONTENT-TYPE'     => 'application/json; charset=utf-8',
+				'STRIPE-SIGNATURE' => $this->build_signature_header(
+					't={timestamp},v1={signature},v0={other_signature},' . self::SIGNATURE_DEBUG_ENTRIES,
+					$body
+				),
+			]
+		);
+
+		$this->assertSame( 200, $status );
+		$this->assertSame( $created, WC_Stripe_Webhook_State::get_last_webhook_success_at() );
+		$this->assertSame( 0, WC_Stripe_Webhook_State::get_last_webhook_failure_at() );
+	}
+
+	/**
+	 * Fills in a signature header template, with signatures computed for the header's timestamp.
+	 *
+	 * @param string $header_template  Header value with `{timestamp}`, `{signature}` and `{other_signature}` placeholders.
+	 * @param string $body             Raw request body the signatures are computed over.
+	 * @param int    $timestamp_offset Seconds to move the header's timestamp away from now; negative is in the past.
+	 * @return string
+	 */
+	private function build_signature_header( string $header_template, string $body, int $timestamp_offset = 0 ): string {
+		$timestamp = time() + $timestamp_offset;
+
+		return strtr(
+			$header_template,
+			[
+				'{timestamp}'       => (string) $timestamp,
+				'{signature}'       => hash_hmac( 'sha256', $timestamp . '.' . $body, self::WEBHOOK_SECRET ),
+				'{other_signature}' => hash_hmac( 'sha256', $timestamp . '.' . $body, 'whsec_another_secret' ),
+			]
+		);
 	}
 
 	/**
