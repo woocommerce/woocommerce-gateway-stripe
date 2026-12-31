@@ -59,12 +59,15 @@ class WC_REST_Stripe_Orders_Controller_Test extends WP_UnitTestCase {
 
 		add_filter( 'pre_http_request', $test_request, 10, 3 );
 
-		$request  = new WP_REST_Request( 'POST', self::ORDERS_REST_BASE . $endpoint );
-		$response = rest_do_request( $request );
+		$request = new WP_REST_Request( 'POST', self::ORDERS_REST_BASE . $endpoint );
+		try {
+			$response = rest_do_request( $request );
+		} finally {
+			remove_filter( 'pre_http_request', $test_request, 10 );
+		}
+
 		$this->assertEquals( 200, $response->get_status() );
 		$this->assertEquals( 'cus_new', $response->get_data()['id'] );
-
-		remove_filter( 'pre_http_request', $test_request, 10, 3 );
 	}
 
 	public function test_create_customer_with_existing_id() {
@@ -96,12 +99,15 @@ class WC_REST_Stripe_Orders_Controller_Test extends WP_UnitTestCase {
 
 		add_filter( 'pre_http_request', $test_request, 10, 3 );
 
-		$request  = new WP_REST_Request( 'POST', self::ORDERS_REST_BASE . $endpoint );
-		$response = rest_do_request( $request );
+		$request = new WP_REST_Request( 'POST', self::ORDERS_REST_BASE . $endpoint );
+		try {
+			$response = rest_do_request( $request );
+		} finally {
+			remove_filter( 'pre_http_request', $test_request, 10 );
+		}
+
 		$this->assertEquals( 200, $response->get_status() );
 		$this->assertEquals( 'cus_12345', $response->get_data()['id'] );
-
-		remove_filter( 'pre_http_request', $test_request, 10, 3 );
 	}
 
 	public function test_capture_payment_success() {
@@ -110,6 +116,8 @@ class WC_REST_Stripe_Orders_Controller_Test extends WP_UnitTestCase {
 
 		// Mock response from Stripe API.
 		$test_request = function ( $preempt, $parsed_args, $url ) {
+			$is_capture = str_ends_with( $url, '/capture' );
+
 			return [
 				'response' => 200,
 				'headers'  => [ 'Content-Type' => 'application/json' ],
@@ -117,12 +125,13 @@ class WC_REST_Stripe_Orders_Controller_Test extends WP_UnitTestCase {
 					[
 						'id'      => 'pi_12345',
 						'object'  => 'payment_intent',
-						'status'  => WC_Stripe_Intent_Status::REQUIRES_CAPTURE,
+						'status'  => $is_capture ? WC_Stripe_Intent_Status::SUCCEEDED : WC_Stripe_Intent_Status::REQUIRES_CAPTURE,
 						'charges' => [
 							'data' => [
 								[
 									'id'                  => 'ch_12345',
-									'captured'            => false,
+									'object'              => 'charge',
+									'captured'            => $is_capture,
 									'balance_transaction' => [
 										'id' => 'txn_12345',
 									],
@@ -139,14 +148,17 @@ class WC_REST_Stripe_Orders_Controller_Test extends WP_UnitTestCase {
 		$endpoint = self::ORDERS_REST_BASE . '/' . strval( $order->get_id() ) . '/capture_terminal_payment';
 		$request  = new WP_REST_Request( 'POST', $endpoint );
 		$request->set_param( 'payment_intent_id', 'pi_12345' );
-		$response = rest_do_request( $request );
+
+		try {
+			$response = rest_do_request( $request );
+		} finally {
+			remove_filter( 'pre_http_request', $test_request, 10 );
+		}
 
 		$this->assertEquals( 200, $response->get_status() );
 		$this->assertEquals( 'succeeded', $response->get_data()['status'] );
 		$this->assertEquals( 'ch_12345', $response->get_data()['id'] );
 		$this->assertEquals( 'pi_12345', WC_Stripe_Order_Helper::get_instance()->get_stripe_intent_id( $order ) );
-
-		remove_filter( 'pre_http_request', $test_request, 10, 3 );
 	}
 
 	public function test_capture_payment_missing_order() {
@@ -184,12 +196,14 @@ class WC_REST_Stripe_Orders_Controller_Test extends WP_UnitTestCase {
 		$endpoint = self::ORDERS_REST_BASE . '/' . strval( $order->get_id() ) . '/capture_terminal_payment';
 		$request  = new WP_REST_Request( 'POST', $endpoint );
 		$request->set_param( 'payment_intent_id', 'pi_12345' );
-		$response = rest_do_request( $request );
+		try {
+			$response = rest_do_request( $request );
+		} finally {
+			remove_filter( 'pre_http_request', $test_request, 10 );
+		}
 
 		$this->assertEquals( 'wc_stripe_payment_uncapturable', $response->get_data()['code'] );
 		$this->assertEquals( 409, $response->get_status() );
-
-		remove_filter( 'pre_http_request', $test_request, 10, 3 );
 	}
 
 	public function test_capture_payment_refunded_order() {
@@ -246,12 +260,64 @@ class WC_REST_Stripe_Orders_Controller_Test extends WP_UnitTestCase {
 		$endpoint = self::ORDERS_REST_BASE . '/' . strval( $order->get_id() ) . '/capture_terminal_payment';
 		$request  = new WP_REST_Request( 'POST', $endpoint );
 		$request->set_param( 'payment_intent_id', 'pi_12345' );
-		$response = rest_do_request( $request );
+		try {
+			$response = rest_do_request( $request );
+		} finally {
+			remove_filter( 'pre_http_request', $test_request, 10 );
+		}
 
 		$this->assertEquals( 'wc_stripe_capture_error', $response->get_data()['code'] );
 		$this->assertEquals( 502, $response->get_status() );
+	}
 
-		remove_filter( 'pre_http_request', $test_request, 10, 3 );
+	/**
+	 * An authorized charge has a 'succeeded' status before it is captured, so the endpoint must not
+	 * complete the order when Stripe's capture response leaves the intent awaiting capture.
+	 */
+	public function test_capture_payment_fails_when_intent_still_requires_capture() {
+		wp_set_current_user( 1 );
+		$order = WC_Helper_Order::create_order();
+
+		$test_request = function () {
+			return [
+				'response' => 200,
+				'headers'  => [ 'Content-Type' => 'application/json' ],
+				'body'     => wp_json_encode(
+					[
+						'id'      => 'pi_12345',
+						'object'  => 'payment_intent',
+						'status'  => WC_Stripe_Intent_Status::REQUIRES_CAPTURE,
+						'charges' => [
+							'data' => [
+								[
+									'id'       => 'ch_12345',
+									'object'   => 'charge',
+									'captured' => false,
+									'status'   => 'succeeded',
+								],
+							],
+						],
+					]
+				),
+			];
+		};
+		add_filter( 'pre_http_request', $test_request );
+
+		$endpoint = self::ORDERS_REST_BASE . '/' . strval( $order->get_id() ) . '/capture_terminal_payment';
+		$request  = new WP_REST_Request( 'POST', $endpoint );
+		$request->set_param( 'payment_intent_id', 'pi_12345' );
+		try {
+			$response = rest_do_request( $request );
+		} finally {
+			remove_filter( 'pre_http_request', $test_request );
+		}
+
+		$order = wc_get_order( $order->get_id() );
+
+		$this->assertSame( 502, $response->get_status() );
+		$this->assertSame( 'wc_stripe_capture_error', $response->get_data()['code'] );
+		$this->assertFalse( $order->has_status( 'completed' ) );
+		$this->assertSame( 'no', $order->get_meta( '_stripe_charge_captured' ) );
 	}
 
 	/**
@@ -262,6 +328,8 @@ class WC_REST_Stripe_Orders_Controller_Test extends WP_UnitTestCase {
 		$order = WC_Helper_Order::create_order();
 
 		$test_request = function ( $preempt, $parsed_args, $url ) use ( $metadata ) {
+			$is_capture = str_ends_with( $url, '/capture' );
+
 			return [
 				'response' => 200,
 				'headers'  => [ 'Content-Type' => 'application/json' ],
@@ -269,13 +337,14 @@ class WC_REST_Stripe_Orders_Controller_Test extends WP_UnitTestCase {
 					[
 						'id'       => 'pi_12345',
 						'object'   => 'payment_intent',
-						'status'   => WC_Stripe_Intent_Status::REQUIRES_CAPTURE,
+						'status'   => $is_capture ? WC_Stripe_Intent_Status::SUCCEEDED : WC_Stripe_Intent_Status::REQUIRES_CAPTURE,
 						'metadata' => $metadata,
 						'charges'  => [
 							'data' => [
 								[
 									'id'                  => 'ch_12345',
-									'captured'            => false,
+									'object'              => 'charge',
+									'captured'            => $is_capture,
 									'balance_transaction' => [
 										'id' => 'txn_12345',
 									],
@@ -292,13 +361,15 @@ class WC_REST_Stripe_Orders_Controller_Test extends WP_UnitTestCase {
 		$endpoint = self::ORDERS_REST_BASE . '/' . strval( $order->get_id() ) . '/capture_terminal_payment';
 		$request  = new WP_REST_Request( 'POST', $endpoint );
 		$request->set_param( 'payment_intent_id', 'pi_12345' );
-		$response = rest_do_request( $request );
+		try {
+			$response = rest_do_request( $request );
+		} finally {
+			remove_filter( 'pre_http_request', $test_request, 10 );
+		}
 
 		$this->assertEquals( 200, $response->get_status() );
 
 		$result = WC_Stripe_Order_Helper::get_instance()->get_stripe_ipp_channel( $order );
-
-		remove_filter( 'pre_http_request', $test_request, 10, 3 );
 
 		$this->assertSame( $expected, $result );
 	}
@@ -362,7 +433,11 @@ class WC_REST_Stripe_Orders_Controller_Test extends WP_UnitTestCase {
 		$endpoint = self::ORDERS_REST_BASE . '/' . strval( $order->get_id() ) . '/capture_terminal_payment';
 		$request  = new WP_REST_Request( 'POST', $endpoint );
 		$request->set_param( 'payment_intent_id', 'pi_12345' );
-		$response = rest_do_request( $request );
+		try {
+			$response = rest_do_request( $request );
+		} finally {
+			remove_filter( 'pre_http_request', $test_request, 10 );
+		}
 
 		$this->assertEquals( 'wc_stripe_capture_error_amount_too_small', $response->get_data()['code'] );
 		$this->assertEquals( 400, $response->get_status() );
@@ -371,8 +446,6 @@ class WC_REST_Stripe_Orders_Controller_Test extends WP_UnitTestCase {
 		$error_data = json_decode( $response->get_data()['message'], true );
 		$this->assertEquals( 50, $error_data['minimum_amount'] );
 		$this->assertEquals( 'USD', $error_data['minimum_amount_currency'] );
-
-		remove_filter( 'pre_http_request', $test_request, 10, 3 );
 	}
 
 	/**
@@ -398,12 +471,14 @@ class WC_REST_Stripe_Orders_Controller_Test extends WP_UnitTestCase {
 		$endpoint = self::ORDERS_REST_BASE . '/' . strval( $order->get_id() ) . '/capture_terminal_payment';
 		$request  = new WP_REST_Request( 'POST', $endpoint );
 		$request->set_param( 'payment_intent_id', '../coupons/STAFF-90-OFF#' );
-		$response = rest_do_request( $request );
+		try {
+			$response = rest_do_request( $request );
+		} finally {
+			remove_filter( 'pre_http_request', $test_request, 10 );
+		}
 
 		$this->assertEquals( 400, $response->get_status() );
 		$this->assertEquals( 'rest_invalid_param', $response->get_data()['code'] );
 		$this->assertSame( 0, $request_count );
-
-		remove_filter( 'pre_http_request', $test_request, 10, 3 );
 	}
 }
