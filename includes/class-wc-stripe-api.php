@@ -59,14 +59,15 @@ class WC_Stripe_API {
 	 * @since x.x.x
 	 *
 	 * @param callable $callback Code whose Stripe requests may be resent.
-	 * @param int      $deadline Unix timestamp every resend must be able to finish by. 0 means no limit.
+	 * @param int      $deadline Unix timestamp every resend must be able to finish by. 0 means no limit. A nested
+	 *                           call cannot extend the deadline of the call around it.
 	 * @return mixed The callback's return value.
 	 */
 	public static function with_inconclusive_request_resend( callable $callback, int $deadline = 0 ) {
 		$previous_resend                    = self::$resend_inconclusive_requests;
 		$previous_deadline                  = self::$resend_deadline;
 		self::$resend_inconclusive_requests = true;
-		self::$resend_deadline              = $deadline;
+		self::$resend_deadline              = $previous_deadline > 0 && ( 0 === $deadline || $previous_deadline < $deadline ) ? $previous_deadline : $deadline;
 
 		try {
 			return $callback();
@@ -286,13 +287,16 @@ class WC_Stripe_API {
 			return true;
 		}
 
-		if ( ! WC_Stripe_API_Outage_Status::is_outage_response( $response ) ) {
+		// Proxies also use codes Stripe does not, such as 520.
+		$code = (int) wp_remote_retrieve_response_code( $response );
+		if ( 500 > $code || 599 < $code ) {
 			return false;
 		}
 
+		// A proxy can answer with an "error" string of its own; Stripe's error is an object with a type.
 		$decoded = json_decode( $body );
 
-		return ! ( is_object( $decoded ) && isset( $decoded->error ) );
+		return ! is_object( $decoded ) || ! is_object( $decoded->error ?? null ) || empty( $decoded->error->type );
 	}
 
 	/**
@@ -399,13 +403,31 @@ class WC_Stripe_API {
 
 		// The identical body and idempotency key make Stripe return the first request's outcome if it ran.
 		if ( self::$resend_inconclusive_requests && 'POST' === $method && $idempotency_key && self::is_resendable_response( $response ) && self::has_time_for_resend() ) {
-			WC_Stripe_Logger::info( "Stripe API request {$method} {$api} ended without a known outcome; sending it once more with the same idempotency key." );
+			WC_Stripe_Logger::info(
+				"Stripe API request {$method} {$api} ended without a known outcome; sending it once more with the same idempotency key.",
+				[
+					'idempotency_key' => $idempotency_key,
+					'http_status'     => wp_remote_retrieve_response_code( $response ),
+					'error_message'   => is_wp_error( $response ) ? $response->get_error_message() : '',
+				]
+			);
 			$response = wp_remote_post( self::ENDPOINT . $api, $request_args );
 
 			// Stripe is still working on the first request, so its outcome is still unknown. Returning
 			// this as an ordinary error would let the caller retry with a new key and do the work twice.
 			$resent_error = json_decode( (string) wp_remote_retrieve_body( $response ) );
 			if ( 409 === (int) wp_remote_retrieve_response_code( $response ) && 'idempotency_key_in_use' === ( $resent_error->error->code ?? '' ) ) {
+				self::log_error_response(
+					$response,
+					$api,
+					$method,
+					[
+						'stripe_api_key'  => $masked_secret_key,
+						'request'         => $request,
+						'idempotency_key' => $idempotency_key,
+					]
+				);
+
 				throw new WC_Stripe_Inconclusive_Request_Exception(
 					print_r( $response, true ), // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 					__( 'The Stripe API is still processing this request. Please try again in a few minutes.', 'woocommerce-gateway-stripe' ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
@@ -415,8 +437,13 @@ class WC_Stripe_API {
 
 		$response_headers = wp_remote_retrieve_headers( $response );
 
-		if ( WC_Stripe_API_Outage_Status::is_outage_response( $response ) ) {
-			WC_Stripe_API_Outage_Status::record_outage();
+		$is_outage = WC_Stripe_API_Outage_Status::is_outage_response( $response );
+
+		// A 5xx from a proxy leaves the outcome unknown too, but only Stripe's own codes count as a Stripe outage.
+		if ( $is_outage || ( ! empty( wp_remote_retrieve_body( $response ) ) && self::is_resendable_response( $response ) ) ) {
+			if ( $is_outage ) {
+				WC_Stripe_API_Outage_Status::record_outage();
+			}
 
 			$error_data = [
 				'stripe_api_key'  => $masked_secret_key,

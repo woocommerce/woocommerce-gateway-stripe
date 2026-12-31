@@ -1667,6 +1667,58 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Tests that a nested call keeps the earliest deadline, and that the outer deadline is restored after it.
+	 *
+	 * @dataProvider provide_nested_deadlines
+	 *
+	 * @param int $outer_seconds  Seconds until the outer deadline, or 0 for none.
+	 * @param int $inner_seconds  Seconds until the inner deadline, or 0 for none.
+	 * @param int $expected_sends How many times the nested request should be sent.
+	 */
+	public function test_nested_resend_keeps_the_earliest_deadline( $outer_seconds, $inner_seconds, $expected_sends ) {
+		$sends    = 0;
+		$callback = function () use ( &$sends ) {
+			++$sends;
+
+			return new \WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' );
+		};
+		add_filter( 'pre_http_request', $callback );
+
+		try {
+			$this->expectException( WC_Stripe_Inconclusive_Request_Exception::class );
+			WC_Stripe_API::with_inconclusive_request_resend(
+				function () use ( $inner_seconds ) {
+					return WC_Stripe_API::with_inconclusive_request_resend(
+						function () {
+							return WC_Stripe_API::request( [ 'amount' => 100 ], 'payment_intents' );
+						},
+						$inner_seconds ? time() + $inner_seconds : 0
+					);
+				},
+				$outer_seconds ? time() + $outer_seconds : 0
+			);
+		} finally {
+			remove_filter( 'pre_http_request', $callback );
+			$this->assertSame( $expected_sends, $sends );
+		}
+	}
+
+	/**
+	 * Provides nested deadlines; the timeout leaves no room for a resend when 60 seconds are left.
+	 *
+	 * @return array<string, array{int, int, int}>
+	 */
+	public function provide_nested_deadlines(): array {
+		return [
+			'inner has no deadline'      => [ 60, 0, 1 ],
+			'inner deadline is later'    => [ 60, 600, 1 ],
+			'inner deadline is earlier'  => [ 600, 60, 1 ],
+			'both leave room'            => [ 600, 500, 2 ],
+			'only the inner has a limit' => [ 0, 60, 1 ],
+		];
+	}
+
+	/**
 	 * Provides deadlines with and without room for a resend.
 	 *
 	 * @return array<string, array{int, int}>
@@ -1719,6 +1771,16 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 					'body'     => '',
 				],
 			],
+			'proxy-only 5xx'  => [
+				[
+					'response' => [
+						'code'    => 520,
+						'message' => 'Web Server Returned an Unknown Error',
+					],
+					'headers'  => [],
+					'body'     => '<html><body>520</body></html>',
+				],
+			],
 		];
 	}
 
@@ -1739,6 +1801,17 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 				],
 				'headers'  => [],
 				'body'     => '<html><body>502 Bad Gateway</body></html>',
+			],
+		];
+
+		$responses['5xx from a gateway with its own JSON error'] = [
+			[
+				'response' => [
+					'code'    => 502,
+					'message' => 'Bad Gateway',
+				],
+				'headers'  => [],
+				'body'     => '{"error":"Bad Gateway"}',
 			],
 		];
 
