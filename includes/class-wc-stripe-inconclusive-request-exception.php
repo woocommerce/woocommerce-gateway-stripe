@@ -4,13 +4,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 /**
- * Thrown when a Stripe request may or may not have been processed.
+ * Thrown when we don't know whether Stripe carried out a request.
  *
- * The connection failed, Stripe answered with an outage status (5xx), or the response body was
- * empty. Stripe may have carried out the request, so a caller that retries must resend the same
- * idempotency key, or it risks doing the work twice (for example charging a card twice).
- *
- * It extends WC_Stripe_Exception so every existing catch block keeps handling it.
+ * Retry only with the same idempotency key, or the work may be done twice.
  *
  * @since x.x.x
  */
