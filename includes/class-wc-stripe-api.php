@@ -33,34 +33,28 @@ class WC_Stripe_API {
 	public const REQUEST_TIMEOUT = 70;
 
 	/**
-	 * Whether a POST request whose outcome is unknown is sent once more, set by with_inconclusive_request_resend().
+	 * Whether to send a POST again when its result is unknown.
 	 *
 	 * @var bool
 	 */
 	private static $resend_inconclusive_requests = false;
 
 	/**
-	 * Unix timestamp a resend must be able to finish by, set by with_inconclusive_request_resend(). 0 means no limit.
+	 * Unix timestamp by which a resend must finish. 0 means no limit.
 	 *
 	 * @var int
 	 */
 	private static $resend_deadline = 0;
 
 	/**
-	 * Runs the callback with inconclusive POST requests sent once more, with the same idempotency key.
+	 * Runs the callback, and sends a POST once more when its result is unknown.
 	 *
-	 * A request that times out, gets an empty body, or gets a 5xx that Stripe's API did not write may
-	 * still have been carried out by Stripe. Sending the identical request with the same idempotency
-	 * key makes Stripe return the stored outcome, or run it for the first time, so it is never carried
-	 * out twice. A 5xx carrying a Stripe error body is not resent: Stripe stores that answer under the
-	 * key and would only return it again. A resend can take up to another REQUEST_TIMEOUT, so with a
-	 * deadline it is sent only when it can finish by then; otherwise the request stays inconclusive.
+	 * The resend uses the same idempotency key, so Stripe never does the work twice.
 	 *
 	 * @since x.x.x
 	 *
 	 * @param callable $callback Code whose Stripe requests may be resent.
-	 * @param int      $deadline Unix timestamp every resend must be able to finish by. 0 means no limit. A nested
-	 *                           call cannot extend the deadline of the call around it.
+	 * @param int      $deadline Unix timestamp by which a resend must finish. 0 means no limit.
 	 * @return mixed The callback's return value.
 	 */
 	public static function with_inconclusive_request_resend( callable $callback, int $deadline = 0 ) {
@@ -78,7 +72,7 @@ class WC_Stripe_API {
 	}
 
 	/**
-	 * Whether a resend started now could finish by the deadline set by with_inconclusive_request_resend().
+	 * Whether there is time left for a resend.
 	 *
 	 * @return bool
 	 * @phpstan-impure Checks the current time.
@@ -268,11 +262,9 @@ class WC_Stripe_API {
 	}
 
 	/**
-	 * Whether resending an inconclusive response with the same idempotency key can learn its outcome.
+	 * Whether a resend can tell us the result of the first request.
 	 *
-	 * Stripe stores the answer to a keyed request, 5xx included, and replays it for the same key.
-	 * A 5xx with a Stripe error body is such a stored answer, so only a transport failure, an empty
-	 * body or a 5xx from in front of the API (with no Stripe error body) is worth resending.
+	 * A 5xx with a Stripe error body is final: Stripe returns the same answer for the same key.
 	 *
 	 * @param array|WP_Error $response The raw response.
 	 * @return bool
@@ -293,7 +285,7 @@ class WC_Stripe_API {
 			return false;
 		}
 
-		// A proxy can answer with an "error" string of its own; Stripe's error is an object with a type.
+		// Only a Stripe error is an object with a type.
 		$decoded = json_decode( $body );
 
 		return ! is_object( $decoded ) || ! is_object( $decoded->error ?? null ) || empty( $decoded->error->type );
@@ -401,7 +393,7 @@ class WC_Stripe_API {
 		];
 		$response     = wp_remote_post( self::ENDPOINT . $api, $request_args );
 
-		// The identical body and idempotency key make Stripe return the first request's outcome if it ran.
+		// With the same key, Stripe returns the first result if it has one.
 		if ( self::$resend_inconclusive_requests && 'POST' === $method && $idempotency_key && self::is_resendable_response( $response ) && self::has_time_for_resend() ) {
 			WC_Stripe_Logger::info(
 				"Stripe API request {$method} {$api} ended without a known outcome; sending it once more with the same idempotency key.",
@@ -415,12 +407,10 @@ class WC_Stripe_API {
 			);
 			$response = wp_remote_post( self::ENDPOINT . $api, $request_args );
 
-			// Stripe is still working on the first request, or refused the resend (API key or rate limit) before
-			// looking up its idempotency key, so the outcome is still unknown. Returning this as an ordinary
-			// error would let the caller retry with a new key and do the work twice.
+			// These answers do not say what happened to the first request.
 			$resent_status = (int) wp_remote_retrieve_response_code( $response );
 			$resent_error  = json_decode( (string) wp_remote_retrieve_body( $response ) );
-			if ( in_array( $resent_status, [ 401, 403, 429 ], true ) || ( 409 === $resent_status && 'idempotency_key_in_use' === ( $resent_error->error->code ?? '' ) ) ) {
+			if ( in_array( $resent_status, [ 401, 403, 429 ], true ) || 'idempotency_error' === ( $resent_error->error->type ?? '' ) || 'idempotency_key_in_use' === ( $resent_error->error->code ?? '' ) ) {
 				// Stripe answered, so it is not down.
 				WC_Stripe_API_Outage_Status::record_success();
 				self::log_error_response(
@@ -445,7 +435,7 @@ class WC_Stripe_API {
 
 		$is_outage = WC_Stripe_API_Outage_Status::is_outage_response( $response );
 
-		// A 5xx from a proxy leaves the outcome unknown too, but only Stripe's own codes count as a Stripe outage.
+		// A proxy 5xx is unknown too, but it is not a Stripe outage.
 		if ( $is_outage || ( ! empty( wp_remote_retrieve_body( $response ) ) && self::is_resendable_response( $response ) ) ) {
 			if ( $is_outage ) {
 				WC_Stripe_API_Outage_Status::record_outage();
@@ -459,7 +449,7 @@ class WC_Stripe_API {
 			self::log_error_response( $response, $api, $method, $error_data );
 
 			throw new WC_Stripe_Inconclusive_Request_Exception(
-				// Some callers log or show this message, so keep a proxy's error page out of it.
+				// Callers may show this message, so leave out a proxy's error page.
 				$is_outage ? print_r( $response, true ) : sprintf( 'Stripe API request %1$s %2$s returned HTTP %3$d.', $method, $api, wp_remote_retrieve_response_code( $response ) ), // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 				__( 'The Stripe API is temporarily unavailable. Please try again in a few minutes.', 'woocommerce-gateway-stripe' ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 			);

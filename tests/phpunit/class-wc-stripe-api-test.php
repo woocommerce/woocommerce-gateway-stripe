@@ -1513,7 +1513,7 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 	 *
 	 * @param array|\WP_Error $response The mocked HTTP response.
 	 */
-	public function test_request_throws_inconclusive_exception_when_the_outcome_is_unknown( $response ) {
+	public function test_request_throws_inconclusive_exception_when_the_outcome_is_unknown( $response ): void {
 		$filter = $this->return_response( $response );
 		add_filter( 'pre_http_request', $filter );
 
@@ -1533,7 +1533,7 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 	 *
 	 * @param array|\WP_Error $response The first HTTP response.
 	 */
-	public function test_request_resends_an_inconclusive_post_once_with_the_same_key( $response ) {
+	public function test_request_resends_an_inconclusive_post_once_with_the_same_key( $response ): void {
 		$sent     = [];
 		$callback = function ( $preempt, $args ) use ( &$sent, $response ) {
 			$sent[] = $args;
@@ -1575,7 +1575,7 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 	 * @param int    $code The HTTP status code of the second answer.
 	 * @param string $body The body of the second answer.
 	 */
-	public function test_request_reports_a_resend_answered_without_an_outcome_as_inconclusive( int $code, string $body ) {
+	public function test_request_reports_a_resend_answered_without_an_outcome_as_inconclusive( int $code, string $body ): void {
 		$sends    = 0;
 		$callback = function () use ( &$sends, $code, $body ) {
 			++$sends;
@@ -1620,7 +1620,7 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 	/**
 	 * Tests that a proxy's error page stays out of the exception message, which some callers log or show.
 	 */
-	public function test_request_keeps_a_proxy_error_page_out_of_the_exception_message() {
+	public function test_request_keeps_a_proxy_error_page_out_of_the_exception_message(): void {
 		$filter = $this->return_response(
 			[
 				'response' => [
@@ -1650,6 +1650,7 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 	public function provide_resend_answers_without_an_outcome(): array {
 		return [
 			'first request still running' => [ 409, '{"error":{"type":"idempotency_error","code":"idempotency_key_in_use","message":"There is currently another in-progress request using this Stripe-Idempotency-Key."}}' ],
+			'request changed on resend'   => [ 400, '{"error":{"type":"idempotency_error","message":"Keys for idempotent requests can only be used with the same parameters they were first used with."}}' ],
 			'rate limited'                => [ 429, '{"error":{"type":"invalid_request_error","code":"rate_limit","message":"Too many requests."}}' ],
 			'key revoked'                 => [ 401, '{"error":{"type":"invalid_request_error","message":"Invalid API Key provided."}}' ],
 			'key lost its permission'     => [ 403, '{"error":{"type":"invalid_request_error","message":"The provided key does not have access."}}' ],
@@ -1659,7 +1660,7 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 	/**
 	 * Tests that personal details in the first attempt's error are redacted when the resend is logged.
 	 */
-	public function test_request_redacts_the_first_error_when_logging_a_resend() {
+	public function test_request_redacts_the_first_error_when_logging_a_resend(): void {
 		$sends    = 0;
 		$callback = function () use ( &$sends ) {
 			++$sends;
@@ -1712,7 +1713,7 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 	 * @param string $method         The HTTP method.
 	 * @param int    $expected_sends How many times the request should be sent.
 	 */
-	public function test_request_resend_limits( $opt_in, $method, $expected_sends ) {
+	public function test_request_resend_limits( bool $opt_in, string $method, int $expected_sends ): void {
 		$sends    = 0;
 		$callback = function () use ( &$sends ) {
 			++$sends;
@@ -1742,7 +1743,7 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 	 * @param int $seconds_left   Seconds from now until the deadline.
 	 * @param int $expected_sends How many times the request should be sent.
 	 */
-	public function test_request_resends_only_before_the_deadline( $seconds_left, $expected_sends ) {
+	public function test_request_resends_only_before_the_deadline( int $seconds_left, int $expected_sends ): void {
 		$sends    = 0;
 		$callback = function () use ( &$sends ) {
 			++$sends;
@@ -1774,7 +1775,7 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 	 * @param int $inner_seconds  Seconds until the inner deadline, or 0 for none.
 	 * @param int $expected_sends How many times the nested request should be sent.
 	 */
-	public function test_nested_resend_keeps_the_earliest_deadline( $outer_seconds, $inner_seconds, $expected_sends ) {
+	public function test_nested_resend_keeps_the_earliest_deadline( int $outer_seconds, int $inner_seconds, int $expected_sends ): void {
 		$sends    = 0;
 		$callback = function () use ( &$sends ) {
 			++$sends;
@@ -1921,7 +1922,7 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 	 * Tests that a 5xx carrying a Stripe error body is not resent: Stripe stores that answer under the
 	 * idempotency key and would return it again. It is still reported as inconclusive.
 	 */
-	public function test_request_does_not_resend_a_5xx_that_stripe_stored() {
+	public function test_request_does_not_resend_a_5xx_that_stripe_stored(): void {
 		$sends    = 0;
 		$callback = function () use ( &$sends ) {
 			++$sends;
