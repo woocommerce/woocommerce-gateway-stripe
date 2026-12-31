@@ -245,7 +245,7 @@ class WC_Stripe_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	/**
 	 * Tests that the intent ID is still saved to the order when the mandate charge lookup fails.
 	 */
-	public function test_save_intent_to_order_keeps_the_intent_when_the_mandate_lookup_fails() {
+	public function test_save_intent_to_order_keeps_the_intent_when_the_mandate_lookup_fails(): void {
 		$order    = WC_Helper_Order::create_order();
 		$intent   = (object) [
 			'id'            => 'pi_123abc',
@@ -1633,8 +1633,7 @@ class WC_Stripe_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		array $payment_method,
 		bool $expected
 	): void {
-		// Set the source after the first save. Set before it, the value was replaced by a stale
-		// source from an earlier test whenever this subscription got a reused ID.
+		// Set after the first save, or a reused subscription ID can bring back an old source.
 		$subscription = new \WC_Subscription();
 		$subscription->save();
 		$subscription->update_meta_data( '_stripe_source_id', $payment_method['id'] ?? '' );

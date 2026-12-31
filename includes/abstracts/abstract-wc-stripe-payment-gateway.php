@@ -2058,7 +2058,7 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 			// TODO: Refactor and add mandate ID support for other payment methods, if necessary.
 			// The mandate ID is not available for the intent object, so we need to fetch the charge.
 			// Mandate ID is necessary for renewal payments for certain payment methods and Indian cards.
-			// The intent id is kept when this lookup fails; the intent itself is already confirmed.
+			// The payment is confirmed, so keep its ID even if this lookup fails.
 			try {
 				$charge = $this->get_latest_charge_from_intent( $intent );
 			} catch ( WC_Stripe_Exception $charge_exception ) {

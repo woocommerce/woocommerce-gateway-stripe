@@ -1420,9 +1420,9 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Tests that a SEPA renewal whose response decodes to a list is rejected instead of being recorded as a charge.
+	 * Tests that a SEPA response that is a list is not recorded as a charge.
 	 */
-	public function test_renewal_rejects_list_shaped_sepa_response() {
+	public function test_renewal_rejects_list_shaped_sepa_response(): void {
 		$renewal_order          = WC_Helper_Order::create_order();
 		$processed_charge_count = 0;
 		$caught                 = null;
@@ -1487,14 +1487,13 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Tests that a succeeded intent whose charge is missing or cannot be read stops the renewal, leaves a
-	 * note linking the payment, does not report a failed payment, and does not log the intent itself.
+	 * Tests that a paid renewal with no readable charge gets a note and is not reported as failed.
 	 *
 	 * @dataProvider provide_succeeded_intents_without_a_readable_charge
 	 *
 	 * @param string|null $latest_charge The intent's latest_charge, or null for none.
 	 */
-	public function test_renewal_stops_when_succeeded_intent_has_no_charge( $latest_charge ) {
+	public function test_renewal_stops_when_succeeded_intent_has_no_charge( ?string $latest_charge ): void {
 		$renewal_order          = WC_Helper_Order::create_order();
 		$processed_charge_count = 0;
 		$error_hook_count       = 0;
@@ -1622,7 +1621,7 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 	/**
 	 * Tests that a response object that is not a Stripe Charge is never passed to process_response().
 	 */
-	public function test_renewal_rejects_non_charge_object_response() {
+	public function test_renewal_rejects_non_charge_object_response(): void {
 		$renewal_order          = WC_Helper_Order::create_order();
 		$processed_charge_count = 0;
 
@@ -1863,15 +1862,14 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Tests that an authentication-required renewal still fails the order and asks for authentication when its charge cannot
-	 * be read, without clearing a transaction id the order already has.
+	 * Tests that the customer is still asked to authenticate when the charge cannot be read.
 	 *
 	 * @dataProvider provide_authentication_required_responses_without_a_readable_charge
 	 *
 	 * @param mixed $latest_charge           The intent's latest_charge value.
 	 * @param array $charge_lookup_responses Responses returned, in order, for charge lookups.
 	 */
-	public function test_renewal_authorization_required_without_a_readable_charge( $latest_charge, $charge_lookup_responses ) {
+	public function test_renewal_authorization_required_without_a_readable_charge( $latest_charge, array $charge_lookup_responses ): void {
 		$payments_intents_api_endpoint = 'https://api.stripe.com/v1/payment_intents';
 		$charges_api_base              = 'https://api.stripe.com/v1/charges/';
 		$renewal_order                 = WC_Helper_Order::create_order();
@@ -1985,9 +1983,9 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Tests that a repeated attempt after an authentication-required renewal with no readable charge still fails the order with a charge-less note.
+	 * Tests that a repeated attempt still asks for authentication when the charge cannot be read.
 	 */
-	public function test_renewal_repeated_attempt_after_authentication_required_without_charge() {
+	public function test_renewal_repeated_attempt_after_authentication_required_without_charge(): void {
 		$renewal_order    = WC_Helper_Order::create_order();
 		$intent_url       = 'https://api.stripe.com/v1/payment_intents/pi_123abc';
 		$confirm_requests = 0;
@@ -2045,10 +2043,9 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Tests that the renewal charge lookup runs a class's own get_latest_charge_from_intent(), and
-	 * otherwise uses the main gateway's.
+	 * Tests that the charge lookup uses the class's own method, or else the main gateway's.
 	 */
-	public function test_renewal_charge_lookup_keeps_a_class_override() {
+	public function test_renewal_charge_lookup_keeps_a_class_override(): void {
 		$intent = (object) [
 			'object'  => 'payment_intent',
 			'charges' => (object) [

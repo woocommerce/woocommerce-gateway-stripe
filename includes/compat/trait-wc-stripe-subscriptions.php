@@ -928,8 +928,7 @@ trait WC_Stripe_Subscriptions_Trait {
 				try {
 					$latest_charge = $this->resolve_stripe_charge_object( $this->get_latest_charge_for_subscription_renewal( $response ) );
 				} catch ( WC_Stripe_Exception $charge_exception ) {
-					// The payment may well have gone through. Treat it as unreadable so the merchant gets
-					// the note below, rather than only a log line.
+					// The payment may have gone through, so leave the note below.
 					WC_Stripe_Logger::error( "Stripe: the charge lookup for subscription renewal order {$order_id} failed: " . $charge_exception->getLocalizedMessage() );
 					$latest_charge = null;
 				}
@@ -946,13 +945,10 @@ trait WC_Stripe_Subscriptions_Trait {
 
 				$charge_response = $latest_charge ?? $response;
 
-				// process_response() would reject a PaymentIntent anyway, with an error that does
-				// not say what happened. Stop here and leave the merchant a note they can act on.
-				// Stripe reported success, so this is not a failed payment: the error hook is not fired,
-				// and the saved intent lets a later webhook record the payment.
+				// Stripe reported success, so do not fail the order. A later webhook can record the payment.
 				if ( ! $this->is_stripe_charge_object( $charge_response ) ) {
 					$renewal_order->add_order_note( $this->get_renewal_without_charge_note( $response ) );
-					// Identify the response without logging it: an intent carries its client secret and billing details.
+					// Do not log the full response: it holds private data.
 					WC_Stripe_Logger::error(
 						sprintf( 'Stripe: the renewal response %s for order %d did not contain a readable charge.', $this->describe_stripe_response_for_log( $response ), $order_id )
 					);
@@ -1082,9 +1078,9 @@ trait WC_Stripe_Subscriptions_Trait {
 
 			// process_response() expects a charge; a JSON list decodes to an array.
 			if ( ! is_object( $response ) || ( empty( $response->error ) && ! $this->is_stripe_charge_object( $response ) ) ) {
-				// The failure handler only changes the status, so say why the renewal failed.
+				// Tell the merchant why the renewal failed.
 				$renewal_order->add_order_note( __( 'Stripe: the renewal payment failed because Stripe did not return a charge. Check the customer\'s payments in the Stripe dashboard before retrying.', 'woocommerce-gateway-stripe' ) );
-				// Identify the response without logging it: it can carry customer and billing details.
+				// Do not log the full response: it holds private data.
 				throw new WC_Stripe_Exception(
 					sprintf( 'The Stripe SEPA renewal response %s for order %d was not a charge.', $this->describe_stripe_response_for_log( $response ), $renewal_order->get_id() ), // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 					__( 'The Stripe renewal response did not contain a charge.', 'woocommerce-gateway-stripe' ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
@@ -1113,10 +1109,7 @@ trait WC_Stripe_Subscriptions_Trait {
 	/**
 	 * Returns the latest charge of a renewal intent.
 	 *
-	 * Gateway classes, and payment method subclasses that define their own lookup, keep using
-	 * it, so an override still runs. Other UPE payment method classes only reach the main
-	 * gateway's lookup through __call() forwarding, so name that gateway here instead of
-	 * relying on the forwarding.
+	 * Uses the class's own lookup if it has one, or else the main gateway's.
 	 *
 	 * @since x.x.x
 	 *
@@ -1183,9 +1176,6 @@ trait WC_Stripe_Subscriptions_Trait {
 
 	/**
 	 * Returns the value when it is a Stripe Charge object, or null.
-	 *
-	 * The lookup in get_latest_charge_from_intent() already fetches a charge known only by ID, so
-	 * this only filters out PaymentIntents, error objects, and empty values.
 	 *
 	 * @since x.x.x
 	 *
@@ -1900,7 +1890,7 @@ trait WC_Stripe_Subscriptions_Trait {
 	/**
 	 * Returns the charge id of an intent that requires authentication, or an empty string.
 	 *
-	 * The customer must still be asked to authenticate when the charge cannot be read.
+	 * A failed lookup must not stop the customer from being asked to authenticate.
 	 *
 	 * @since x.x.x
 	 *
