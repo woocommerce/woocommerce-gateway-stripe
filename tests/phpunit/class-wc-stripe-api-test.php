@@ -1985,21 +1985,123 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 			],
 		];
 
+		return array_merge( $responses, $this->provide_unreadable_responses() );
+	}
+
+	/**
+	 * Provides answers that are not a JSON object, so they did not come from Stripe or were cut off.
+	 *
+	 * @return array<string, array{array}>
+	 */
+	public function provide_unreadable_responses(): array {
+		$responses = [];
+		foreach (
+			[
+				'HTML page with a 200' => [ 200, '<html><body>Please wait</body></html>' ],
+				'cut-off JSON'         => [ 200, '{"id":"pi_123","object":"paym' ],
+				'HTML page with a 403' => [ 403, '<html><body>Blocked</body></html>' ],
+			] as $name => [ $code, $body ]
+		) {
+			$responses[ $name ] = [
+				[
+					'response' => [
+						'code'    => $code,
+						'message' => '',
+					],
+					'headers'  => [],
+					'body'     => $body,
+				],
+			];
+		}
+
 		return $responses;
+	}
+
+	/**
+	 * Tests that an unreadable answer to the resend is reported as unknown, and that callers that did not
+	 * ask for a resend still get the decoded body.
+	 *
+	 * @dataProvider provide_unreadable_responses
+	 *
+	 * @param array $response The mocked HTTP response.
+	 */
+	public function test_unreadable_answer_is_unknown_only_inside_a_resend( array $response ): void {
+		$sends    = 0;
+		$callback = function () use ( &$sends, $response ) {
+			++$sends;
+
+			return $response;
+		};
+		$request  = function () {
+			return WC_Stripe_API::request( [ 'amount' => 100 ], 'payment_intents' );
+		};
+		$caught   = null;
+		add_filter( 'pre_http_request', $callback );
+
+		try {
+			$this->assertNull( $request() );
+			$this->assertSame( 1, $sends );
+			WC_Stripe_API::with_inconclusive_request_resend( $request );
+		} catch ( WC_Stripe_Exception $e ) {
+			$caught = $e;
+		} finally {
+			remove_filter( 'pre_http_request', $callback );
+		}
+
+		$this->assertInstanceOf( WC_Stripe_Inconclusive_Request_Exception::class, $caught );
+		$this->assertSame( 3, $sends );
+	}
+
+	/**
+	 * Tests that a card decline after a timeout is a final answer.
+	 */
+	public function test_card_decline_after_a_resend_is_returned(): void {
+		$sends    = 0;
+		$callback = function () use ( &$sends ) {
+			++$sends;
+
+			return 1 === $sends ? new \WP_Error( 'http_request_failed', 'Operation timed out' ) : [
+				'response' => [
+					'code'    => 402,
+					'message' => 'Payment Required',
+				],
+				'headers'  => [],
+				'body'     => '{"error":{"type":"card_error","code":"card_declined"}}',
+			];
+		};
+		add_filter( 'pre_http_request', $callback );
+
+		try {
+			$result = WC_Stripe_API::with_inconclusive_request_resend(
+				function () {
+					return WC_Stripe_API::request( [ 'amount' => 100 ], 'payment_intents' );
+				}
+			);
+		} finally {
+			remove_filter( 'pre_http_request', $callback );
+		}
+
+		$this->assertSame( 'card_declined', $result->error->code );
+		$this->assertSame( 2, $sends );
 	}
 
 	/**
 	 * Tests that a 5xx carrying a Stripe error body is not resent: Stripe stores that answer under the
 	 * idempotency key and would return it again. It is still reported as inconclusive.
+	 *
+	 * @testWith [500]
+	 *           [520]
+	 *
+	 * @param int $code The HTTP status code.
 	 */
-	public function test_request_does_not_resend_a_5xx_that_stripe_stored(): void {
+	public function test_request_does_not_resend_a_5xx_that_stripe_stored( int $code ): void {
 		$sends    = 0;
-		$callback = function () use ( &$sends ) {
+		$callback = function () use ( &$sends, $code ) {
 			++$sends;
 
 			return [
 				'response' => [
-					'code'    => 500,
+					'code'    => $code,
 					'message' => 'Internal Server Error',
 				],
 				'headers'  => [],
