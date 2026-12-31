@@ -393,6 +393,7 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 			'abandoned fixed-name lock'       => [ 'wc_stripe_agentic_sync_lock', 2 * DAY_IN_SECONDS, false, true ],
 			'abandoned password cleanup lock' => [ 'wc_stripe_express_checkout_password_cleanup_lock', 2 * DAY_IN_SECONDS, false, true ],
 			'abandoned transaction lock'      => [ 'wc_stripe_transaction_lock_ch_123', 2 * DAY_IN_SECONDS, false, true ],
+			'abandoned PMC review lock'       => [ 'wc_stripe_pmc_sync_review_lock', 2 * DAY_IN_SECONDS, false, true ],
 			'fixed-name look-alike kept'      => [ 'wc_stripe_agentic_sync_lock_backup', 2 * DAY_IN_SECONDS, false, false ],
 			'old option outside the prefixes' => [ 'wc_stripe_other_lock_1', 2 * DAY_IN_SECONDS, false, false ],
 			'underscore is not a wildcard'    => [ 'wc_stripe_checkout_sessionXlock_1', 2 * DAY_IN_SECONDS, false, false ],

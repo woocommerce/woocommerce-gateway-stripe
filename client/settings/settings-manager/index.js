@@ -2,8 +2,10 @@
 import React, { useContext, useState } from 'react';
 import { getQuery, updateQueryString } from '@woocommerce/navigation';
 import styled from '@emotion/styled';
-import { isEmpty } from 'lodash';
+import { isEmpty, isEqual } from 'lodash';
 import SettingsLayout from '../settings-layout';
+import { PMCSyncContext, usePMCSync } from '../pmc-sync';
+import '../pmc-sync.scss';
 import PaymentSettingsPanel from '../payment-settings';
 import PaymentMethodsPanel from '../payment-methods';
 import AgenticCommerceSection from '../agentic-commerce';
@@ -67,10 +69,18 @@ const SettingsManager = () => {
 		useState( initialBannerState );
 
 	useEffect( () => {
-		if ( isLoading && ! isEmpty( settings ) ) {
+		if (
+			( isLoading || isEmpty( initialSettings ) ) &&
+			! isEmpty( settings )
+		) {
 			setInitialSettings( settings );
 		}
-	}, [ isLoading, settings ] );
+	}, [ isLoading, settings, initialSettings ] );
+
+	const pmcSync = usePMCSync(
+		setInitialSettings,
+		! isEqual( settings, initialSettings )
+	);
 
 	const [ showExitSurvey, setShowExitSurvey ] = useState( false );
 
@@ -115,60 +125,75 @@ const SettingsManager = () => {
 	};
 
 	return (
-		<SettingsLayout>
-			{ showExitSurvey && (
-				<ExitSurveyModal
-					trigger="settings_disable"
-					surveyParams={
-						// eslint-disable-next-line camelcase
-						wc_stripe_settings_params
-					}
-					onRequestClose={ () => setShowExitSurvey( false ) }
-				/>
-			) }
-			<StyledTabPanel
-				className="wc-stripe-account-settings-panel"
-				initialTabName={ getInitialTab() }
-				tabs={ tabs }
-				onSelect={ updatePanelUri }
-			>
-				{ ( tab ) => (
-					<div data-testid={ `${ tab.name }-tab` }>
-						{ tab.name === 'settings' && (
-							<PaymentSettingsPanel
-								showPromotionalBanner={ showPromotionalBanner }
-								setShowPromotionalBanner={
-									setShowPromotionalBanner
-								}
-								promotionalBannerType={ promotionalBannerType }
-								isOCEnabled={ isOCEnabled }
-								setIsOCEnabled={ setIsOCEnabled }
-							/>
+		<PMCSyncContext.Provider value={ pmcSync }>
+			<SettingsLayout>
+				<fieldset
+					className="wc-stripe-pmc-settings"
+					disabled={ pmcSync.busy }
+				>
+					{ showExitSurvey && (
+						<ExitSurveyModal
+							trigger="settings_disable"
+							surveyParams={
+								// eslint-disable-next-line camelcase
+								wc_stripe_settings_params
+							}
+							onRequestClose={ () => setShowExitSurvey( false ) }
+						/>
+					) }
+					<StyledTabPanel
+						className="wc-stripe-account-settings-panel"
+						initialTabName={ getInitialTab() }
+						tabs={ tabs }
+						onSelect={ updatePanelUri }
+					>
+						{ ( tab ) => (
+							<div data-testid={ `${ tab.name }-tab` }>
+								{ tab.name === 'settings' && (
+									<PaymentSettingsPanel
+										showPromotionalBanner={
+											showPromotionalBanner
+										}
+										setShowPromotionalBanner={
+											setShowPromotionalBanner
+										}
+										promotionalBannerType={
+											promotionalBannerType
+										}
+										isOCEnabled={ isOCEnabled }
+										setIsOCEnabled={ setIsOCEnabled }
+									/>
+								) }
+								{ tab.name === 'methods' && (
+									<PaymentMethodsPanel
+										onSaveChanges={ onSaveChanges }
+										showPromotionalBanner={
+											showPromotionalBanner
+										}
+										setShowPromotionalBanner={
+											setShowPromotionalBanner
+										}
+										promotionalBannerType={
+											promotionalBannerType
+										}
+										isOCEnabled={ isOCEnabled }
+										setIsOCEnabled={ setIsOCEnabled }
+									/>
+								) }
+								{ tab.name === 'agentic-commerce' && (
+									<AgenticCommerceSection />
+								) }
+								{ tab.name !== 'agentic-commerce' && (
+									<SaveSettingsSection
+										onSettingsSave={ onSettingsSave }
+									/>
+								) }
+							</div>
 						) }
-						{ tab.name === 'methods' && (
-							<PaymentMethodsPanel
-								onSaveChanges={ onSaveChanges }
-								showPromotionalBanner={ showPromotionalBanner }
-								setShowPromotionalBanner={
-									setShowPromotionalBanner
-								}
-								promotionalBannerType={ promotionalBannerType }
-								isOCEnabled={ isOCEnabled }
-								setIsOCEnabled={ setIsOCEnabled }
-							/>
-						) }
-						{ tab.name === 'agentic-commerce' && (
-							<AgenticCommerceSection />
-						) }
-						{ tab.name !== 'agentic-commerce' && (
-							<SaveSettingsSection
-								onSettingsSave={ onSettingsSave }
-							/>
-						) }
-					</div>
-				) }
-			</StyledTabPanel>
-		</SettingsLayout>
+					</StyledTabPanel>
+				</fieldset>
+			</SettingsLayout>
+		</PMCSyncContext.Provider>
 	);
 };
 

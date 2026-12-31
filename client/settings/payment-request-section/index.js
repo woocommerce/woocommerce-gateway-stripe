@@ -1,5 +1,6 @@
 import React from 'react';
 import interpolateComponents from '@automattic/interpolate-components';
+import { usePMCSyncControl } from '../pmc-sync';
 import ApplePayIcon from '../../payment-method-icons/apple-pay';
 import GooglePayIcon from '../../payment-method-icons/google-pay';
 import LinkIcon from '../../payment-method-icons/link';
@@ -14,8 +15,9 @@ import {
 import './styles.scss';
 import AmazonPayIcon from '../../payment-method-icons/amazon-pay';
 import PaymentMethodMissingCurrencyPill from '../../components/payment-method-missing-currency-pill';
+import PaymentMethodUnavailablePill from 'wcstripe/components/payment-method-unavailable-pill';
 import { __ } from '@wordpress/i18n';
-import { Card, CheckboxControl } from '@wordpress/components';
+import { Card, ToggleControl, VisuallyHidden } from '@wordpress/components';
 import { addQueryArgs } from '@wordpress/url';
 import {
 	PAYMENT_METHOD_LINK,
@@ -109,6 +111,31 @@ const PaymentRequestSection = () => {
 	const isLinkDisabled =
 		linkUnavailableReason !== null && ! isStripeLinkEnabled;
 
+	const apple = usePMCSyncControl(
+		'apple_pay',
+		applePayEnabled,
+		setApplePayEnabled,
+		applePayGooglePayUnavailableReason !== null && ! applePayEnabled
+	);
+	const google = usePMCSyncControl(
+		'google_pay',
+		googlePayEnabled,
+		setGooglePayEnabled,
+		applePayGooglePayUnavailableReason !== null && ! googlePayEnabled
+	);
+	const link = usePMCSyncControl(
+		'link',
+		isStripeLinkEnabled,
+		updateStripeLinkCheckout,
+		isLinkDisabled
+	);
+	const amazon = usePMCSyncControl(
+		'amazon_pay',
+		isAmazonPayEnabled,
+		updateIsAmazonPayEnabled,
+		isAmazonPayDisabled
+	);
+
 	return (
 		<Card className="express-checkouts">
 			<CardBody size={ 0 }>
@@ -120,8 +147,7 @@ const PaymentRequestSection = () => {
 								'Apple Pay',
 								'woocommerce-gateway-stripe'
 							),
-							enabled: applePayEnabled,
-							onChange: setApplePayEnabled,
+							sync: apple,
 							Icon: ApplePayIcon,
 							terms: __(
 								"By enabling Apple Pay, you agree to {{stripeLink}}Stripe{{/stripeLink}} and {{providerLink}}Apple{{/providerLink}}'s terms of use.",
@@ -136,8 +162,7 @@ const PaymentRequestSection = () => {
 								'Google Pay',
 								'woocommerce-gateway-stripe'
 							),
-							enabled: googlePayEnabled,
-							onChange: setGooglePayEnabled,
+							sync: google,
 							Icon: GooglePayIcon,
 							terms: __(
 								"By enabling Google Pay, you agree to {{stripeLink}}Stripe{{/stripeLink}} and {{providerLink}}Google{{/providerLink}}'s terms of use.",
@@ -152,15 +177,14 @@ const PaymentRequestSection = () => {
 							className="express-checkout has-icon-border"
 						>
 							<div className="express-checkout__checkbox">
-								<CheckboxControl
+								<ToggleControl
 									__nextHasNoMarginBottom
-									label={ wallet.label }
-									checked={ wallet.enabled }
-									onChange={ wallet.onChange }
-									disabled={
-										applePayGooglePayUnavailableReason !==
-											null && ! wallet.enabled
+									label={
+										<VisuallyHidden>
+											{ wallet.label }
+										</VisuallyHidden>
 									}
+									{ ...wallet.sync.control }
 								/>
 							</div>
 							<div className="express-checkout__icon">
@@ -169,6 +193,16 @@ const PaymentRequestSection = () => {
 							<div className="express-checkout__label-container">
 								<div className="express-checkout__label">
 									{ wallet.label }
+									{ wallet.sync.difference && (
+										<PaymentMethodUnavailablePill
+											title={ __(
+												'Differs from Stripe',
+												'woocommerce-gateway-stripe'
+											) }
+										>
+											{ wallet.sync.description }
+										</PaymentMethodUnavailablePill>
+									) }
 									{ showRequiresCardMethodPillForApplePayGooglePay && (
 										<PaymentMethodRequiresCardMethodPill
 											id={ wallet.id }
@@ -177,6 +211,10 @@ const PaymentRequestSection = () => {
 									) }
 								</div>
 								<div className="express-checkout__description">
+									{ wallet.sync.editing &&
+										wallet.sync.difference && (
+											<p>{ wallet.sync.description }</p>
+										) }
 									{ __(
 										'Boost sales by offering a fast, simple, and secure checkout experience.',
 										'woocommerce-gateway-stripe'
@@ -220,15 +258,17 @@ const PaymentRequestSection = () => {
 					) ) }
 					<li className="express-checkout has-icon-border">
 						<div className="express-checkout__checkbox loadable-checkbox label-hidden">
-							<CheckboxControl
+							<ToggleControl
 								__nextHasNoMarginBottom
-								label={ __(
-									'Link by Stripe Input',
-									'woocommerce-gateway-stripe'
-								) }
-								checked={ isStripeLinkEnabled }
-								onChange={ updateStripeLinkCheckout }
-								disabled={ isLinkDisabled }
+								label={
+									<VisuallyHidden>
+										{ __(
+											'Link by Stripe Input',
+											'woocommerce-gateway-stripe'
+										) }
+									</VisuallyHidden>
+								}
+								{ ...link.control }
 							/>
 						</div>
 						<div className="express-checkout__icon">
@@ -239,6 +279,16 @@ const PaymentRequestSection = () => {
 								{ __(
 									'Link by Stripe',
 									'woocommerce-gateway-stripe'
+								) }
+								{ link.difference && (
+									<PaymentMethodUnavailablePill
+										title={ __(
+											'Differs from Stripe',
+											'woocommerce-gateway-stripe'
+										) }
+									>
+										{ link.description }
+									</PaymentMethodUnavailablePill>
 								) }
 								{ showRequiresCardMethodPillForLink && (
 									<PaymentMethodRequiresCardMethodPill
@@ -251,6 +301,9 @@ const PaymentRequestSection = () => {
 								) }
 							</div>
 							<div className="express-checkout__description">
+								{ link.editing && link.difference && (
+									<p>{ link.description }</p>
+								) }
 								{
 									/* eslint-disable jsx-a11y/anchor-has-content */
 									interpolateComponents( {
@@ -293,18 +346,20 @@ const PaymentRequestSection = () => {
 							</a>
 						</div>
 					</li>
-					{ isAmazonPayAvailable && (
+					{ ( isAmazonPayAvailable || amazon.difference ) && (
 						<li className="express-checkout has-icon-border">
 							<div className="express-checkout__checkbox">
-								<CheckboxControl
+								<ToggleControl
 									__nextHasNoMarginBottom
-									label={ __(
-										'Amazon Pay Input',
-										'woocommerce-gateway-stripe'
-									) }
-									checked={ isAmazonPayEnabled }
-									onChange={ updateIsAmazonPayEnabled }
-									disabled={ isAmazonPayDisabled }
+									label={
+										<VisuallyHidden>
+											{ __(
+												'Amazon Pay Input',
+												'woocommerce-gateway-stripe'
+											) }
+										</VisuallyHidden>
+									}
+									{ ...amazon.control }
 								/>
 							</div>
 							<div className="express-checkout__icon">
@@ -315,6 +370,16 @@ const PaymentRequestSection = () => {
 									{ __(
 										'Amazon Pay',
 										'woocommerce-gateway-stripe'
+									) }
+									{ amazon.difference && (
+										<PaymentMethodUnavailablePill
+											title={ __(
+												'Differs from Stripe',
+												'woocommerce-gateway-stripe'
+											) }
+										>
+											{ amazon.description }
+										</PaymentMethodUnavailablePill>
 									) }
 									{ showMissingCurrencyPillForAmazonPay && (
 										<PaymentMethodMissingCurrencyPill
@@ -336,6 +401,9 @@ const PaymentRequestSection = () => {
 									) }
 								</div>
 								<div className="express-checkout__description">
+									{ amazon.editing && amazon.difference && (
+										<p>{ amazon.description }</p>
+									) }
 									{
 										/* eslint-disable jsx-a11y/anchor-has-content */
 										interpolateComponents( {

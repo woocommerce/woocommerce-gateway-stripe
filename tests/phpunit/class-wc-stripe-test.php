@@ -10,6 +10,24 @@
 class WC_Stripe_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	use WC_Stripe_Tracks_Capture_Trait;
 
+	/** @dataProvider provide_initial_pmc_settings */
+	public function test_pmc_defaults_only_for_new_settings( $existing, array $saved, $expected, bool $confirmation_flow = true ): void {
+		update_option( WC_Stripe_Feature_Flags::PMC_SYNC_CONFIRMATION_FEATURE_FLAG_NAME, $confirmation_flow ? 'yes' : 'no' );
+		$stripe = WC_Stripe::get_instance();
+		$result = $stripe->gateway_settings_update( $saved, $existing );
+		$this->assertSame( $expected, $result['pmc_enabled'] ?? null );
+	}
+
+	public function provide_initial_pmc_settings(): array {
+		return [
+			'fresh'              => [ false, [], 'yes' ],
+			'explicitly off'     => [ false, [ 'pmc_enabled' => 'no' ], 'no' ],
+			'existing pre-PMC'   => [ [], [], null ],
+			'disconnected'       => [ [ 'pmc_enabled' => 'no' ], [ 'pmc_enabled' => 'no' ], 'no' ],
+			'fresh, legacy flow' => [ false, [], null, false ],
+		];
+	}
+
 	/**
 	 * get_settings() returns the stored option as an array.
 	 *
@@ -271,6 +289,9 @@ class WC_Stripe_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	 * @dataProvider provide_test_install_settings
 	 */
 	public function test_install_settings_update( array $stripe_settings = [], array $expected_settings = [], bool $live_webhook_fails = false ): void {
+		// This test asserts confirmation-flow behavior: install() leaves pmc_enabled untouched.
+		PMC_Test_Helper::enable_confirmation_flow();
+
 		// Activate the Stripe plugin.
 		update_option( 'active_plugins', [ plugin_basename( WC_STRIPE_MAIN_FILE ) ] );
 
@@ -313,6 +334,33 @@ class WC_Stripe_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 	}
 
 	/**
+	 * Without the confirmation feature flag, the upgrade clears an explicit 'no' so sync
+	 * eligibility is re-checked, and withholds the express checkout defaults from the next
+	 * migration run.
+	 */
+	public function test_install_rechecks_pmc_eligibility_when_flag_off(): void {
+		update_option( 'active_plugins', [ plugin_basename( WC_STRIPE_MAIN_FILE ) ] );
+		WC_Stripe::get_instance()->update_settings( [ 'pmc_enabled' => 'no' ] );
+
+		$wc_stripe                   = $this->getMockBuilder( WC_Stripe::class )
+			->disableOriginalConstructor()
+			->onlyMethods(
+				[
+					'update_plugin_version',
+					'update_prb_location_settings',
+					'migrate_to_new_checkout_experience',
+				]
+			)
+			->getMock();
+		$wc_stripe->webhook_settings = $this->createMock( WC_Stripe_Webhook_Settings::class );
+		$wc_stripe->install();
+
+		$settings = WC_Stripe::get_instance()->get_settings();
+		$this->assertArrayNotHasKey( 'pmc_enabled', $settings );
+		$this->assertSame( 'yes', $settings['skip_pmc_express_checkout_defaults'] );
+	}
+
+	/**
 	 * Data provider for {@see test_install_settings_update()}.
 	 *
 	 * @return array
@@ -329,9 +377,9 @@ class WC_Stripe_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 					'pmc_enabled' => 'no',
 				],
 				'expected settings' => [
-					'pmc_enabled'                        => null,
+					'pmc_enabled'                        => 'no',
 					'optimized_checkout_element'         => null,
-					'skip_pmc_express_checkout_defaults' => 'yes',
+					'skip_pmc_express_checkout_defaults' => null,
 				],
 			],
 			'will not enable OCS by default due to OCS being set'      => [

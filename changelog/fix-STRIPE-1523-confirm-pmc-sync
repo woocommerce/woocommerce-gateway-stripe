@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Let merchants reconcile payment method differences individually instead of silently overwriting saved selections when Stripe synchronization resumes or API keys change, behind the opt-in _wcstripe_feature_pmc_sync_confirmation feature flag

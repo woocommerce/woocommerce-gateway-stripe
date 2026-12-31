@@ -1,9 +1,10 @@
 import { getSetting } from '@woocommerce/settings';
-import React, { useMemo } from 'react';
+import React, { useContext, useMemo } from 'react';
 import styled from '@emotion/styled';
 import clsx from 'clsx';
 import { Icon as IconComponent, dragHandle } from '@wordpress/icons';
 import { Reorder } from 'framer-motion';
+import { PMCSyncContext } from '../pmc-sync';
 import PaymentMethodsMap from '../../payment-methods-map';
 import PaymentMethodDescription from './payment-method-description';
 import PaymentMethod from './payment-method';
@@ -172,7 +173,21 @@ const GeneralSettingsSection = ( { isChangingDisplayOrder } ) => {
 		useGetOrderedPaymentMethodIds();
 	const { data } = useAccount();
 
-	const availablePaymentMethods = orderedPaymentMethodIds;
+	const { differences = {} } = useContext( PMCSyncContext );
+	const availablePaymentMethods = [
+		...new Set( [
+			...orderedPaymentMethodIds,
+			...Object.keys( differences ).filter(
+				( id ) =>
+					! [
+						'apple_pay',
+						'google_pay',
+						'link',
+						'amazon_pay',
+					].includes( id )
+			),
+		] ),
+	];
 
 	const onReorder = ( newOrderedPaymentMethodIds ) => {
 		setOrderedPaymentMethodIds( newOrderedPaymentMethodIds );

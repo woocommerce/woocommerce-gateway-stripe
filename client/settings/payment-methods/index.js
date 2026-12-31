@@ -1,5 +1,6 @@
 /* global wc_stripe_settings_params */
 import React from 'react';
+import PMCSyncNotice from '../pmc-sync-notice';
 import SettingsSection from '../settings-section';
 import PaymentRequestSection from '../payment-request-section';
 import GeneralSettingsSection from '../general-settings-section';
@@ -71,6 +72,7 @@ const PaymentMethodsPanel = ( {
 } ) => {
 	return (
 		<>
+			<PMCSyncNotice />
 			<AmazonPayTaxesBasedOnBillingAddressSection />
 			{ showPromotionalBanner && (
 				<SettingsSection>

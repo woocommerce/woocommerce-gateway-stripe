@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useContext, useEffect, useState } from 'react';
 import styled from '@emotion/styled';
 import clsx from 'clsx';
 import LoadableSettingsSection from '../loadable-settings-section';
+import { PMCSyncContext } from '../pmc-sync';
 import SectionHeading from './section-heading';
 import SectionFooter from './section-footer';
 import PaymentMethodsList from './payment-methods-list';
@@ -30,6 +31,7 @@ const AccountRefreshingOverlay = styled.div`
 `;
 
 const GeneralSettingsSection = ( { onSaveChanges } ) => {
+	const { editing } = useContext( PMCSyncContext );
 	const [ isChangingDisplayOrder, setIsChangingDisplayOrder ] =
 		useState( false );
 	const { isRefreshing } = useAccount();
@@ -38,6 +40,11 @@ const GeneralSettingsSection = ( { onSaveChanges } ) => {
 	const isPMCEnabled = useIsPMCEnabled();
 
 	const [ initialOrder, setInitialOrder ] = useState( [] );
+	useEffect( () => {
+		if ( editing ) {
+			setIsChangingDisplayOrder( false );
+		}
+	}, [ editing ] );
 
 	const onChangeDisplayOrder = ( isChanging, data = null ) => {
 		if ( isChanging ) {
@@ -62,10 +69,15 @@ const GeneralSettingsSection = ( { onSaveChanges } ) => {
 		<>
 			<Card>
 				<LoadableSettingsSection numLines={ 30 }>
-					<SectionHeading
-						isChangingDisplayOrder={ isChangingDisplayOrder }
-						onChangeDisplayOrder={ onChangeDisplayOrder }
-					/>
+					<fieldset
+						className="wc-stripe-pmc-settings"
+						disabled={ editing }
+					>
+						<SectionHeading
+							isChangingDisplayOrder={ isChangingDisplayOrder }
+							onChangeDisplayOrder={ onChangeDisplayOrder }
+						/>
+					</fieldset>
 					{ isRefreshing && (
 						<VisuallyHidden>
 							{ __(
