@@ -44,12 +44,19 @@ addFilter(
 			}
 		}
 
+		// Tell the server if the shipping fields were expanded and can thus be required.
+		const shipToDifferentAddress = formData.get(
+			'ship_to_different_address'
+		);
+
 		return {
 			...extensionData,
 			'wc-stripe/express-checkout': {
 				custom_checkout_data: JSON.stringify(
 					customCheckoutFieldsData
 				),
+				ship_to_different_address:
+					!! shipToDifferentAddress && shipToDifferentAddress !== '0',
 			},
 		};
 	}

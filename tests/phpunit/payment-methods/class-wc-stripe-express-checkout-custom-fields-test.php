@@ -356,37 +356,50 @@ class WC_Stripe_Express_Checkout_Custom_Fields_Test extends WP_UnitTestCase {
 	public function provide_missing_required_field_scenarios() {
 		$both_fields_missing = [ 'billing_custom_field1', 'shipping_custom_field' ];
 		$payload_scenarios   = [
-			'payload present (checkout page flow)'  => [
+			'payload present, shipping section in use' => [
 				[
 					'wc-stripe/express-checkout' => [
-						'custom_checkout_data' => '{}',
+						'custom_checkout_data'      => '{}',
+						'ship_to_different_address' => true,
 					],
 				],
 				false,
 				$both_fields_missing,
 			],
-			'payload with an optional field value'  => [
+			'payload present, shipping section unused' => [
 				[
 					'wc-stripe/express-checkout' => [
-						'custom_checkout_data' => '{"order_custom_field":"private-value"}',
+						'custom_checkout_data'      => '{"shipping_custom_field":""}',
+						'ship_to_different_address' => false,
+					],
+				],
+				false,
+				[ 'billing_custom_field1' ],
+			],
+			'payload with an optional field value'     => [
+				[
+					'wc-stripe/express-checkout' => [
+						'custom_checkout_data'      => '{"order_custom_field":"private-value"}',
+						'ship_to_different_address' => true,
 					],
 				],
 				false,
 				$both_fields_missing,
 			],
-			'payload with one required field value' => [
+			'payload with one required field value'    => [
 				[
 					'wc-stripe/express-checkout' => [
-						'custom_checkout_data' => '{"billing_custom_field1":"private-value"}',
+						'custom_checkout_data'      => '{"billing_custom_field1":"private-value"}',
+						'ship_to_different_address' => true,
 					],
 				],
 				false,
 				[ 'shipping_custom_field' ],
 			],
-			'payload absent (product/cart flow)'    => [
+			'payload absent (product/cart flow)'       => [
 				[],
 				true,
-				$both_fields_missing,
+				[ 'billing_custom_field1' ],
 			],
 		];
 		$scenarios           = [];
@@ -401,6 +414,8 @@ class WC_Stripe_Express_Checkout_Custom_Fields_Test extends WP_UnitTestCase {
 	/**
 	 * Missing required fields still throw when logging is disabled by a filter.
 	 * Requests without a classic form payload are also flagged so the client can link to the checkout page.
+	 * The cart needs a shipping address throughout, so the shipping field is only
+	 * dropped when the payload says the shipping section was not in use.
 	 *
 	 * @dataProvider provide_missing_required_field_scenarios
 	 * @param array $extensions Extensions param to set on the request.
@@ -446,6 +461,7 @@ class WC_Stripe_Express_Checkout_Custom_Fields_Test extends WP_UnitTestCase {
 		if ( null !== $logging_filter ) {
 			add_filter( 'wc_stripe_express_checkout_log_missing_required_fields', $logging_filter );
 		}
+		add_filter( 'woocommerce_cart_needs_shipping_address', '__return_true' );
 
 		$logged_context = null;
 		$logger         = $this->createMock( WC_Logger::class );
@@ -501,12 +517,110 @@ class WC_Stripe_Express_Checkout_Custom_Fields_Test extends WP_UnitTestCase {
 			if ( null !== $logging_filter ) {
 				remove_filter( 'wc_stripe_express_checkout_log_missing_required_fields', $logging_filter );
 			}
+			remove_filter( 'woocommerce_cart_needs_shipping_address', '__return_true' );
 			WC_Stripe_Logger::$logger = $original_logger;
 			WC_Stripe_Helper::update_main_stripe_settings( $original_settings );
 			remove_filter( 'woocommerce_checkout_fields', $custom_checkout_fields );
 			WC()->checkout()->checkout_fields = null;
 			WC()->checkout()->get_checkout_fields();
 		}
+	}
+
+	/**
+	 * Shipping-section states for a store with one required custom shipping field.
+	 *
+	 * @return array[]
+	 */
+	public function provide_shipping_fieldset_scenarios() {
+		$payload = static function ( $custom_checkout_data, $ship_to_different_address = null ) {
+			$data = [ 'custom_checkout_data' => wp_json_encode( $custom_checkout_data ) ];
+			if ( null !== $ship_to_different_address ) {
+				$data['ship_to_different_address'] = $ship_to_different_address;
+			}
+			return [ 'wc-stripe/express-checkout' => $data ];
+		};
+
+		return [
+			// [ extensions, cart needs a shipping address, rejected, saved value or null when nothing is saved, ship to destination option ].
+			'unticked, hidden input left blank'                 => [ $payload( [ 'shipping_custom_field' => '' ], false ), true, false, null ],
+			'unticked, hidden input holds a value'              => [ $payload( [ 'shipping_custom_field' => 'stale' ], false ), true, false, null ],
+			'no flag from a cached script'                      => [ $payload( [ 'shipping_custom_field' => '' ] ), true, false, null ],
+			'flag is not a boolean'                             => [ $payload( [ 'shipping_custom_field' => '' ], '1' ), true, false, null ],
+			'ticked, field left blank'                          => [ $payload( [ 'shipping_custom_field' => '' ], true ), true, true, null ],
+			'ticked, field filled in'                           => [ $payload( [ 'shipping_custom_field' => 'Dock 4' ], true ), true, false, 'Dock 4' ],
+			'cart needs no shipping address'                    => [ $payload( [], false ), false, false, null ],
+			'ticked, cart needs no shipping address'            => [ $payload( [ 'shipping_custom_field' => '' ], true ), false, false, null ],
+			'no classic form (product or cart page)'            => [ [], true, false, null ],
+			// Stores where core renders the checkbox ticked, so the shipping fields show by default.
+			'ticked by default, no classic form'                => [ [], true, true, null, 'shipping' ],
+			'ticked by default, no flag from a cached script'   => [ $payload( [ 'shipping_custom_field' => '' ] ), true, true, null, 'shipping' ],
+			'ticked by default, shopper unticked it'            => [ $payload( [ 'shipping_custom_field' => '' ], false ), true, false, null, 'shipping' ],
+			'ticked by default, cart needs no shipping address' => [ [], false, false, null, 'shipping' ],
+		];
+	}
+
+	/**
+	 * Core only applies required shipping field checks when the shopper ticked "Ship to a
+	 * different address" AND the cart needs a shipping address. We need to apply the same logic,
+	 * falling back to core's default checkbox state when the request carries no flag.
+	 *
+	 * @dataProvider provide_shipping_fieldset_scenarios
+	 * @param array       $extensions                  Extensions param to set on the request.
+	 * @param bool        $cart_needs_shipping_address Whether the cart needs a shipping address.
+	 * @param bool        $expects_rejection           Whether the order should be refused.
+	 * @param string|null $expected_saved_value        Value saved on the order, or null when no meta is written.
+	 * @param string      $ship_to_destination         Value of the `woocommerce_ship_to_destination` option.
+	 * @return void
+	 */
+	public function test_process_custom_checkout_data_follows_core_shipping_fieldset_rules( $extensions, $cart_needs_shipping_address, $expects_rejection, $expected_saved_value, $ship_to_destination = 'billing' ) {
+		$custom_checkout_fields = function ( $fields ) {
+			$fields['shipping']['shipping_custom_field'] = [
+				'type'     => 'text',
+				'label'    => 'Shipping Custom Field',
+				'required' => true,
+			];
+			return $fields;
+		};
+		add_filter( 'woocommerce_checkout_fields', $custom_checkout_fields );
+		WC()->checkout()->checkout_fields = null;
+		WC()->checkout()->get_checkout_fields();
+
+		$needs_shipping_address = $cart_needs_shipping_address ? '__return_true' : '__return_false';
+		add_filter( 'woocommerce_cart_needs_shipping_address', $needs_shipping_address );
+
+		$original_ship_to_destination = get_option( 'woocommerce_ship_to_destination' );
+		update_option( 'woocommerce_ship_to_destination', $ship_to_destination );
+
+		$request = new \WP_REST_Request( 'POST', '/wc/stripe-ece/v1/test-request' );
+		$request->set_param( 'extensions', $extensions );
+
+		$order = WC_Helper_Order::create_order();
+
+		$rejection = null;
+		try {
+			$this->get_custom_fields_support()->process_custom_checkout_data( $order, $request );
+		} catch ( RouteException $e ) {
+			$rejection = $e;
+		} finally {
+			update_option( 'woocommerce_ship_to_destination', $original_ship_to_destination );
+			remove_filter( 'woocommerce_cart_needs_shipping_address', $needs_shipping_address );
+			remove_filter( 'woocommerce_checkout_fields', $custom_checkout_fields );
+			WC()->checkout()->checkout_fields = null;
+			WC()->checkout()->get_checkout_fields();
+		}
+
+		if ( $expects_rejection ) {
+			$this->assertNotNull( $rejection, 'Expected the blank required shipping field to refuse the order.' );
+			$this->assertSame( 'wc_stripe_express_checkout_missing_required_fields', $rejection->getErrorCode() );
+			$this->assertSame( 'Shipping Custom Field is a required field.', $rejection->getMessage() );
+			// Without the classic form, the shopper must be sent to checkout to fill the field in.
+			$this->assertSame( empty( $extensions ) ? [ 'link_to_checkout' => true ] : [], $rejection->getAdditionalData() );
+		} else {
+			$this->assertNull( $rejection, 'Unexpected rejection: ' . ( $rejection ? $rejection->getMessage() : '' ) );
+		}
+
+		$this->assertSame( null !== $expected_saved_value, $order->meta_exists( 'shipping_custom_field' ) );
+		$this->assertSame( (string) $expected_saved_value, $order->get_meta( 'shipping_custom_field' ) );
 	}
 
 	/**
