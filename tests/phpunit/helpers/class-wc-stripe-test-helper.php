@@ -54,7 +54,10 @@ class WC_Stripe_Test_Helper {
 	 */
 	public static function forget_database_cache_entries( string $key_part ): void {
 		$property = new ReflectionProperty( WC_Stripe_Database_Cache::class, 'in_memory_cache' );
-		$property->setAccessible( true );
+		// Only PHP < 8.1 needs this; PHP 8.5 deprecates the otherwise redundant call.
+		if ( PHP_VERSION_ID < 80100 ) {
+			$property->setAccessible( true );
+		}
 
 		$cache = (array) $property->getValue();
 		foreach ( array_keys( $cache ) as $key ) {
