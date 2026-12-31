@@ -1078,7 +1078,6 @@ trait WC_Stripe_Subscriptions_Trait {
 
 			// process_response() expects a charge; a JSON list decodes to an array.
 			if ( ! is_object( $response ) || ( empty( $response->error ) && ! $this->is_stripe_charge_object( $response ) ) ) {
-				// Tell the merchant why the renewal failed.
 				$renewal_order->add_order_note( __( 'Stripe: the renewal payment failed because Stripe did not return a charge. Check the customer\'s payments in the Stripe dashboard before retrying.', 'woocommerce-gateway-stripe' ) );
 				// Do not log the full response: it holds private data.
 				throw new WC_Stripe_Exception(
@@ -1159,7 +1158,7 @@ trait WC_Stripe_Subscriptions_Trait {
 		$intent_id = is_object( $response ) && isset( $response->id ) && is_string( $response->id ) ? $response->id : '';
 
 		if ( '' === $intent_id ) {
-			return __( 'Stripe reported a successful renewal payment, but its charge could not be read, so the payment was not recorded on the order. Check the payment in the Stripe dashboard.', 'woocommerce-gateway-stripe' );
+			return __( 'Stripe says this renewal payment succeeded, but its details could not be read, so it was not recorded on this order. Check the payment in the Stripe dashboard.', 'woocommerce-gateway-stripe' );
 		}
 
 		$dashboard_link = WC_Stripe_Helper::get_external_link(
@@ -1169,7 +1168,7 @@ trait WC_Stripe_Subscriptions_Trait {
 
 		return sprintf(
 			/* translators: %s is a link to the payment in the Stripe dashboard. */
-			__( 'Stripe reported a successful renewal payment, but its charge could not be read, so the payment was not recorded on the order. Check payment %s in the Stripe dashboard.', 'woocommerce-gateway-stripe' ),
+			__( 'Stripe says this renewal payment succeeded, but its details could not be read, so it was not recorded on this order. Check payment %s in the Stripe dashboard.', 'woocommerce-gateway-stripe' ),
 			$dashboard_link
 		);
 	}
@@ -1187,8 +1186,6 @@ trait WC_Stripe_Subscriptions_Trait {
 	}
 
 	/**
-	 * Checks whether a value is a Stripe Charge object.
-	 *
 	 * @since x.x.x
 	 *
 	 * @param mixed $charge Value resolved from a Stripe response.
