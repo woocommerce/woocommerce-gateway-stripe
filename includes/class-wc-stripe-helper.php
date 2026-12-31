@@ -1373,11 +1373,32 @@ class WC_Stripe_Helper {
 	 * @return bool
 	 */
 	public static function should_load_classic_checkout_scripts(): bool {
+		// We need to check multiple hooks as theme and page-builder layouts don't always
+		// trigger standard hooks. The checks in self::has_rendered_payment_fields() also cover
+		// Stripe only becoming available after an address update.
 		return did_action( 'woocommerce_before_checkout_form' ) > 0
+			|| did_action( 'woocommerce_review_order_before_payment' ) > 0
+			|| self::has_rendered_payment_fields()
 			|| ( function_exists( 'is_wcopc_checkout' ) && is_wcopc_checkout() )
 			|| is_add_payment_method_page()
 			|| is_wc_endpoint_url( 'order-pay' )
 			|| isset( $_GET['change_payment_method'] ); // phpcs:ignore WordPress.Security.NonceVerification
+	}
+
+	/**
+	 * Whether any Stripe gateway has output its payment fields during this request.
+	 *
+	 * @since x.x.x
+	 * @return bool
+	 */
+	private static function has_rendered_payment_fields(): bool {
+		foreach ( WC()->payment_gateways()->payment_gateways() as $gateway ) {
+			if ( ( $gateway instanceof WC_Stripe_UPE_Payment_Gateway || $gateway instanceof WC_Stripe_UPE_Payment_Method ) && did_action( "wc_stripe_payment_fields_{$gateway->id}" ) > 0 ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

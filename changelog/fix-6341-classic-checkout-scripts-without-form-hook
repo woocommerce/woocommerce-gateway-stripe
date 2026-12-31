@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Load the classic checkout scripts on theme and page-builder checkouts that do not fire woocommerce_before_checkout_form
