@@ -877,20 +877,19 @@ class WC_Stripe_Express_Checkout_Element {
 	 * @return string
 	 */
 	public function filter_gateway_title( $title, $id ) {
-		global $theorder;
-
-		// If $theorder is empty (i.e. non-HPOS), fallback to using the global post object.
-		if ( empty( $theorder ) && ! empty( $GLOBALS['post']->ID ) ) {
-			$theorder = wc_get_order( $GLOBALS['post']->ID );
-		}
-
-		if ( ! is_object( $theorder ) ) {
+		if ( 'stripe' !== $id ) {
 			return $title;
 		}
 
-		$method_title = $theorder->get_payment_method_title();
+		$order = WC_Stripe_Woo_Compat_Utils::get_current_order();
 
-		if ( 'stripe' === $id && ! empty( $method_title ) ) {
+		if ( null === $order ) {
+			return $title;
+		}
+
+		$method_title = $order->get_payment_method_title();
+
+		if ( ! empty( $method_title ) ) {
 			$express_method_titles = WC_Stripe_Payment_Methods::EXPRESS_METHODS_LABELS;
 			$suffix                = WC_Stripe_Express_Checkout_Helper::get_payment_method_title_suffix();
 			array_walk(
