@@ -1506,6 +1506,624 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Tests that request() reports a response whose outcome is unknown with the inconclusive exception,
+	 * so callers can retry with the same idempotency key.
+	 *
+	 * @dataProvider provide_inconclusive_responses
+	 *
+	 * @param array|\WP_Error $response The mocked HTTP response.
+	 */
+	public function test_request_throws_inconclusive_exception_when_the_outcome_is_unknown( $response ): void {
+		$filter = $this->return_response( $response );
+		add_filter( 'pre_http_request', $filter );
+
+		try {
+			$this->expectException( WC_Stripe_Inconclusive_Request_Exception::class );
+			WC_Stripe_API::request( [ 'amount' => 100 ], 'payment_intents' );
+		} finally {
+			remove_filter( 'pre_http_request', $filter );
+		}
+	}
+
+	/**
+	 * Tests that an opted-in POST whose outcome is unknown is sent once more with the identical body and
+	 * idempotency key, and that its second answer is returned.
+	 *
+	 * @dataProvider provide_resendable_responses
+	 *
+	 * @param array|\WP_Error $response The first HTTP response.
+	 */
+	public function test_request_resends_an_inconclusive_post_once_with_the_same_key( $response ): void {
+		$sent     = [];
+		$callback = function ( $preempt, $args ) use ( &$sent, $response ) {
+			$sent[] = $args;
+
+			return 1 === count( $sent ) ? $response : [
+				'response' => [
+					'code'    => 200,
+					'message' => 'OK',
+				],
+				'headers'  => [],
+				'body'     => '{"id":"pi_123","object":"payment_intent"}',
+			];
+		};
+		add_filter( 'pre_http_request', $callback, 10, 2 );
+
+		try {
+			$result = WC_Stripe_API::with_inconclusive_request_resend(
+				function () {
+					return WC_Stripe_API::request( [ 'amount' => 100 ], 'payment_intents' );
+				}
+			);
+		} finally {
+			remove_filter( 'pre_http_request', $callback, 10 );
+		}
+
+		$this->assertSame( 'pi_123', $result->id );
+		$this->assertCount( 2, $sent );
+		$this->assertNotEmpty( $sent[0]['headers']['Idempotency-Key'] );
+		$this->assertSame( $sent[0]['headers']['Idempotency-Key'], $sent[1]['headers']['Idempotency-Key'] );
+		$this->assertSame( $sent[0]['body'], $sent[1]['body'] );
+	}
+
+	/**
+	 * Tests that a resend answered without the first request's outcome is reported as inconclusive, so
+	 * the caller cannot retry with a new key. Stripe did answer, so an earlier outage flag is cleared.
+	 *
+	 * @dataProvider provide_resend_answers_without_an_outcome
+	 *
+	 * @param int    $code The HTTP status code of the second answer.
+	 * @param string $body The body of the second answer.
+	 */
+	public function test_request_reports_a_resend_answered_without_an_outcome_as_inconclusive( int $code, string $body ): void {
+		$sends    = 0;
+		$callback = function () use ( &$sends, $code, $body ) {
+			++$sends;
+
+			if ( 1 === $sends ) {
+				return new \WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' );
+			}
+
+			return [
+				'response' => [
+					'code'    => $code,
+					'message' => 'Error',
+				],
+				'headers'  => [],
+				'body'     => $body,
+			];
+		};
+		add_filter( 'pre_http_request', $callback );
+		WC_Stripe_API_Outage_Status::record_outage();
+		$caught = null;
+
+		try {
+			WC_Stripe_API::with_inconclusive_request_resend(
+				function () {
+					return WC_Stripe_API::request( [ 'amount' => 100 ], 'payment_intents' );
+				}
+			);
+		} catch ( WC_Stripe_Exception $e ) {
+			$caught = $e;
+		} finally {
+			remove_filter( 'pre_http_request', $callback );
+			$in_outage = WC_Stripe_API_Outage_Status::is_in_outage();
+			WC_Stripe_API_Outage_Status::record_success();
+		}
+
+		$this->assertInstanceOf( WC_Stripe_Inconclusive_Request_Exception::class, $caught );
+		$this->assertSame( "Stripe API request POST payment_intents has no known outcome; the resend returned HTTP {$code}.", $caught->getMessage() );
+		$this->assertSame( 2, $sends );
+		$this->assertFalse( $in_outage );
+	}
+
+	/**
+	 * Tests that a proxy's error page stays out of the exception message, which some callers log or show.
+	 */
+	public function test_request_keeps_a_proxy_error_page_out_of_the_exception_message(): void {
+		$filter = $this->return_response(
+			[
+				'response' => [
+					'code'    => 520,
+					'message' => 'Unknown Error',
+				],
+				'headers'  => [],
+				'body'     => '<html>proxy error page</html>',
+			]
+		);
+		add_filter( 'pre_http_request', $filter );
+
+		try {
+			$this->expectException( WC_Stripe_Inconclusive_Request_Exception::class );
+			$this->expectExceptionMessageMatches( '/^Stripe API request POST payment_intents returned HTTP 520\.$/' );
+			WC_Stripe_API::request( [ 'amount' => 100 ], 'payment_intents' );
+		} finally {
+			remove_filter( 'pre_http_request', $filter );
+		}
+	}
+
+	/**
+	 * Provides second answers that do not say what happened to the first request.
+	 *
+	 * @return array<string, array{int, string}>
+	 */
+	public function provide_resend_answers_without_an_outcome(): array {
+		return [
+			'first request still running'  => [ 409, '{"error":{"type":"idempotency_error","code":"idempotency_key_in_use","message":"There is currently another in-progress request using this Stripe-Idempotency-Key."}}' ],
+			'request changed on resend'    => [ 400, '{"error":{"type":"idempotency_error","message":"Keys for idempotent requests can only be used with the same parameters they were first used with."}}' ],
+			'rate limited'                 => [ 429, '{"error":{"type":"invalid_request_error","code":"rate_limit","message":"Too many requests."}}' ],
+			'key revoked'                  => [ 401, '{"error":{"type":"invalid_request_error","message":"Invalid API Key provided."}}' ],
+			'key lost its permission'      => [ 403, '{"error":{"type":"invalid_request_error","message":"The provided key does not have access."}}' ],
+			'refused before the key check' => [ 400, '{"error":{"type":"invalid_request_error","code":"parameter_unknown","message":"Received unknown parameter."}}' ],
+			'typed error with a 520'       => [ 520, '{"error":{"type":"api_error","message":"An unknown error occurred."}}' ],
+		];
+	}
+
+	/**
+	 * Tests that personal details in the first attempt's error are redacted when the resend is logged.
+	 */
+	public function test_request_redacts_the_first_error_when_logging_a_resend(): void {
+		$sends    = 0;
+		$callback = function () use ( &$sends ) {
+			++$sends;
+
+			return 1 === $sends ? new \WP_Error( 'http_request_failed', 'Failed: https://example.test/?email=jane%40example.test' ) : [
+				'response' => [
+					'code'    => 200,
+					'message' => 'OK',
+				],
+				'headers'  => [],
+				'body'     => '{"id":"pi_123","object":"payment_intent"}',
+			];
+		};
+		$logged   = [];
+		$logger   = $this->createMock( WC_Logger::class );
+		$logger->method( 'info' )->willReturnCallback(
+			function ( $message, $context = [] ) use ( &$logged ) {
+				$logged[] = $message . wp_json_encode( $context );
+			}
+		);
+		add_filter( 'pre_http_request', $callback );
+		add_filter( 'wc_stripe_logger_can_log', '__return_true' );
+		WC_Stripe_Logger::$logger = $logger;
+
+		try {
+			WC_Stripe_API::with_inconclusive_request_resend(
+				function () {
+					return WC_Stripe_API::request( [ 'amount' => 100 ], 'payment_intents' );
+				}
+			);
+		} finally {
+			remove_filter( 'pre_http_request', $callback );
+			remove_filter( 'wc_stripe_logger_can_log', '__return_true' );
+			WC_Stripe_Logger::$logger = null;
+		}
+
+		$logged = implode( "\n", $logged );
+		$this->assertStringContainsString( 'sending it once more', $logged );
+		$this->assertStringContainsString( 'idempotency_key', $logged );
+		$this->assertStringNotContainsString( 'jane', $logged );
+	}
+
+	/**
+	 * Tests that an inconclusive request is not resent without the opt-in, that a GET is never resent,
+	 * and that a second inconclusive answer still throws.
+	 *
+	 * @dataProvider provide_resend_limits
+	 *
+	 * @param bool   $opt_in         Whether the request runs inside with_inconclusive_request_resend().
+	 * @param string $method         The HTTP method.
+	 * @param int    $expected_sends How many times the request should be sent.
+	 */
+	public function test_request_resend_limits( bool $opt_in, string $method, int $expected_sends ): void {
+		$sends    = 0;
+		$callback = function () use ( &$sends ) {
+			++$sends;
+
+			return new \WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' );
+		};
+		add_filter( 'pre_http_request', $callback );
+
+		$request = function () use ( $method ) {
+			return WC_Stripe_API::request( [ 'amount' => 100 ], 'payment_intents', $method );
+		};
+
+		try {
+			$this->expectException( WC_Stripe_Inconclusive_Request_Exception::class );
+			$opt_in ? WC_Stripe_API::with_inconclusive_request_resend( $request ) : $request();
+		} finally {
+			remove_filter( 'pre_http_request', $callback );
+			$this->assertSame( $expected_sends, $sends );
+		}
+	}
+
+	/**
+	 * Tests that a resend is sent only when it can finish by the caller's deadline.
+	 *
+	 * @dataProvider provide_resend_deadlines
+	 *
+	 * @param int $seconds_left   Seconds from now until the deadline.
+	 * @param int $expected_sends How many times the request should be sent.
+	 */
+	public function test_request_resends_only_before_the_deadline( int $seconds_left, int $expected_sends ): void {
+		$sends    = 0;
+		$callback = function () use ( &$sends ) {
+			++$sends;
+
+			return new \WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' );
+		};
+		add_filter( 'pre_http_request', $callback );
+
+		try {
+			$this->expectException( WC_Stripe_Inconclusive_Request_Exception::class );
+			WC_Stripe_API::with_inconclusive_request_resend(
+				function () {
+					return WC_Stripe_API::request( [ 'amount' => 100 ], 'payment_intents' );
+				},
+				time() + $seconds_left
+			);
+		} finally {
+			remove_filter( 'pre_http_request', $callback );
+			$this->assertSame( $expected_sends, $sends );
+		}
+	}
+
+	/**
+	 * Tests that a nested call keeps the earliest deadline.
+	 *
+	 * @dataProvider provide_nested_deadlines
+	 *
+	 * @param int $outer_seconds  Seconds until the outer deadline, or 0 for none.
+	 * @param int $inner_seconds  Seconds until the inner deadline, or 0 for none.
+	 * @param int $expected_sends How many times the nested request should be sent.
+	 */
+	public function test_nested_resend_keeps_the_earliest_deadline( int $outer_seconds, int $inner_seconds, int $expected_sends ): void {
+		$sends    = 0;
+		$callback = function () use ( &$sends ) {
+			++$sends;
+
+			return new \WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' );
+		};
+		add_filter( 'pre_http_request', $callback );
+
+		try {
+			$this->expectException( WC_Stripe_Inconclusive_Request_Exception::class );
+			WC_Stripe_API::with_inconclusive_request_resend(
+				function () use ( $inner_seconds ) {
+					return WC_Stripe_API::with_inconclusive_request_resend(
+						function () {
+							return WC_Stripe_API::request( [ 'amount' => 100 ], 'payment_intents' );
+						},
+						$inner_seconds ? time() + $inner_seconds : 0
+					);
+				},
+				$outer_seconds ? time() + $outer_seconds : 0
+			);
+		} finally {
+			remove_filter( 'pre_http_request', $callback );
+			$this->assertSame( $expected_sends, $sends );
+		}
+	}
+
+	/**
+	 * Tests that a nested call gives back the outer deadline, and that nothing is resent after the outer call.
+	 *
+	 * @dataProvider provide_nested_call_endings
+	 *
+	 * @param bool $inner_throws Whether the nested call ends with an exception.
+	 */
+	public function test_nested_resend_restores_the_outer_settings( bool $inner_throws ): void {
+		$sends    = 0;
+		$callback = function () use ( &$sends ) {
+			++$sends;
+
+			return new \WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' );
+		};
+		$request  = function () use ( &$sends ): int {
+			$sends = 0;
+			try {
+				WC_Stripe_API::request( [ 'amount' => 100 ], 'payment_intents' );
+			} catch ( WC_Stripe_Inconclusive_Request_Exception $e ) {
+				return $sends;
+			}
+
+			return 0;
+		};
+		add_filter( 'pre_http_request', $callback );
+
+		try {
+			$sends_in_outer_call = WC_Stripe_API::with_inconclusive_request_resend(
+				function () use ( $request, $inner_throws ) {
+					try {
+						WC_Stripe_API::with_inconclusive_request_resend(
+							function () use ( $inner_throws ) {
+								if ( $inner_throws ) {
+									throw new WC_Stripe_Exception( 'inner call failed' );
+								}
+							},
+							time() + 60
+						);
+					} catch ( WC_Stripe_Exception $e ) {
+						$this->assertTrue( $inner_throws );
+					}
+
+					return $request();
+				},
+				time() + 600
+			);
+			$sends_after         = $request();
+		} finally {
+			remove_filter( 'pre_http_request', $callback );
+			WC_Stripe_API_Outage_Status::record_success();
+		}
+
+		$this->assertSame( 2, $sends_in_outer_call );
+		$this->assertSame( 1, $sends_after );
+	}
+
+	/**
+	 * Provides the ways a nested call can end.
+	 *
+	 * @return array<string, array{bool}>
+	 */
+	public function provide_nested_call_endings(): array {
+		return [
+			'returns' => [ false ],
+			'throws'  => [ true ],
+		];
+	}
+
+	/**
+	 * Provides nested deadlines; the timeout leaves no room for a resend when 60 seconds are left.
+	 *
+	 * @return array<string, array{int, int, int}>
+	 */
+	public function provide_nested_deadlines(): array {
+		return [
+			'inner has no deadline'      => [ 60, 0, 1 ],
+			'inner deadline is later'    => [ 60, 600, 1 ],
+			'inner deadline is earlier'  => [ 600, 60, 1 ],
+			'both leave room'            => [ 600, 500, 2 ],
+			'only the inner has a limit' => [ 0, 60, 1 ],
+		];
+	}
+
+	/**
+	 * Provides deadlines with and without room for a resend.
+	 *
+	 * @return array<string, array{int, int}>
+	 */
+	public function provide_resend_deadlines(): array {
+		return [
+			'room for a resend'    => [ WC_Stripe_API::REQUEST_TIMEOUT + 60, 2 ],
+			'no room for a resend' => [ WC_Stripe_API::REQUEST_TIMEOUT - 10, 1 ],
+		];
+	}
+
+	/**
+	 * Provides the cases where a request is sent once, or at most twice.
+	 *
+	 * @return array<string, array{bool, string, int}>
+	 */
+	public function provide_resend_limits(): array {
+		return [
+			'not opted in'                 => [ false, 'POST', 1 ],
+			'GET is not resent'            => [ true, 'GET', 1 ],
+			'second timeout is not resent' => [ true, 'POST', 2 ],
+		];
+	}
+
+	/**
+	 * Provides HTTP responses that leave the outcome of a Stripe request unknown.
+	 *
+	 * @return array<string, array{array|\WP_Error}>
+	 */
+	public function provide_inconclusive_responses(): array {
+		return [
+			'network failure' => [ new \WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' ) ],
+			'5xx response'    => [
+				[
+					'response' => [
+						'code'    => 500,
+						'message' => 'Internal Server Error',
+					],
+					'headers'  => [],
+					'body'     => '{"error":{"type":"api_error"}}',
+				],
+			],
+			'empty body'      => [
+				[
+					'response' => [
+						'code'    => 200,
+						'message' => 'OK',
+					],
+					'headers'  => [],
+					'body'     => '',
+				],
+			],
+			'proxy-only 5xx'  => [
+				[
+					'response' => [
+						'code'    => 520,
+						'message' => 'Web Server Returned an Unknown Error',
+					],
+					'headers'  => [],
+					'body'     => '<html><body>520</body></html>',
+				],
+			],
+		];
+	}
+
+	/**
+	 * Provides inconclusive responses that Stripe did not store under the idempotency key, so a resend can learn the outcome.
+	 *
+	 * @return array<string, array{array|\WP_Error}>
+	 */
+	public function provide_resendable_responses(): array {
+		$responses = $this->provide_inconclusive_responses();
+		unset( $responses['5xx response'] );
+
+		$responses['5xx from a gateway'] = [
+			[
+				'response' => [
+					'code'    => 502,
+					'message' => 'Bad Gateway',
+				],
+				'headers'  => [],
+				'body'     => '<html><body>502 Bad Gateway</body></html>',
+			],
+		];
+
+		$responses['5xx from a gateway with its own JSON error'] = [
+			[
+				'response' => [
+					'code'    => 502,
+					'message' => 'Bad Gateway',
+				],
+				'headers'  => [],
+				'body'     => '{"error":"Bad Gateway"}',
+			],
+		];
+
+		return array_merge( $responses, $this->provide_unreadable_responses() );
+	}
+
+	/**
+	 * Provides answers that are not a JSON object, so they did not come from Stripe or were cut off.
+	 *
+	 * @return array<string, array{array}>
+	 */
+	public function provide_unreadable_responses(): array {
+		$responses = [];
+		foreach (
+			[
+				'HTML page with a 200' => [ 200, '<html><body>Please wait</body></html>' ],
+				'cut-off JSON'         => [ 200, '{"id":"pi_123","object":"paym' ],
+				'HTML page with a 403' => [ 403, '<html><body>Blocked</body></html>' ],
+			] as $name => [ $code, $body ]
+		) {
+			$responses[ $name ] = [
+				[
+					'response' => [
+						'code'    => $code,
+						'message' => '',
+					],
+					'headers'  => [],
+					'body'     => $body,
+				],
+			];
+		}
+
+		return $responses;
+	}
+
+	/**
+	 * Tests that an unreadable answer to the resend is reported as unknown, and that callers that did not
+	 * ask for a resend still get the decoded body.
+	 *
+	 * @dataProvider provide_unreadable_responses
+	 *
+	 * @param array $response The mocked HTTP response.
+	 */
+	public function test_unreadable_answer_is_unknown_only_inside_a_resend( array $response ): void {
+		$sends    = 0;
+		$callback = function () use ( &$sends, $response ) {
+			++$sends;
+
+			return $response;
+		};
+		$request  = function () {
+			return WC_Stripe_API::request( [ 'amount' => 100 ], 'payment_intents' );
+		};
+		$caught   = null;
+		add_filter( 'pre_http_request', $callback );
+
+		try {
+			$this->assertNull( $request() );
+			$this->assertSame( 1, $sends );
+			WC_Stripe_API::with_inconclusive_request_resend( $request );
+		} catch ( WC_Stripe_Exception $e ) {
+			$caught = $e;
+		} finally {
+			remove_filter( 'pre_http_request', $callback );
+		}
+
+		$this->assertInstanceOf( WC_Stripe_Inconclusive_Request_Exception::class, $caught );
+		$this->assertSame( 3, $sends );
+	}
+
+	/**
+	 * Tests that a card decline after a timeout is a final answer.
+	 */
+	public function test_card_decline_after_a_resend_is_returned(): void {
+		$sends    = 0;
+		$callback = function () use ( &$sends ) {
+			++$sends;
+
+			return 1 === $sends ? new \WP_Error( 'http_request_failed', 'Operation timed out' ) : [
+				'response' => [
+					'code'    => 402,
+					'message' => 'Payment Required',
+				],
+				'headers'  => [],
+				'body'     => '{"error":{"type":"card_error","code":"card_declined"}}',
+			];
+		};
+		add_filter( 'pre_http_request', $callback );
+
+		try {
+			$result = WC_Stripe_API::with_inconclusive_request_resend(
+				function () {
+					return WC_Stripe_API::request( [ 'amount' => 100 ], 'payment_intents' );
+				}
+			);
+		} finally {
+			remove_filter( 'pre_http_request', $callback );
+		}
+
+		$this->assertSame( 'card_declined', $result->error->code );
+		$this->assertSame( 2, $sends );
+	}
+
+	/**
+	 * Tests that a 5xx carrying a Stripe error body is not resent: Stripe stores that answer under the
+	 * idempotency key and would return it again. It is still reported as inconclusive.
+	 *
+	 * @testWith [500]
+	 *           [520]
+	 *
+	 * @param int $code The HTTP status code.
+	 */
+	public function test_request_does_not_resend_a_5xx_that_stripe_stored( int $code ): void {
+		$sends    = 0;
+		$callback = function () use ( &$sends, $code ) {
+			++$sends;
+
+			return [
+				'response' => [
+					'code'    => $code,
+					'message' => 'Internal Server Error',
+				],
+				'headers'  => [],
+				'body'     => '{"error":{"type":"api_error","message":"An unknown error occurred"}}',
+			];
+		};
+		add_filter( 'pre_http_request', $callback );
+
+		try {
+			$this->expectException( WC_Stripe_Inconclusive_Request_Exception::class );
+			WC_Stripe_API::with_inconclusive_request_resend(
+				function () {
+					return WC_Stripe_API::request( [ 'amount' => 100 ], 'payment_intents' );
+				}
+			);
+		} finally {
+			remove_filter( 'pre_http_request', $callback );
+			$this->assertSame( 1, $sends );
+		}
+	}
+
+	/**
 	 * A network failure (WP_Error from wp_remote_*) records an outage.
 	 */
 	public function test_retrieve_records_outage_on_network_error() {
