@@ -1912,6 +1912,8 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$this->assertTrue( (bool) $order_helper->get_stripe_upe_redirect_processed( $success_order ) );
 		$this->assertMatchesRegularExpression( '/Charge ID: ch_mock/', $note->content );
 
+		$this->assertSame( '', $order_helper->get_order_existing_payment_lock( $success_order ), 'The payment lock must be released afterwards.' );
+
 		// simulate an order getting marked as failed as if from a webhook
 		$order->set_status( OrderStatus::FAILED );
 		$order->save();
@@ -1946,7 +1948,8 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 				$this->returnValue( true )
 			);
 
-		$order_helper->expects( $this->once() )
+		// The lock belongs to whoever took it, so bailing out must not release it.
+		$order_helper->expects( $this->never() )
 			->method( 'unlock_order_payment' );
 
 		WC_Stripe_Order_Helper::set_instance( $order_helper );
@@ -1957,6 +1960,60 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			->with( "payment_intents/$payment_intent_id?expand[]=payment_method" );
 
 		$this->mock_gateway->process_upe_redirect_payment( $order_id, $payment_intent_id, false );
+	}
+
+	/**
+	 * A redirect that finds the order locked must leave that lock in place, or a third request
+	 * could process the order while the holder is still working on it.
+	 *
+	 * @dataProvider provider_process_redirect_payment_keeps_lock_it_does_not_hold
+	 *
+	 * @param string $holder Who holds the payment lock when the redirect arrives.
+	 */
+	public function test_process_redirect_payment_keeps_lock_it_does_not_hold( string $holder ) {
+		WC_Stripe_Order_Helper::set_instance( null );
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+
+		$order     = WC_Helper_Order::create_order();
+		$order_id  = $order->get_id();
+		$lock_name = 'wc_stripe_order_payment_lock_' . $order_id;
+
+		switch ( $holder ) {
+			case 'same_request':
+				$this->assertFalse( $order_helper->lock_order_payment( $order ) );
+				break;
+			case 'other_request':
+				// Taken directly, so the helper has no owner token for it, as in a separate request.
+				$this->assertNotNull( WC_Stripe_Option_Lock::acquire( $lock_name, 5 * MINUTE_IN_SECONDS ) );
+				break;
+			case 'older_plugin_version':
+				$order->update_meta_data( '_stripe_lock_payment', time() + 5 * MINUTE_IN_SECONDS );
+				$order->save_meta_data();
+				break;
+		}
+
+		$this->mock_gateway->expects( $this->never() )->method( 'stripe_request' );
+
+		try {
+			$this->mock_gateway->process_upe_redirect_payment( $order_id, 'pi_mock', false );
+
+			$this->assertTrue(
+				$order_helper->lock_order_payment( wc_get_order( $order_id ) ),
+				'The order must still be locked after the redirect bails out.'
+			);
+		} finally {
+			// Lock owners are kept in a static property, which outlives the test.
+			$order_helper->unlock_order_payment( wc_get_order( $order_id ) );
+			WC_Stripe_Option_Lock::force_release( $lock_name );
+		}
+	}
+
+	public function provider_process_redirect_payment_keeps_lock_it_does_not_hold(): array {
+		return [
+			'held earlier in the same request' => [ 'same_request' ],
+			'held by another request'          => [ 'other_request' ],
+			'held by an older plugin version'  => [ 'older_plugin_version' ],
+		];
 	}
 
 	/**
@@ -2998,6 +3055,8 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		// Order must NOT be set to failed — the customer should be able to retry.
 		$final_order = wc_get_order( $order_id );
 		$this->assertNotEquals( OrderStatus::FAILED, $final_order->get_status() );
+
+		$this->assertSame( '', WC_Stripe_Order_Helper::get_instance()->get_order_existing_payment_lock( $final_order ), 'The payment lock must be released afterwards.' );
 
 		// A 'notice' (not 'error') should be added so checkout remains retryable.
 		$notices = wc_get_notices( 'notice' );

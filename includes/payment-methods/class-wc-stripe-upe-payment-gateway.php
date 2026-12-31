@@ -3163,13 +3163,17 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			return;
 		}
 
+		$should_unlock_order_payment = false;
+
 		try {
 			// First check if the order is already being processed by another request.
-			$locked = $order_helper->lock_order_payment( $order );
-			if ( $locked ) {
+			$was_already_locked = $order_helper->lock_order_payment( $order );
+			if ( $was_already_locked ) {
 				WC_Stripe_Logger::info( "Skip processing UPE redirect payment for order $order_id for the amount of {$order->get_total()}, order payment is already being processed (locked)" );
 				return;
 			}
+
+			$should_unlock_order_payment = true;
 
 			WC_Stripe_Logger::info( "Begin processing UPE redirect payment for order $order_id for the amount of {$order->get_total()}" );
 
@@ -3179,7 +3183,10 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 				$order_helper->delete_stripe_upe_waiting_for_redirect( $order );
 				$order_helper->remove_payment_awaiting_action( $order, false );
 			}
-			$order_helper->unlock_order_payment( $order );
+			if ( $should_unlock_order_payment ) {
+				$order_helper->unlock_order_payment( $order );
+				$should_unlock_order_payment = false;
+			}
 
 			WC_Stripe_Logger::info( 'UPE redirect payment cancelled for order: ' . $order_id . '. Reason: ' . $e->getMessage() );
 			wc_add_notice( __( 'Your payment was cancelled. Please try again or use a different payment method.', 'woocommerce-gateway-stripe' ), 'notice' );
@@ -3206,7 +3213,10 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			}
 
 			// exit below skips the finally, so release the lock here.
-			$order_helper->unlock_order_payment( $order );
+			if ( $should_unlock_order_payment ) {
+				$order_helper->unlock_order_payment( $order );
+				$should_unlock_order_payment = false;
+			}
 
 			WC_Stripe_Logger::error( 'Error processing UPE redirect payment for order: ' . $order_id, [ 'error_message' => $e->getMessage() ] );
 			/* translators: localized exception message */
@@ -3224,7 +3234,10 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 
 			exit;
 		} finally {
-			$order_helper->unlock_order_payment( $order );
+			if ( $should_unlock_order_payment ) {
+				$order_helper->unlock_order_payment( $order );
+				$should_unlock_order_payment = false;
+			}
 		}
 	}
 
