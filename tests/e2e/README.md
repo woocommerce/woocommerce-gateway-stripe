@@ -120,6 +120,24 @@ You can also run tests by specifying the file name containing the test you want 
 
  In the above example, the command would run the tests with a file name containing `normal-card`.
 
+### Standalone methods under Optimized Checkout
+
+Run these projects separately against a disposable store:
+
+```sh
+npm run test:e2e-run -- --project=blik-oc
+npm run test:e2e-run -- --project=acss-oc
+```
+
+Each project tests classic and Blocks checkout with Adaptive Pricing off and on.
+`blik-oc` uses the existing Polish account keys (`STRIPE_PUB_KEY_PL` and
+`STRIPE_SECRET_KEY_PL`) and PLN; `acss-oc` uses the default account and CAD.
+Both accounts need a usable Payment Method Configuration and the corresponding
+payment method available. The Docker runner supplies the existing Adaptive
+Pricing prerequisites; remote stores need those prerequisites configured already.
+These projects are excluded from QIT. They restore AP/OC to off, and BLIK restores
+the default keys, but leave the store currency as configured by their setup.
+
 ## Guide for writing e2e tests
 ### Creating the test structure
 

@@ -727,6 +727,33 @@ describe( 'payment-processing', () => {
 				);
 			} );
 
+			it( 'drops the terms createPaymentElement rejects for adaptive pricing', async () => {
+				stripeUtils.getUpeSettings.mockReturnValue( {
+					terms: {
+						card: 'always',
+						link: 'always',
+						acss_debit: 'always',
+					},
+				} );
+				const checkoutElements = createMockElements();
+				checkoutElements.loadActions.mockResolvedValue( {
+					type: 'success',
+				} );
+				const api = createMockApi( checkoutElements );
+				const dom = document.createElement( 'div' );
+				dom.dataset.paymentMethodType = 'card';
+
+				await paymentProcessing.mountStripePaymentElement( api, dom );
+
+				expect(
+					checkoutElements.createPaymentElement
+				).toHaveBeenCalledWith(
+					expect.objectContaining( {
+						terms: { card: 'always' },
+					} )
+				);
+			} );
+
 			it( 'skips the checkout session and uses standard elements when Stripe.js lacks initCheckoutElementsSdk', async () => {
 				const checkoutElements = createMockElements();
 				const api = createMockApi( checkoutElements );
