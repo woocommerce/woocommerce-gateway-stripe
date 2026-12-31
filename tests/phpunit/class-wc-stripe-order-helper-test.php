@@ -359,6 +359,72 @@ class WC_Stripe_Order_Helper_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Renewing gives the holder a full lock again, and the lock can still be released afterwards.
+	 *
+	 * @return void
+	 */
+	public function test_renew_order_payment_lock_extends_the_lock_this_request_holds(): void {
+		global $wpdb;
+
+		$order     = WC_Helper_Order::create_order();
+		$lock_name = 'wc_stripe_order_payment_lock_' . $order->get_id();
+
+		$this->assertNull( $this->helper->renew_order_payment_lock( $order ) );
+		$this->assertFalse( $this->helper->has_lost_order_payment_lock( $order ), 'A lock that was never taken is not lost.' );
+
+		// Lock the order as if this request had done it 200 seconds ago.
+		$this->assertFalse( $this->helper->lock_order_payment( $order ) );
+		$old_owner = ( time() - 200 ) . ':this-request';
+		$wpdb->update( $wpdb->options, [ 'option_value' => $old_owner ], [ 'option_name' => $lock_name ] );
+		$owners = new ReflectionProperty( WC_Stripe_Order_Helper::class, 'payment_lock_owners' );
+		$owners->setAccessible( true );
+		$owners->setValue(
+			null,
+			[
+				$order->get_id() => [
+					'owner'  => $old_owner,
+					'expiry' => time() + 99,
+				],
+			]
+		);
+
+		$expiry = $this->helper->renew_order_payment_lock( $order );
+
+		$this->assertGreaterThan( time() + 200, $expiry );
+		$this->assertSame( $expiry, $this->helper->get_order_existing_payment_lock( $order ) );
+		$this->assertFalse( $this->helper->has_lost_order_payment_lock( $order ) );
+		// The holder must count the lock as expired before another request may reclaim the row.
+		$locked_at = (int) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $lock_name ) );
+		$this->assertLessThan( $locked_at + 300, $expiry );
+
+		$this->helper->unlock_order_payment( $order );
+		$this->assertFalse( get_option( $lock_name ) );
+	}
+
+	/**
+	 * A request whose lock was taken over can neither renew nor release it.
+	 *
+	 * @return void
+	 */
+	public function test_renew_order_payment_lock_fails_after_a_takeover(): void {
+		global $wpdb;
+
+		$order     = WC_Helper_Order::create_order();
+		$lock_name = 'wc_stripe_order_payment_lock_' . $order->get_id();
+		$new_owner = time() . ':other-request';
+
+		$this->assertFalse( $this->helper->lock_order_payment( $order ) );
+		$wpdb->update( $wpdb->options, [ 'option_value' => $new_owner ], [ 'option_name' => $lock_name ] );
+
+		$this->assertTrue( $this->helper->has_lost_order_payment_lock( $order ) );
+		$this->assertNull( $this->helper->renew_order_payment_lock( $order ) );
+
+		$this->helper->unlock_order_payment( $order );
+		$this->assertSame( $new_owner, $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $lock_name ) ) );
+		WC_Stripe_Option_Lock::release( $lock_name, $new_owner );
+	}
+
+	/**
 	 * Requests still on an older plugin version only write the meta, so a live meta lock must be
 	 * respected during a deploy.
 	 *

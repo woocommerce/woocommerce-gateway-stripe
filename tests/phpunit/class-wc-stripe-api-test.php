@@ -1618,6 +1618,58 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Tests that the caller can stop a request right before it is sent.
+	 *
+	 * @dataProvider provide_can_send_answers
+	 *
+	 * @param bool[] $answers         Answers to whether the request may be sent, in order.
+	 * @param int    $expected_sends  How many times the request should be sent.
+	 * @param bool   $is_inconclusive Whether the outcome of the request is unknown.
+	 */
+	public function test_request_asks_the_caller_before_each_send( array $answers, int $expected_sends, bool $is_inconclusive ): void {
+		$sends    = 0;
+		$caught   = null;
+		$callback = function () use ( &$sends ) {
+			++$sends;
+			return new \WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' );
+		};
+		$request  = function () {
+			return WC_Stripe_API::request( [ 'amount' => 100 ], 'payment_intents' );
+		};
+		$can_send = function () use ( &$answers ) {
+			return array_shift( $answers );
+		};
+		add_filter( 'pre_http_request', $callback );
+
+		try {
+			WC_Stripe_API::with_inconclusive_request_resend( $request, 0, $can_send );
+		} catch ( WC_Stripe_Exception $e ) {
+			$caught = $e;
+		} finally {
+			remove_filter( 'pre_http_request', $callback );
+			WC_Stripe_API_Outage_Status::record_success();
+		}
+
+		$this->assertInstanceOf( WC_Stripe_Exception::class, $caught );
+		$this->assertSame( $is_inconclusive, $caught instanceof WC_Stripe_Inconclusive_Request_Exception );
+		$this->assertSame( $expected_sends, $sends );
+		$this->assertSame( [], $answers );
+	}
+
+	/**
+	 * Provides the caller's answers before each send.
+	 *
+	 * @return array<string, array{bool[], int, bool}>
+	 */
+	public function provide_can_send_answers(): array {
+		return [
+			'stopped before the first send' => [ [ false ], 0, false ],
+			'stopped before the resend'     => [ [ true, false ], 1, true ],
+			'never stopped'                 => [ [ true, true ], 2, true ],
+		];
+	}
+
+	/**
 	 * Tests that a proxy's error page stays out of the exception message, which some callers log or show.
 	 */
 	public function test_request_keeps_a_proxy_error_page_out_of_the_exception_message(): void {

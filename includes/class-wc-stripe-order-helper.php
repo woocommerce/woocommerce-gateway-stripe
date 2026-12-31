@@ -68,6 +68,13 @@ class WC_Stripe_Order_Helper {
 	private const META_STRIPE_INTENT_ID = '_stripe_intent_id';
 
 	/**
+	 * Meta key for a payment sent to Stripe whose result is not known yet.
+	 *
+	 * @var string
+	 */
+	private const META_STRIPE_UNCONFIRMED_PAYMENT = '_stripe_unconfirmed_payment';
+
+	/**
 	 * Meta key for Stripe setup intent ID.
 	 *
 	 * @var string
@@ -662,6 +669,118 @@ class WC_Stripe_Order_Helper {
 	 */
 	public function delete_stripe_intent_id( ?WC_Order $order = null ) {
 		return $this->delete_order_meta( $order, self::META_STRIPE_INTENT_ID );
+	}
+
+	/**
+	 * Notes on the order that a payment is about to be sent to Stripe.
+	 *
+	 * @since x.x.x
+	 * @internal Not part of the public API; it can change without notice.
+	 *
+	 * @param WC_Order $order       The order that is being paid.
+	 * @param string   $customer_id The Stripe customer ID.
+	 * @param string   $signature   The order signature in the payment's metadata.
+	 * @return array{customer: string, signature: string, time: int}|null The saved note, or null when the payment could not be found by it.
+	 */
+	public function add_unconfirmed_payment( WC_Order $order, string $customer_id, string $signature ): ?array {
+		if ( '' === $customer_id || '' === $signature ) {
+			return null;
+		}
+
+		$payment = [
+			'customer'  => $customer_id,
+			'signature' => $signature,
+			'time'      => time(),
+		];
+		$this->add_order_meta_multi( $order, self::META_STRIPE_UNCONFIRMED_PAYMENT, $payment );
+		$order->save_meta_data();
+
+		return $payment;
+	}
+
+	/**
+	 * Returns the payments sent to Stripe whose result is not known.
+	 *
+	 * @since x.x.x
+	 * @internal Not part of the public API; it can change without notice.
+	 *
+	 * @param WC_Order $order The order.
+	 * @return array<int, array{customer: string, signature: string, time: int}>
+	 */
+	public function get_unconfirmed_payments( WC_Order $order ): array {
+		return array_values(
+			array_filter(
+				$this->get_order_meta_multi( $order, self::META_STRIPE_UNCONFIRMED_PAYMENT ),
+				function ( $payment ) {
+					return is_array( $payment ) && isset( $payment['customer'], $payment['signature'], $payment['time'] );
+				}
+			)
+		);
+	}
+
+	/**
+	 * Removes the note once the result of its payment is known.
+	 *
+	 * @since x.x.x
+	 * @internal Not part of the public API; it can change without notice.
+	 *
+	 * @param WC_Order                                                      $order   The order.
+	 * @param array{customer: string, signature: string, time: int}|null $payment The note to remove.
+	 * @return void
+	 */
+	public function delete_unconfirmed_payment( WC_Order $order, ?array $payment ): void {
+		if ( null === $payment ) {
+			return;
+		}
+
+		$order->delete_meta_data_value( self::META_STRIPE_UNCONFIRMED_PAYMENT, $payment );
+		$order->save_meta_data();
+	}
+
+	/**
+	 * Removes the notes of a payment that was found in Stripe and saved on the order.
+	 *
+	 * @since x.x.x
+	 * @internal Not part of the public API; it can change without notice.
+	 *
+	 * @param WC_Order $order  The order.
+	 * @param stdClass $intent The PaymentIntent that was found.
+	 * @return void
+	 */
+	public function delete_unconfirmed_payments_for_intent( WC_Order $order, stdClass $intent ): void {
+		foreach ( $this->get_unconfirmed_payments( $order ) as $payment ) {
+			if ( ( $intent->metadata->signature ?? '' ) === $payment['signature'] ) {
+				$this->delete_unconfirmed_payment( $order, $payment );
+			}
+		}
+	}
+
+	/**
+	 * Puts an order on hold when part of its payment was already refunded in Stripe.
+	 *
+	 * @since x.x.x
+	 * @internal Not part of the public API; it can change without notice.
+	 *
+	 * @param WC_Order      $order  The order.
+	 * @param object|string $charge The charge that paid for it.
+	 * @param stdClass      $intent The PaymentIntent of the charge.
+	 * @return bool Whether the order was put on hold.
+	 */
+	public function maybe_hold_order_for_partial_refund( WC_Order $order, $charge, stdClass $intent ): bool {
+		if ( ! is_object( $charge ) || empty( $charge->amount_refunded ) || ! empty( $charge->refunded ) ) {
+			return false;
+		}
+
+		$order->update_status(
+			OrderStatus::ON_HOLD,
+			sprintf(
+				/* translators: %s is a link to the payment in the Stripe dashboard. */
+				__( 'Stripe: payment %s for this order succeeded, but it was partly refunded. Please review this order.', 'woocommerce-gateway-stripe' ),
+				WC_Stripe_Helper::get_external_link( WC_Stripe_Helper::get_transaction_url_for_id( $intent->id, empty( $intent->livemode ) ), $intent->id )
+			)
+		);
+
+		return true;
 	}
 
 	/**
@@ -1954,6 +2073,50 @@ class WC_Stripe_Order_Helper {
 		// clears it, whether it held that lock or not.
 		$order->delete_meta_data( self::META_STRIPE_LOCK_PAYMENT );
 		$order->save_meta_data();
+	}
+
+	/**
+	 * Restarts the time limit of the payment lock this request holds.
+	 *
+	 * Call this before each charge and before saving its result, as the steps between them can outlast the lock.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $order The order that is being paid.
+	 * @return int|null The new expiry timestamp, or null when this request no longer holds the lock.
+	 */
+	public function renew_order_payment_lock( WC_Order $order ): ?int {
+		$order_id = $order->get_id();
+		$owner    = self::$payment_lock_owners[ $order_id ]['owner'] ?? null;
+		if ( null === $owner ) {
+			return null;
+		}
+
+		// One second early, like in lock_order_payment().
+		$expiry    = time() + self::PAYMENT_LOCK_TTL - 1;
+		$new_owner = WC_Stripe_Option_Lock::refresh( self::PAYMENT_LOCK_OPTION_PREFIX . $order_id, $owner );
+		if ( null === $new_owner ) {
+			return null;
+		}
+
+		self::$payment_lock_owners[ $order_id ] = [
+			'owner'  => $new_owner,
+			'expiry' => $expiry,
+		];
+
+		return $expiry;
+	}
+
+	/**
+	 * Whether another process took over the payment lock. Renews the lock when it is still held.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $order The order that is being paid.
+	 * @return bool
+	 */
+	public function has_lost_order_payment_lock( WC_Order $order ): bool {
+		return isset( self::$payment_lock_owners[ $order->get_id() ] ) && null === $this->renew_order_payment_lock( $order );
 	}
 
 	/**

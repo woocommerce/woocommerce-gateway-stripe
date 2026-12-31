@@ -181,6 +181,58 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Refreshing an owned lock gives it a new owner value with the current time, and the old value stops working.
+	 */
+	public function test_refresh_gives_an_owned_lock_a_new_owner(): void {
+		$first_owner = ( time() - 30 ) . ':first-owner';
+		$this->seed_lock( $first_owner );
+
+		$new_owner = WC_Stripe_Option_Lock::refresh( self::LOCK_NAME, $first_owner );
+
+		try {
+			$this->assertIsString( $new_owner );
+			$this->assertMatchesRegularExpression( '/^[0-9]+:[0-9a-f-]{36}$/', $new_owner );
+			$this->assertGreaterThanOrEqual( time() - 1, (int) strtok( $new_owner, ':' ) );
+			$this->assertSame( $new_owner, $this->read_lock() );
+		} finally {
+			$this->remove_lock( self::LOCK_NAME );
+		}
+	}
+
+	/**
+	 * A holder that lost its lock cannot refresh it, and the new owner's lock is left alone.
+	 *
+	 * @param string|null $seeded_value The lock row, or null when there is none.
+	 *
+	 * @dataProvider provide_locks_not_owned_by_the_caller
+	 */
+	public function test_refresh_ignores_a_lock_the_caller_does_not_own( ?string $seeded_value ): void {
+		$stale_owner = ( time() - 10 ) . ':stale-owner';
+		if ( null !== $seeded_value ) {
+			$this->seed_lock( $seeded_value );
+		}
+
+		try {
+			$this->assertNull( WC_Stripe_Option_Lock::refresh( self::LOCK_NAME, $stale_owner ) );
+			$this->assertSame( $seeded_value, $this->read_lock() );
+		} finally {
+			$this->remove_lock( self::LOCK_NAME );
+		}
+	}
+
+	/**
+	 * Provides lock rows that do not belong to the caller.
+	 *
+	 * @return array<string, array{0: string|null}>
+	 */
+	public function provide_locks_not_owned_by_the_caller(): array {
+		return [
+			'held by another request' => [ time() . ':rival-request' ],
+			'no lock row'             => [ null ],
+		];
+	}
+
+	/**
 	 * Forced release removes the lock whoever holds it.
 	 */
 	public function test_force_release_removes_any_lock(): void {
@@ -265,6 +317,26 @@ class WC_Stripe_Option_Lock_Test extends WP_UnitTestCase {
 		WC_Stripe_Option_Lock::release( $name, $owner );
 
 		try {
+			$this->assertSame( $owner, $this->read_lock( $name ) );
+		} finally {
+			$this->remove_lock( $name );
+		}
+	}
+
+	/**
+	 * Refresh must not overwrite an arbitrary option, even when the caller passes its exact value.
+	 *
+	 * @param string $name An unsupported option name.
+	 * @dataProvider provide_unsupported_lock_names
+	 */
+	public function test_refresh_ignores_unsupported_lock_names( string $name ): void {
+		$this->setExpectedIncorrectUsage( 'WC_Stripe_Option_Lock::refresh' );
+
+		$owner = time() . ':some-owner';
+		$this->seed_lock( $owner, $name );
+
+		try {
+			$this->assertNull( WC_Stripe_Option_Lock::refresh( $name, $owner ) );
 			$this->assertSame( $owner, $this->read_lock( $name ) );
 		} finally {
 			$this->remove_lock( $name );

@@ -2522,6 +2522,66 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	}
 
 	/**
+	 * Saves the PaymentIntent of an event on an order that has none.
+	 *
+	 * The order has none when Stripe's answer to the payment request was lost.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $order     The order, with no stored intent.
+	 * @param string   $intent_id The PaymentIntent ID from the event.
+	 * @return stdClass|null The intent, or null when it was not made for this order.
+	 * @throws WC_Stripe_Exception When the intent could not be retrieved, so that the event is retried.
+	 */
+	private function save_missing_intent_to_order( WC_Order $order, string $intent_id ): ?stdClass {
+		$intent = WC_Stripe_API::request( [], "payment_intents/$intent_id?expand[]=payment_method", 'GET' );
+		if ( ! $intent instanceof stdClass || ( $intent->id ?? '' ) !== $intent_id ) {
+			throw new WC_Stripe_Exception( "Could not retrieve the PaymentIntent {$intent_id} for order {$order->get_id()} from Stripe." ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+
+		// The order may have changed since the event arrived, so match them again.
+		$matched_order = $this->get_order_from_intent( $intent );
+		if ( ! $matched_order instanceof WC_Order || $matched_order->get_id() !== $order->get_id() ) {
+			return null;
+		}
+
+		$this->save_intent_to_order( $order, $intent );
+		WC_Stripe_Order_Helper::get_instance()->delete_unconfirmed_payments_for_intent( $order, $intent );
+
+		return $intent;
+	}
+
+	/**
+	 * Whether a payment found in Stripe must not be recorded on its order.
+	 *
+	 * The merchant may have cancelled the order or refunded the payment before it was found.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order      $order  The order.
+	 * @param stdClass      $intent The PaymentIntent that was found.
+	 * @param object|string $charge The charge of the PaymentIntent.
+	 * @return bool
+	 */
+	private function maybe_stop_recording_found_payment( WC_Order $order, stdClass $intent, $charge ): bool {
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$stored_order = $order_helper->get_uncached_order( $order ) ?? $order;
+
+		if ( $stored_order->has_status( OrderStatus::CANCELLED ) ) {
+			$this->handle_deferred_payment_for_cancelled_order( $stored_order, $intent->id );
+			return true;
+		}
+
+		/** This filter is documented in includes/class-wc-stripe-webhook-handler.php. */
+		if ( ! $stored_order->has_status( apply_filters( 'wc_stripe_allowed_payment_processing_statuses', [ OrderStatus::PENDING, OrderStatus::FAILED ], $stored_order ) ) ) {
+			WC_Stripe_Logger::debug( "Skipped processing deferred webhook for Stripe PaymentIntent {$intent->id} for order {$order->get_id()} - the order status changed." );
+			return true;
+		}
+
+		return $order_helper->maybe_hold_order_for_partial_refund( $stored_order, $charge, $intent );
+	}
+
+	/**
 	 * Handles a deferred payment_intent.succeeded event.
 	 *
 	 * @param WC_Order $order     The order object.
@@ -2531,8 +2591,14 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 		$intent = $this->get_intent_from_order( $order );
 		$this->throw_if_stored_intent_unavailable( $order, $intent );
 
+		$has_saved_intent = (bool) $intent;
+		if ( ! $has_saved_intent ) {
+			$intent = $this->save_missing_intent_to_order( $order, (string) $intent_id );
+		}
+
 		if ( ! $intent || $intent->id !== $intent_id ) {
-			WC_Stripe_Logger::debug( "Skipped processing deferred webhook for Stripe PaymentIntent {$intent_id} for order {$order->get_id()} - intent ID stored on order ({$intent->id}) doesn't match." );
+			$stored_intent_id = $intent->id ?? '';
+			WC_Stripe_Logger::debug( "Skipped processing deferred webhook for Stripe PaymentIntent {$intent_id} for order {$order->get_id()} - intent ID stored on order ({$stored_intent_id}) doesn't match." );
 			return;
 		}
 
@@ -2544,6 +2610,10 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 
 		if ( ! $charge ) {
 			WC_Stripe_Logger::debug( "Skipped processing deferred webhook for Stripe PaymentIntent {$intent_id} for order {$order->get_id()} - no charge found." );
+			return;
+		}
+
+		if ( ! $has_saved_intent && $this->maybe_stop_recording_found_payment( $order, $intent, $charge ) ) {
 			return;
 		}
 

@@ -47,19 +47,29 @@ class WC_Stripe_API {
 	private static $resend_deadline = 0;
 
 	/**
+	 * Checks whether a POST may still be sent. Null means always.
+	 *
+	 * @var callable|null
+	 */
+	private static $can_send_request = null;
+
+	/**
 	 * Runs the callback, and sends a POST once more when its result is unknown.
 	 *
 	 * The resend uses the same idempotency key, so Stripe never does the work twice.
 	 *
 	 * @since x.x.x
 	 *
-	 * @param callable $callback Code whose Stripe requests may be resent.
-	 * @param int      $deadline Unix timestamp by which a resend must finish. 0 means no limit.
+	 * @param callable      $callback Code whose Stripe requests may be resent.
+	 * @param int           $deadline Unix timestamp by which a resend must finish. 0 means no limit.
+	 * @param callable|null $can_send Called right before each POST. Return false to stop it.
 	 * @return mixed The callback's return value.
 	 */
-	public static function with_inconclusive_request_resend( callable $callback, int $deadline = 0 ) {
+	public static function with_inconclusive_request_resend( callable $callback, int $deadline = 0, ?callable $can_send = null ) {
 		$previous_resend                    = self::$resend_inconclusive_requests;
 		$previous_deadline                  = self::$resend_deadline;
+		$previous_can_send                  = self::$can_send_request;
+		self::$can_send_request             = $can_send ?? $previous_can_send;
 		self::$resend_inconclusive_requests = true;
 		self::$resend_deadline              = $previous_deadline > 0 && ( 0 === $deadline || $previous_deadline < $deadline ) ? $previous_deadline : $deadline;
 
@@ -68,6 +78,7 @@ class WC_Stripe_API {
 		} finally {
 			self::$resend_inconclusive_requests = $previous_resend;
 			self::$resend_deadline              = $previous_deadline;
+			self::$can_send_request             = $previous_can_send;
 		}
 	}
 
@@ -79,6 +90,16 @@ class WC_Stripe_API {
 	 */
 	private static function has_time_for_resend(): bool {
 		return 0 === self::$resend_deadline || time() + self::REQUEST_TIMEOUT <= self::$resend_deadline;
+	}
+
+	/**
+	 * Whether a POST may still be sent.
+	 *
+	 * @return bool
+	 * @phpstan-impure Runs the caller's check.
+	 */
+	private static function can_send_request(): bool {
+		return null === self::$can_send_request || (bool) ( self::$can_send_request )();
 	}
 
 	/**
@@ -404,10 +425,18 @@ class WC_Stripe_API {
 			'body'    => $request,
 			'timeout' => self::REQUEST_TIMEOUT,
 		];
-		$response     = wp_remote_post( self::ENDPOINT . $api, $request_args );
+
+		if ( 'POST' === $method && ! self::can_send_request() ) {
+			throw new WC_Stripe_Exception(
+				"Stripe API request {$method} {$api} was not sent because the caller stopped it.", // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+				__( 'This request was not sent to Stripe.', 'woocommerce-gateway-stripe' ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+			);
+		}
+
+		$response = wp_remote_post( self::ENDPOINT . $api, $request_args );
 
 		// With the same key, Stripe returns the first result if it has one.
-		if ( self::$resend_inconclusive_requests && 'POST' === $method && $idempotency_key && self::is_resendable_response( $response ) && self::has_time_for_resend() ) {
+		if ( self::$resend_inconclusive_requests && 'POST' === $method && $idempotency_key && self::is_resendable_response( $response ) && self::has_time_for_resend() && self::can_send_request() ) {
 			WC_Stripe_Logger::info(
 				"Stripe API request {$method} {$api} ended without a known outcome; sending it once more with the same idempotency key.",
 				WC_Stripe_Logger::redact_sensitive_data(

@@ -2361,16 +2361,31 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 			$request['shipping'] = $full_request['shipping'];
 		}
 
-		$level3_data                = $this->get_level3_data_from_order( $order );
-		$intent                     = WC_Stripe_API::request_with_level3_data(
-			$request,
-			'payment_intents',
-			$level3_data,
-			$order
-		);
+		$level3_data = $this->get_level3_data_from_order( $order );
+
+		// If Stripe's answer gets lost, a later renewal uses this to find the payment.
+		$order_helper        = WC_Stripe_Order_Helper::get_instance();
+		$unconfirmed_payment = $order_helper->add_unconfirmed_payment( $order, (string) ( $request['customer'] ?? '' ), (string) ( $request['metadata']['signature'] ?? '' ) );
+
+		try {
+			$intent = WC_Stripe_API::request_with_level3_data(
+				$request,
+				'payment_intents',
+				$level3_data,
+				$order
+			);
+		} catch ( WC_Stripe_Exception $e ) {
+			// Stripe did not take this payment, so there is nothing to look for later.
+			if ( ! $e instanceof WC_Stripe_Inconclusive_Request_Exception ) {
+				$order_helper->delete_unconfirmed_payment( $order, $unconfirmed_payment );
+			}
+			throw $e;
+		}
+
 		$is_authentication_required = $this->is_authentication_required_for_payment( $intent );
 
 		if ( ! empty( $intent->error ) && ! $is_authentication_required ) {
+			$order_helper->delete_unconfirmed_payment( $order, $unconfirmed_payment );
 			return $intent;
 		}
 
@@ -2386,9 +2401,46 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 		WC_Stripe_Logger::info( "Stripe PaymentIntent $intent_id initiated for order $order_id" );
 
 		// Save the intent ID to the order.
-		$this->save_intent_to_order( $order, $payment_intent );
+		if ( $this->can_save_new_intent( $order ) ) {
+			$this->save_intent_to_order( $order, $payment_intent );
+			$order_helper->delete_unconfirmed_payment( $order, $unconfirmed_payment );
+		} else {
+			WC_Stripe_Logger::info( "Stripe PaymentIntent $intent_id was not saved to order $order_id because another process took over the payment" );
+		}
 
 		return $intent;
+	}
+
+	/**
+	 * Whether a new PaymentIntent may be saved on the order.
+	 *
+	 * If another process took over, this must not replace the payment that process saved.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $order The order that is being paid for.
+	 * @return bool
+	 */
+	private function can_save_new_intent( $order ): bool {
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		if ( ! $order_helper->has_lost_order_payment_lock( $order ) ) {
+			return true;
+		}
+
+		// Locking reloads the order's meta, so read the known payment first.
+		$known_intent_id = (string) $order_helper->get_stripe_intent_id( $order );
+		$order_helper->unlock_order_payment( $order );
+		if ( $order_helper->lock_order_payment( $order ) ) {
+			return false;
+		}
+
+		$stored_order = $order_helper->get_uncached_order( $order );
+		if ( $stored_order && ! $stored_order->is_paid() && (string) $order_helper->get_stripe_intent_id( $stored_order ) === $known_intent_id ) {
+			return true;
+		}
+
+		$order_helper->unlock_order_payment( $order );
+		return false;
 	}
 
 	/** Verifies whether a certain ZIP code is valid for the US, incl. 4-digit extensions.

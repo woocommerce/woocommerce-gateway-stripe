@@ -213,7 +213,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$order_helper = $this->createPartialMock(
 			WC_Stripe_Order_Helper::class,
-			[ 'lock_order_payment', 'unlock_order_payment' ]
+			[ 'lock_order_payment', 'renew_order_payment_lock', 'unlock_order_payment' ]
 		);
 
 		$order_helper
@@ -222,6 +222,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 				$this->returnValue( false )
 			);
 
+		$order_helper->method( 'renew_order_payment_lock' )->willReturn( time() + 5 * MINUTE_IN_SECONDS );
 		$order_helper->method( 'unlock_order_payment' );
 
 		WC_Stripe_Order_Helper::set_instance( $order_helper );

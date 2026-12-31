@@ -580,7 +580,6 @@ trait WC_Stripe_Subscriptions_Trait {
 			return;
 		}
 
-		// The 5-minute lock can lapse mid-retry; only release it while it is still ours.
 		$our_lock = (string) $order_helper->get_order_existing_payment_lock( $renewal_order );
 		if ( '' === $our_lock ) {
 			WC_Stripe_Logger::error( "Stripe: skipping renewal attempt for order {$order_id} because we could not confirm the payment lock." );
@@ -591,12 +590,51 @@ trait WC_Stripe_Subscriptions_Trait {
 		$lock_expiry = (int) $our_lock;
 
 		try {
+			// The caller may hold an old copy of the order, so check the stored one.
+			$stored_order = $order_helper->get_uncached_order( $renewal_order );
+			if ( $stored_order && $stored_order->is_paid() ) {
+				WC_Stripe_Logger::info( "Stripe: skipping renewal order {$order_id} because it is already paid." );
+				return;
+			}
+
 			$this->process_subscription_payment_attempt( $amount, $renewal_order, $retry, $previous_error, $lock_expiry );
 		} finally {
-			if ( (string) $order_helper->get_order_existing_payment_lock( $renewal_order ) === $our_lock ) {
-				$order_helper->unlock_order_payment( $renewal_order );
-			}
+			// Releases the lock only while this request still holds it.
+			$order_helper->unlock_order_payment( $renewal_order );
 		}
+	}
+
+	/**
+	 * Logs and notes that a renewal was not charged because another process holds the payment lock.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $renewal_order The renewal order.
+	 * @return void
+	 */
+	private function note_renewal_not_attempted( WC_Order $renewal_order ): void {
+		WC_Stripe_Logger::error( "Stripe: not continuing a subscription renewal attempt for order {$renewal_order->get_id()} because its payment lock is no longer owned." );
+		$renewal_order->add_order_note( __( 'Stripe: this renewal was not charged because another attempt to process this payment had started.', 'woocommerce-gateway-stripe' ) );
+	}
+
+	/**
+	 * Builds the order note left when this request could not record Stripe's answer to a renewal payment.
+	 *
+	 * @param mixed $response The Stripe renewal response.
+	 * @return string
+	 */
+	private function get_renewal_payment_not_recorded_note( $response ): string {
+		$payment_id = is_object( $response ) && isset( $response->id ) && is_string( $response->id ) ? $response->id : '';
+
+		if ( '' === $payment_id ) {
+			return __( 'Stripe answered this renewal payment, but the result was not saved to this order because another attempt to process this payment had started. The order is updated when Stripe confirms the payment. You can also check it in the Stripe dashboard.', 'woocommerce-gateway-stripe' );
+		}
+
+		return sprintf(
+			/* translators: %s is a link to the payment in the Stripe dashboard. */
+			__( 'Stripe answered renewal payment %s, but the result was not saved to this order because another attempt to process this payment had started. The order is updated when Stripe confirms the payment. You can also check it in the Stripe dashboard.', 'woocommerce-gateway-stripe' ),
+			WC_Stripe_Helper::get_external_link( WC_Stripe_Helper::get_transaction_url_for_id( $payment_id, empty( $response->livemode ) ), $payment_id )
+		);
 	}
 
 	/**
@@ -610,8 +648,9 @@ trait WC_Stripe_Subscriptions_Trait {
 	 * @return void
 	 */
 	private function process_subscription_payment_attempt( $amount, $renewal_order, $retry = true, $previous_error = false, int $lock_expiry = 0 ) {
-		$radar_reason = false;
-		$response     = null;
+		$radar_reason    = false;
+		$response        = null;
+		$charge_not_sent = false;
 
 		try {
 			// Check for an existing intent, which is associated with the order.
@@ -619,9 +658,20 @@ trait WC_Stripe_Subscriptions_Trait {
 				return;
 			}
 
+			// An earlier attempt may have charged the customer without recording it.
+			if ( $this->maybe_record_existing_renewal_payment( $renewal_order ) ) {
+				return;
+			}
+
 			$prepared_source = $this->prepare_renewal_source( $amount, $renewal_order, $previous_error, $lock_expiry );
 
-			$payment_attempt            = $this->send_renewal_payment( $amount, $renewal_order, $prepared_source, $lock_expiry );
+			$renewed_expiry = WC_Stripe_Order_Helper::get_instance()->renew_order_payment_lock( $renewal_order );
+			if ( null === $renewed_expiry ) {
+				$this->note_renewal_not_attempted( $renewal_order );
+				return;
+			}
+
+			$payment_attempt            = $this->send_renewal_payment( $amount, $renewal_order, $prepared_source, $renewed_expiry, $charge_not_sent );
 			$response                   = $payment_attempt['response'];
 			$is_authentication_required = $payment_attempt['is_authentication_required'];
 
@@ -632,14 +682,14 @@ trait WC_Stripe_Subscriptions_Trait {
 
 				// Radar would block a retry too.
 				$can_retry = $this->is_retryable_error( $response->error ) && false === $radar_reason;
-				if ( $can_retry && $this->retry_renewal_payment( $amount, $renewal_order, $retry, $response->error, $lock_expiry ) ) {
+				if ( $can_retry && $this->retry_renewal_payment( $amount, $renewal_order, $retry, $response->error, $renewed_expiry ) ) {
 					return;
 				}
 
 				$this->note_and_throw_renewal_error( $renewal_order, $response, $can_retry );
 			}
 		} catch ( WC_Stripe_Exception $e ) {
-			$this->handle_failed_renewal( $e, $amount, $renewal_order, $response, $radar_reason );
+			$this->handle_failed_renewal( $e, $amount, $renewal_order, $response, $radar_reason, $charge_not_sent );
 			return;
 		}
 
@@ -712,18 +762,24 @@ trait WC_Stripe_Subscriptions_Trait {
 	 * @param WC_Order $renewal_order   The renewal order.
 	 * @param object   $prepared_source The prepared payment source.
 	 * @param int      $lock_expiry     Unix timestamp at which the lock expires.
+	 * @param bool     $charge_not_sent Set to true when the lock was lost before a request.
 	 * @return array{response: stdClass, is_authentication_required: bool}
-	 * @throws WC_Stripe_Exception When the request fails.
+	 * @throws WC_Stripe_Exception When the request fails or is not sent.
 	 */
-	private function send_renewal_payment( $amount, WC_Order $renewal_order, $prepared_source, int $lock_expiry ): array {
+	private function send_renewal_payment( $amount, WC_Order $renewal_order, $prepared_source, int $lock_expiry, bool &$charge_not_sent ): array {
 		$attempt_payment = function () use ( $amount, $renewal_order, $prepared_source ) {
 			return $this->attempt_subscription_renewal_payment( $amount, $renewal_order, $prepared_source );
 		};
 
+		// Request filters can be slow, so check the lock again right before each request.
+		$can_send = function () use ( $renewal_order, &$charge_not_sent ) {
+			$charge_not_sent = null === WC_Stripe_Order_Helper::get_instance()->renew_order_payment_lock( $renewal_order );
+
+			return ! $charge_not_sent;
+		};
+
 		// A timeout can hide a charge, so resend while the lock leaves 30 seconds to record the result.
-		return 0 < $lock_expiry
-			? WC_Stripe_API::with_inconclusive_request_resend( $attempt_payment, $lock_expiry - 30 )
-			: $attempt_payment();
+		return WC_Stripe_API::with_inconclusive_request_resend( $attempt_payment, $lock_expiry - 30, $can_send );
 	}
 
 	/**
@@ -822,9 +878,17 @@ trait WC_Stripe_Subscriptions_Trait {
 	 * @param WC_Order            $renewal_order   The renewal order.
 	 * @param stdClass|null       $response        The Stripe response, if any.
 	 * @param string|false        $radar_reason    Why Radar blocked the charge, or false.
+	 * @param bool                $charge_not_sent Whether the lock was lost before a request.
 	 * @return void
 	 */
-	private function handle_failed_renewal( WC_Stripe_Exception $e, $amount, WC_Order $renewal_order, $response, $radar_reason ): void {
+	private function handle_failed_renewal( WC_Stripe_Exception $e, $amount, WC_Order $renewal_order, $response, $radar_reason, bool $charge_not_sent ): void {
+		$order_helper    = WC_Stripe_Order_Helper::get_instance();
+		$is_inconclusive = $e instanceof WC_Stripe_Inconclusive_Request_Exception;
+		if ( $charge_not_sent && ! $is_inconclusive ) {
+			$this->note_renewal_not_attempted( $renewal_order );
+			return;
+		}
+
 		WC_Stripe_Logger::error(
 			'Error processing subscription renewal payment: ' . $e->getMessage(),
 			[
@@ -835,6 +899,12 @@ trait WC_Stripe_Subscriptions_Trait {
 			]
 		);
 
+		// Stripe may have taken the payment, so do not report it as failed.
+		if ( $is_inconclusive && null === $order_helper->renew_order_payment_lock( $renewal_order ) ) {
+			$renewal_order->add_order_note( __( 'Stripe: we do not know whether this renewal payment went through. Stripe did not confirm it, and another attempt to process this payment had started. Check the customer\'s payments in the Stripe dashboard before retrying.', 'woocommerce-gateway-stripe' ) );
+			return;
+		}
+
 		/**
 		 * Fires after Stripe payment processing fails for an order.
 		 *
@@ -842,6 +912,19 @@ trait WC_Stripe_Subscriptions_Trait {
 		 * @param WC_Order            $order The order that failed payment processing.
 		 */
 		do_action( 'wc_gateway_stripe_process_payment_error', $e, $renewal_order );
+
+		if ( null === $order_helper->renew_order_payment_lock( $renewal_order ) ) {
+			WC_Stripe_Logger::error( "Stripe: not recording a failed renewal attempt for order {$renewal_order->get_id()} because its payment lock is no longer owned." );
+			// No retry gets scheduled here, so tell the merchant why the renewal stopped.
+			$renewal_order->add_order_note(
+				sprintf(
+					/* translators: %s is the reason the renewal payment failed. */
+					__( 'Stripe: this renewal payment failed (%s), but the failure was not saved to this order because another attempt to process this payment had started. Check the order before retrying the renewal.', 'woocommerce-gateway-stripe' ),
+					$e->getLocalizedMessage()
+				)
+			);
+			return;
+		}
 
 		// Radar would block a retry too.
 		$is_blocked_by_radar = false !== $radar_reason;
@@ -963,6 +1046,13 @@ trait WC_Stripe_Subscriptions_Trait {
 	 */
 	private function handle_renewal_response( $amount, WC_Order $renewal_order, $response, bool $is_authentication_required ): void {
 		try {
+			if ( null === WC_Stripe_Order_Helper::get_instance()->renew_order_payment_lock( $renewal_order ) ) {
+				// Stripe may have taken the payment, so do not report it as failed.
+				WC_Stripe_Logger::error( "Stripe: subscription renewal order {$renewal_order->get_id()} response was not processed because its payment lock could not be renewed." );
+				$renewal_order->add_order_note( $this->get_renewal_payment_not_recorded_note( $is_authentication_required ? ( $response->error->payment_intent ?? null ) : $response ) );
+				return;
+			}
+
 			if ( $is_authentication_required ) {
 				$this->handle_renewal_authentication_required( $renewal_order, $response );
 			} elseif ( $this->is_charge_attempt_delayed( $response ) ) {
@@ -2062,6 +2152,340 @@ trait WC_Stripe_Subscriptions_Trait {
 		}
 
 		return (string) $charge->id;
+	}
+
+	/**
+	 * Looks for an earlier payment for this renewal, and records it instead of charging again.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $renewal_order The renewal order.
+	 * @return bool True when the renewal must not be charged.
+	 * @throws WC_Stripe_Exception When an earlier payment could not be checked.
+	 */
+	private function maybe_record_existing_renewal_payment( WC_Order $renewal_order ): bool {
+		$intent = $this->get_saved_renewal_intent( $renewal_order );
+
+		if ( ! $this->did_intent_take_payment( $intent ) ) {
+			$this->clear_failed_renewal_intent( $renewal_order, $intent );
+
+			$intent = $this->find_unconfirmed_renewal_intent( $renewal_order );
+			if ( null === $intent ) {
+				return false;
+			}
+		}
+
+		if ( WC_Stripe_Intent_Status::SUCCEEDED === $intent->status ) {
+			$this->record_existing_renewal_payment( $renewal_order, $intent );
+			return true;
+		}
+
+		$renewal_order->add_order_note(
+			sprintf(
+				/* translators: %s is a link to the payment in the Stripe dashboard. */
+				__( 'Stripe: did not charge this renewal again because payment %s is still in progress in Stripe. The order will be updated when it completes.', 'woocommerce-gateway-stripe' ),
+				$this->get_intent_dashboard_link( $intent )
+			)
+		);
+
+		return true;
+	}
+
+	/**
+	 * Whether a PaymentIntent took the payment, or still can without the customer.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param stdClass|null $intent The PaymentIntent, or null for none.
+	 * @return bool
+	 * @phpstan-assert-if-true stdClass $intent
+	 */
+	private function did_intent_take_payment( ?stdClass $intent ): bool {
+		return null !== $intent && in_array( $intent->status ?? '', WC_Stripe_Intent_Status::SUCCESSFUL_STATUSES, true );
+	}
+
+	/**
+	 * Returns the PaymentIntent saved on the renewal order.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $renewal_order The renewal order.
+	 * @return stdClass|null Null when the order has none, or this Stripe account does not know it.
+	 * @throws WC_Stripe_Exception When Stripe did not return it.
+	 */
+	private function get_saved_renewal_intent( WC_Order $renewal_order ): ?stdClass {
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+
+		// Another process may have saved a payment since this order was loaded.
+		$intent_id = (string) $order_helper->get_stripe_intent_id( $order_helper->get_uncached_order( $renewal_order ) ?? $renewal_order );
+		if ( '' === $intent_id ) {
+			return null;
+		}
+
+		$intent = WC_Stripe_API::request( [], "payment_intents/$intent_id?expand[]=payment_method", 'GET' );
+
+		// The store may have switched Stripe accounts.
+		if ( is_object( $intent ) && 'resource_missing' === ( $intent->error->code ?? '' ) ) {
+			return null;
+		}
+
+		if ( $intent instanceof stdClass && 'payment_intent' === ( $intent->object ?? '' ) ) {
+			return $intent;
+		}
+
+		// The saved payment may have succeeded, so do not risk a second charge.
+		$renewal_order->add_order_note(
+			sprintf(
+				/* translators: %s is the Stripe PaymentIntent ID. */
+				__( 'Stripe: did not charge this renewal because the status of its earlier payment %s could not be read. Check that payment in the Stripe dashboard before retrying.', 'woocommerce-gateway-stripe' ),
+				$intent_id
+			)
+		);
+		throw new WC_Stripe_Exception(
+			sprintf( 'The saved PaymentIntent %s for renewal order %d could not be read.', $intent_id, $renewal_order->get_id() ), // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+			__( 'The status of an earlier payment for this renewal could not be read.', 'woocommerce-gateway-stripe' ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		);
+	}
+
+	/**
+	 * Removes a failed payment from the order, so that webhooks can match the next one.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order      $renewal_order The renewal order.
+	 * @param stdClass|null $intent        The saved PaymentIntent, or null when Stripe does not know it.
+	 * @return void
+	 */
+	private function clear_failed_renewal_intent( WC_Order $renewal_order, ?stdClass $intent ): void {
+		// The customer can still finish a payment with any other status.
+		if ( null !== $intent && ! in_array( $intent->status ?? '', [ WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD, WC_Stripe_Intent_Status::CANCELED ], true ) ) {
+			return;
+		}
+
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		if ( ! $order_helper->get_stripe_intent_id( $renewal_order ) || null === $order_helper->renew_order_payment_lock( $renewal_order ) ) {
+			return;
+		}
+
+		$order_helper->delete_stripe_intent_id( $renewal_order );
+		$renewal_order->save_meta_data();
+	}
+
+	/**
+	 * Finds a payment for this renewal that Stripe took but the order does not know about.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $renewal_order The renewal order.
+	 * @return stdClass|null
+	 * @throws WC_Stripe_Exception When we cannot tell whether Stripe took an earlier payment.
+	 */
+	private function find_unconfirmed_renewal_intent( WC_Order $renewal_order ): ?stdClass {
+		$order_helper   = WC_Stripe_Order_Helper::get_instance();
+		$unchecked_note = __( 'Stripe: did not charge this renewal because we could not check whether an earlier payment went through. Check the customer\'s payments in the Stripe dashboard before retrying.', 'woocommerce-gateway-stripe' );
+
+		// Another process may have sent a payment since this order was loaded.
+		$stored_order = $order_helper->get_uncached_order( $renewal_order ) ?? $renewal_order;
+
+		foreach ( $order_helper->get_unconfirmed_payments( $stored_order ) as $payment ) {
+			$intent = $this->find_intent_for_unconfirmed_payment( $renewal_order, $payment, $unchecked_note );
+			if ( null !== $intent ) {
+				// Save it, so that webhooks can match it too.
+				if ( null !== $order_helper->renew_order_payment_lock( $renewal_order ) ) {
+					$order_helper->add_payment_intent_to_order( $intent->id, $renewal_order );
+					$order_helper->delete_unconfirmed_payments_for_intent( $stored_order, $intent );
+				}
+
+				return $intent;
+			}
+
+			// Stripe may still be working on a payment that was sent only minutes ago.
+			if ( time() < $payment['time'] + 10 * MINUTE_IN_SECONDS ) {
+				$this->stop_renewal_with_unknown_payment( $renewal_order, __( 'Stripe: did not charge this renewal because an earlier payment may still be in progress. Try again in 10 minutes.', 'woocommerce-gateway-stripe' ) );
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * Looks in Stripe for a payment that was sent for this renewal.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order                                               $renewal_order  The renewal order.
+	 * @param array{customer: string, signature: string, time: int} $payment        The note about the payment.
+	 * @param string                                                 $unchecked_note The order note for a failed lookup.
+	 * @return stdClass|null Null when Stripe did not take the payment.
+	 * @throws WC_Stripe_Exception When Stripe did not return the full list of payments.
+	 */
+	private function find_intent_for_unconfirmed_payment( WC_Order $renewal_order, array $payment, string $unchecked_note ): ?stdClass {
+		$query = [
+			'customer' => $payment['customer'],
+			// Allow for clock differences and slow requests.
+			'created'  => [
+				'gte' => $payment['time'] - 5 * MINUTE_IN_SECONDS,
+				'lte' => $payment['time'] + 10 * MINUTE_IN_SECONDS,
+			],
+			'limit'    => 100,
+		];
+
+		// The payment lock does not last long enough for an endless list.
+		for ( $page = 0; $page < 5; $page++ ) {
+			$list = WC_Stripe_API::request( [], 'payment_intents?' . http_build_query( $query, '', '&' ), 'GET' );
+
+			// The store may have switched Stripe accounts.
+			if ( is_object( $list ) && 'resource_missing' === ( $list->error->code ?? '' ) ) {
+				return null;
+			}
+
+			if ( ! is_object( $list ) || ! is_array( $list->data ?? null ) ) {
+				break;
+			}
+
+			foreach ( $list->data as $intent ) {
+				if ( ( $intent->metadata->signature ?? '' ) === $payment['signature'] && $this->did_intent_take_payment( $intent ) ) {
+					return $intent;
+				}
+			}
+
+			if ( empty( $list->has_more ) ) {
+				return null;
+			}
+
+			$last_intent = end( $list->data );
+			if ( empty( $last_intent->id ) ) {
+				break;
+			}
+			$query['starting_after'] = $last_intent->id;
+		}
+
+		$this->stop_renewal_with_unknown_payment( $renewal_order, $unchecked_note );
+	}
+
+	/**
+	 * Fails the renewal without charging, because an earlier payment may have gone through.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $renewal_order The renewal order.
+	 * @param string   $note          The order note that explains why.
+	 * @return void
+	 * @throws WC_Stripe_Exception Always.
+	 * @phpstan-return never
+	 */
+	private function stop_renewal_with_unknown_payment( WC_Order $renewal_order, string $note ): void {
+		$renewal_order->add_order_note( $note );
+
+		throw new WC_Stripe_Exception(
+			sprintf( 'The result of an earlier payment for renewal order %d is not known.', $renewal_order->get_id() ), // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+			__( 'The status of an earlier payment for this renewal could not be read.', 'woocommerce-gateway-stripe' ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		);
+	}
+
+	/**
+	 * Records an earlier successful payment on the renewal order.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $renewal_order The renewal order.
+	 * @param stdClass $intent        The succeeded PaymentIntent.
+	 * @return void
+	 */
+	private function record_existing_renewal_payment( WC_Order $renewal_order, stdClass $intent ): void {
+		$order_helper   = WC_Stripe_Order_Helper::get_instance();
+		$order_id       = $renewal_order->get_id();
+		$dashboard_link = $this->get_intent_dashboard_link( $intent );
+
+		try {
+			$charge = $this->resolve_stripe_charge_object( $this->get_latest_charge_for_subscription_renewal( $intent ) );
+		} catch ( WC_Stripe_Exception $charge_exception ) {
+			WC_Stripe_Logger::error( "Stripe: the charge lookup for the saved PaymentIntent {$intent->id} failed: " . $charge_exception->getLocalizedMessage() );
+			$charge = null;
+		}
+
+		if ( null === $charge ) {
+			$renewal_order->add_order_note(
+				sprintf(
+					/* translators: %s is a link to the payment in the Stripe dashboard. */
+					__( 'Stripe: did not charge this renewal again because payment %s already succeeded, but its details could not be read to record it. Check it in the Stripe dashboard.', 'woocommerce-gateway-stripe' ),
+					$dashboard_link
+				)
+			);
+			return;
+		}
+
+		if ( null === $order_helper->renew_order_payment_lock( $renewal_order ) ) {
+			WC_Stripe_Logger::error( "Stripe: the saved PaymentIntent {$intent->id} was not recorded on renewal order {$order_id} because its payment lock is no longer owned." );
+			$renewal_order->add_order_note( $this->get_renewal_payment_not_recorded_note( $intent ) );
+			return;
+		}
+
+		// A webhook may have recorded this payment already. A pending or failed order is never recorded.
+		$stored_order = $order_helper->get_uncached_order( $renewal_order ) ?? $renewal_order;
+		$is_recorded  = $stored_order->get_transaction_id() === $charge->id && ! $stored_order->has_status( [ OrderStatus::PENDING, OrderStatus::FAILED ] );
+		if ( $is_recorded || $stored_order->is_paid() ) {
+			WC_Stripe_Logger::info( "Stripe: skipping renewal order {$order_id} because PaymentIntent {$intent->id} is already recorded on it." );
+			return;
+		}
+
+		// The merchant may have cancelled or refunded the order.
+		if ( ! $stored_order->has_status( [ OrderStatus::PENDING, OrderStatus::FAILED, OrderStatus::ON_HOLD ] ) ) {
+			$stored_order->add_order_note(
+				sprintf(
+					/* translators: 1) link to the payment in the Stripe dashboard 2) order status. */
+					__( 'Stripe: payment %1$s for this renewal succeeded, but it was not recorded because the order status is %2$s. Refund the payment or update the order.', 'woocommerce-gateway-stripe' ),
+					$dashboard_link,
+					wc_get_order_status_name( $stored_order->get_status() )
+				)
+			);
+			return;
+		}
+
+		if ( $order_helper->maybe_hold_order_for_partial_refund( $stored_order, $charge, $intent ) ) {
+			return;
+		}
+
+		// The order total may have changed since the payment.
+		if ( ! $order_helper->intent_amount_matches_order( $stored_order, $intent ) ) {
+			$order_helper->hold_order_for_amount_mismatch( $stored_order, $intent );
+			return;
+		}
+
+		try {
+			$this->process_response( $charge, $stored_order );
+		} catch ( WC_Stripe_Exception $settlement_exception ) {
+			// The payment succeeded, so do not mark the renewal as failed.
+			WC_Stripe_Logger::error( "Stripe: PaymentIntent {$intent->id} could not be recorded on renewal order {$order_id}: " . $settlement_exception->getLocalizedMessage() );
+			$stored_order->add_order_note(
+				sprintf(
+					/* translators: %s is a link to the payment in the Stripe dashboard. */
+					__( 'Stripe: did not charge this renewal again because payment %s already succeeded, but it could not be recorded on this order. Check it in the Stripe dashboard.', 'woocommerce-gateway-stripe' ),
+					$dashboard_link
+				)
+			);
+			return;
+		}
+
+		$stored_order->add_order_note(
+			sprintf(
+				/* translators: %s is a link to the payment in the Stripe dashboard. */
+				__( 'Stripe: payment %s for this renewal had already succeeded, so it was recorded instead of charging the customer again.', 'woocommerce-gateway-stripe' ),
+				$dashboard_link
+			)
+		);
+	}
+
+	/**
+	 * Returns a link to a PaymentIntent in the Stripe dashboard.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param stdClass $intent The PaymentIntent.
+	 * @return string
+	 */
+	private function get_intent_dashboard_link( stdClass $intent ): string {
+		return WC_Stripe_Helper::get_external_link( WC_Stripe_Helper::get_transaction_url_for_id( $intent->id, empty( $intent->livemode ) ), $intent->id );
 	}
 
 	/**
