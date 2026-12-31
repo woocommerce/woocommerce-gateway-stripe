@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Allow shoppers to place an order on block checkout when their saved Stripe payment methods cannot be retrieved

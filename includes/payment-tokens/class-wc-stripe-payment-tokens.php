@@ -315,10 +315,6 @@ class WC_Stripe_Payment_Tokens {
 				}
 			}
 		} catch ( WC_Stripe_Exception $e ) {
-			// No shopper sees notices in sessionless contexts (admin, REST, CLI), so only queue one when a session exists.
-			if ( WC()->session ) {
-				wc_add_notice( $e->getLocalizedMessage(), 'error' );
-			}
 			WC_Stripe_Logger::error( 'Error getting customer payment tokens (upe) for customer: ' . $customer_id, [ 'error_message' => $e->getMessage() ] );
 
 			return $tokens;
@@ -468,7 +464,6 @@ class WC_Stripe_Payment_Tokens {
 					}
 				}
 			} catch ( WC_Stripe_Exception $e ) {
-				wc_add_notice( $e->getLocalizedMessage(), 'error' );
 				WC_Stripe_Logger::error( 'Error getting customer payment tokens (legacy) for customer: ' . $customer_id, [ 'error_message' => $e->getMessage() ] );
 			}
 		}
@@ -599,7 +594,6 @@ class WC_Stripe_Payment_Tokens {
 			add_action( 'woocommerce_payment_token_deleted', [ $this, 'woocommerce_payment_token_deleted' ], 10, 2 );
 
 		} catch ( WC_Stripe_Exception $e ) {
-			wc_add_notice( $e->getLocalizedMessage(), 'error' );
 			WC_Stripe_Logger::error( 'Error getting customer payment tokens (upe) for user: ' . $user_id, [ 'error_message' => $e->getMessage() ] );
 		}
 
