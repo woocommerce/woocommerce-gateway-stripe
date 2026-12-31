@@ -224,6 +224,9 @@
     "@wordpress/rich-text": "~7.33.2",
     "adm-zip": "^0.6.1",
     "basic-ftp": "^6.2.4",
+    "css-select": {
+      "domutils": "^4.1.0"
+    },
     "linkify-it": "^5.0.2",
     "markdown-it": "^14.3.3",
     "minimatch@3": "^3.1.5",
