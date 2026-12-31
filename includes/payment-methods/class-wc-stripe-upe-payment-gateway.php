@@ -1814,6 +1814,25 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	}
 
 	/**
+	 * The mounted Session cannot recover after amount validation invalidates its context.
+	 * Reloading activates the existing shopper-scoped fallback to standard payment.
+	 *
+	 * @since x.x.x
+	 * @param string $message Validation error shown to the shopper.
+	 * @return array
+	 */
+	private function get_checkout_session_validation_failure_response( string $message ): array {
+		$response = $this->get_checkout_failure_response( $message );
+		if ( WC_Stripe_Checkout_Session_Context::was_amount_mismatch_detected() ) {
+			$response['wc_stripe_checkout_session_refresh'] = 'yes';
+			if ( WC()->session && ! WC()->is_store_api_request() ) {
+				WC()->session->set( 'reload_checkout', true );
+			}
+		}
+		return $response;
+	}
+
+	/**
 	 * Cancels the redundant order core minted for a resubmit and empties the cart.
 	 *
 	 * Only cancels a pending or failed order, so a paid order is never touched. WooCommerce 11.0+
@@ -2177,7 +2196,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 						WC_Stripe_Logger::error( 'Checkout Session validation failed before order linking.', [ 'error_message' => $e->getMessage() ] );
 						$message = $e->getMessage();
 					}
-					return $this->get_checkout_failure_response( $message );
+					return $this->get_checkout_session_validation_failure_response( $message );
 				}
 				if ( ! $is_already_paid && $blocked ) {
 					return $this->get_checkout_failure_response( __( "We're not able to process this payment. Please try again later.", 'woocommerce-gateway-stripe' ) );
@@ -2329,7 +2348,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			);
 		} catch ( Exception $e ) {
 			WC_Stripe_Logger::error( 'Checkout Session validation failed before order linking.', [ 'error_message' => $e->getMessage() ] );
-			return $this->get_checkout_failure_response( $e->getMessage() );
+			return $this->get_checkout_session_validation_failure_response( $e->getMessage() );
 		}
 
 		// Resolve the method the customer actually picked: for Optimized Checkout the gateway type is

@@ -10,6 +10,9 @@ import { useEffect } from '@wordpress/element';
 import { dispatch, select } from '@wordpress/data';
 import { waitForPaymentElementCompletion } from 'wcstripe/blocks/wait-for-payment-element-completion';
 import { setWindowLocation } from 'wcstripe/test-utils/window-location';
+import { reloadPage } from 'wcstripe/utils/navigation';
+
+jest.mock( 'wcstripe/utils/navigation' );
 
 jest.mock( '@wordpress/element', () => ( {
 	...jest.requireActual( '@wordpress/element' ),
@@ -758,11 +761,33 @@ describe( 'CheckoutSessions hook tests', () => {
 
 		it( 'calls onCheckoutFail and returns error object', () => {
 			usePaymentFailHandler( onCheckoutFail, emitResponse );
+			expect( reloadPage ).not.toHaveBeenCalled();
 			expect( onCheckoutFailResult ).toEqual( {
 				type: 'failure',
 				messageContext: 'payments',
 				message:
 					'An error occurred during payment processing. Please try again.',
+			} );
+		} );
+
+		it( 'reloads an invalidated session into the standard payment flow', () => {
+			let handler;
+			usePaymentFailHandler( ( fn ) => {
+				handler = fn;
+			}, emitResponse );
+			const result = handler( {
+				processingResponse: {
+					paymentDetails: {
+						wc_stripe_checkout_session_refresh: 'yes',
+						errorMessage: 'Refresh checkout.',
+					},
+				},
+			} );
+			expect( reloadPage ).toHaveBeenCalledTimes( 1 );
+			expect( result ).toEqual( {
+				type: 'failure',
+				message: 'Refresh checkout.',
+				messageContext: 'payments',
 			} );
 		} );
 	} );

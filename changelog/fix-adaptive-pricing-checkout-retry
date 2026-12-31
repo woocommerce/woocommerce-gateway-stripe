@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Recover checkout after an Adaptive Pricing amount mismatch by reloading into standard Stripe payment

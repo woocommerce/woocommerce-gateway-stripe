@@ -1,6 +1,6 @@
 import * as paymentProcessing from '../payment-processing';
 import * as stripeUtils from 'wcstripe/stripe-utils';
-import { navigateTo } from 'wcstripe/utils/navigation';
+import { navigateTo, reloadPage } from 'wcstripe/utils/navigation';
 import { setWindowLocation } from 'wcstripe/test-utils/window-location';
 import { getAlreadyPaidOrderUrl } from 'wcstripe/stripe-utils/get-already-paid-order-url';
 
@@ -957,6 +957,32 @@ describe( 'payment-processing', () => {
 					loadActionsForProcess
 				);
 			};
+
+			it( 'reloads a rejected session into standard checkout without confirming', async () => {
+				const actions = {
+					validateElements: mockPassingValidateElements(),
+					getSession: jest.fn().mockResolvedValue( {} ),
+					confirm: jest.fn(),
+				};
+				const elements = createMockElements();
+				const api = createMockApi( elements );
+				await mountAndConfigureForProcess( api, elements, {
+					type: 'success',
+					actions,
+				} );
+				mockJQueryAjax.mockResolvedValueOnce( {
+					result: 'failure',
+					reload: true,
+				} );
+				paymentProcessing.processPayment(
+					api,
+					createMockForm(),
+					'card'
+				);
+				await flushPromises();
+				expect( actions.confirm ).not.toHaveBeenCalled();
+				expect( reloadPage ).toHaveBeenCalledTimes( 1 );
+			} );
 
 			it( 'submits form via AJAX, then confirms with order-received URL', async () => {
 				const orderReceivedUrl =

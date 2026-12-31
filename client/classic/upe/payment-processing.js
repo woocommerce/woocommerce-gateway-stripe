@@ -32,7 +32,7 @@ import {
 	blockCheckoutForm,
 	unblockCheckoutForm,
 } from '../../stripe-utils/checkout-form';
-import { navigateTo } from 'wcstripe/utils/navigation';
+import { navigateTo, reloadPage } from 'wcstripe/utils/navigation';
 import { __, sprintf } from '@wordpress/i18n';
 import {
 	OPTIMIZED_CHECKOUT_DEFAULT_LAYOUT,
@@ -1379,6 +1379,10 @@ export const processPayment = (
 				} );
 
 				if ( checkoutResponse.result !== 'success' ) {
+					if ( checkoutResponse.reload ) {
+						reloadPage();
+						return;
+					}
 					// WC core unblocks in its checkout AJAX complete handler; this path
 					// uses a direct jQuery.ajax call, so we must unblock explicitly.
 					unblockCheckoutForm( jQueryForm );

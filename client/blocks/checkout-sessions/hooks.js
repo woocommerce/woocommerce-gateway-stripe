@@ -2,6 +2,7 @@ import jQuery from 'jquery';
 import { useEffect, useRef } from '@wordpress/element';
 import { __ } from '@wordpress/i18n';
 import { dispatch, select } from '@wordpress/data';
+import { reloadPage } from 'wcstripe/utils/navigation';
 import { isSavePaymentMethodCheckboxChecked } from 'wcstripe/blocks/utils';
 import { normalizeReturnUrl } from 'wcstripe/stripe-utils/normalize-return-url';
 import { getAlreadyPaidOrderUrl } from 'wcstripe/stripe-utils/get-already-paid-order-url';
@@ -330,6 +331,12 @@ export const usePaymentFailHandler = ( onCheckoutFail, emitResponse ) => {
 	useEffect(
 		() =>
 			onCheckoutFail( ( { processingResponse: { paymentDetails } } ) => {
+				if (
+					paymentDetails?.wc_stripe_checkout_session_refresh === 'yes'
+				) {
+					reloadPage();
+				}
+
 				return {
 					type: 'failure',
 					message:

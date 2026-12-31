@@ -64,6 +64,7 @@ if [[ "adaptive-pricing" == "$project" ]]; then
 	# Cookie-gated mu-plugin that simulates the shopper's country for
 	# conversion tests (Stripe's "+location_XX" customer_email test hook).
 	cli sh -c "mkdir -p /var/www/html/wp-content/mu-plugins && cp /var/www/html/wp-content/plugins/woocommerce-gateway-stripe/tests/e2e/env/mu-plugins/wc-stripe-e2e-location-simulation.php /var/www/html/wp-content/mu-plugins/"
+	cli sh -c "cp /var/www/html/wp-content/plugins/woocommerce-gateway-stripe/tests/e2e/env/mu-plugins/wc-stripe-e2e-checkout-session-mismatch.php /var/www/html/wp-content/mu-plugins/"
 fi
 
 # The Link-off project runs against a second Stripe account. CI prepares the

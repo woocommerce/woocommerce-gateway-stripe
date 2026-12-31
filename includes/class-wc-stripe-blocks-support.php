@@ -66,6 +66,7 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 		add_action( 'woocommerce_rest_checkout_process_payment_with_context', [ $this, 'add_express_checkout_order_meta' ], 8, 2 );
 		add_action( 'woocommerce_rest_checkout_process_payment_with_context', [ $this, 'add_stripe_intents' ], 9999, 2 );
 		add_action( 'woocommerce_rest_checkout_process_payment_with_context', [ $this, 'fail_unprocessed_payment' ], 10000, 2 );
+		add_action( 'woocommerce_rest_checkout_process_payment_with_context', [ $this, 'add_checkout_session_recovery_notice' ], 10002, 2 );
 
 		if ( null === $express_checkout_configuration ) {
 			$helper                         = new WC_Stripe_Express_Checkout_Helper();
@@ -91,6 +92,7 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 
 		// Hooks to manually enqueue the block CSS, as WooCommerce doesn't have an API for styles.
 		add_filter( 'render_block_woocommerce/checkout', [ $this, 'maybe_enqueue_blocks_style' ] );
+		add_filter( 'render_block_woocommerce/checkout', [ $this, 'render_checkout_session_recovery_notice' ] );
 		add_filter( 'render_block_woocommerce/cart', [ $this, 'maybe_enqueue_blocks_style' ] );
 		// Add our blocks stylesheet to the editor styles for the WooCommerce Cart and Checkout blocks.
 		add_filter( 'register_block_type_args', [ $this, 'maybe_add_blocks_style_to_woocommerce_blocks_editor_styles' ], 10, 2 );
@@ -752,6 +754,75 @@ final class WC_Stripe_Blocks_Support extends AbstractPaymentMethodType {
 		);
 
 		throw new Exception( __( 'This payment method is not available right now. Please try again or use a different one.', 'woocommerce-gateway-stripe' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+	}
+
+	/**
+	 * Legacy payment processing clears notices, so queue the recovery explanation afterward
+	 * for WooCommerce's Store Notices block to display on the reloaded checkout.
+	 *
+	 * @since x.x.x
+	 * @param mixed $context Payment context supplied by the Store API hook.
+	 * @param mixed $result Payment result supplied by the Store API hook.
+	 * @return void
+	 */
+	public function add_checkout_session_recovery_notice( $context, $result ): void {
+		if ( ! $context instanceof PaymentContext || ! $result instanceof PaymentResult || ! WC()->session ) {
+			return;
+		}
+
+		if ( 'failure' !== $result->status || ! $this->is_stripe_payment_method( (string) $context->payment_method ) ) { // @phpstan-ignore property.protected, property.protected (Store API exposes these properties via __get().)
+			return;
+		}
+
+		$payment_details = $result->payment_details; // @phpstan-ignore property.protected (Store API exposes payment details via __get().)
+		if ( ! is_array( $payment_details ) || 'yes' !== ( $payment_details['wc_stripe_checkout_session_refresh'] ?? null ) ) {
+			return;
+		}
+
+		wc_add_notice(
+			__( 'Checkout was refreshed because the payment details were out of date. Please review your order total and enter your payment details again.', 'woocommerce-gateway-stripe' ),
+			'notice',
+			[ 'wc_stripe_checkout_session_recovery' => true ]
+		);
+	}
+
+	/**
+	 * Some checkout templates omit the Store Notices block. Display only our recovery notice
+	 * if that block has not already consumed it, leaving other plugins' notices untouched.
+	 *
+	 * @since x.x.x
+	 * @param mixed $content Rendered checkout block content.
+	 * @return mixed
+	 */
+	public function render_checkout_session_recovery_notice( $content ) {
+		if ( ! is_string( $content ) || is_admin() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || ! WC()->session ) {
+			return $content;
+		}
+
+		$notices = wc_get_notices();
+		$html    = '';
+		foreach ( $notices['notice'] ?? [] as $key => $notice ) {
+			if ( true !== ( $notice['data']['wc_stripe_checkout_session_recovery'] ?? null ) ) {
+				continue;
+			}
+
+			$html .= wc_kses_notice(
+				wc_get_template_html(
+					'notices/notice.php',
+					[
+						'messages' => [ $notice['notice'] ],
+						'notices'  => [ $notice ],
+					]
+				)
+			);
+			unset( $notices['notice'][ $key ] );
+		}
+
+		if ( '' !== $html ) {
+			wc_set_notices( $notices );
+		}
+
+		return $html . $content;
 	}
 
 	/**
