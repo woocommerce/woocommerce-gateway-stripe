@@ -690,9 +690,10 @@ async function createStripePaymentElement( api, paymentMethodType ) {
 		);
 	} else {
 		const upeSettings = getUpeSettings();
-		// createPaymentElement() (Checkout Sessions API) does not accept terms.link.
+		// createPaymentElement() (Checkout Sessions API) does not accept terms.link or terms.acss_debit.
 		if ( upeSettings.terms ) {
 			delete upeSettings.terms.link;
+			delete upeSettings.terms.acss_debit;
 		}
 		paymentElementOptions = {
 			...paymentElementOptions,

@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Prevent the payment form from failing to load on classic checkout when Adaptive Pricing and Pre-Authorized Debit are both enabled
