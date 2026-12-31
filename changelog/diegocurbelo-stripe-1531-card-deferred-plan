@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Reject classic Stripe checkout submissions with missing payment details before creating an order
