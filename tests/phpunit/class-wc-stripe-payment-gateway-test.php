@@ -2400,7 +2400,7 @@ class WC_Stripe_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 				$exception = $e;
 			}
 
-			$this->assertInstanceOf( WC_Stripe_Exception::class, $exception );
+			$this->assertInstanceOf( WC_Stripe_Transaction_Locked_Exception::class, $exception );
 
 			$second_order = wc_get_order( $second_order->get_id() );
 			$this->assertEmpty( $second_order->get_transaction_id() );
@@ -2699,6 +2699,8 @@ class WC_Stripe_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		}
 
 		$this->assertInstanceOf( WC_Stripe_Exception::class, $exception );
+		// A charge recorded on another order is a real failure, so callers must not keep retrying it.
+		$this->assertNotInstanceOf( WC_Stripe_Transaction_Locked_Exception::class, $exception );
 
 		$second_order = wc_get_order( $second_order->get_id() );
 		$this->assertEmpty( $second_order->get_transaction_id() );
@@ -2824,6 +2826,39 @@ class WC_Stripe_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Case {
 		$this->assertCount( 2, $requests );
 		$this->assertSame( 'POST', $requests[1]['method'] );
 		$this->assertSame( 'WooAddress', $requests[1]['body']['billing_details']['address']['line1'] );
+	}
+
+	/**
+	 * The deprecated lock methods share the order helper's lock, so a subclass still on them and
+	 * the plugin's own settlement code see each other's locks.
+	 *
+	 * @return void
+	 */
+	public function test_deprecated_payment_lock_methods_share_the_order_helper_lock(): void {
+		$this->setExpectedDeprecated( 'WC_Stripe_Payment_Gateway::lock_order_payment' );
+		$this->setExpectedDeprecated( 'WC_Stripe_Payment_Gateway::unlock_order_payment' );
+		$this->setExpectedDeprecated( 'WC_Stripe_Payment_Gateway::is_order_payment_locked' );
+		$this->setExpectedDeprecated( 'WC_Stripe_Payment_Gateway::get_order_existing_lock' );
+
+		$gateway = new class() extends WC_Stripe_UPE_Payment_Gateway {
+			public function check_payment_lock( $order ) {
+				return $this->is_order_payment_locked( $order );
+			}
+		};
+
+		$order        = WC_Helper_Order::create_order();
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+
+		$this->assertFalse( $order_helper->lock_order_payment( $order ) );
+		$this->assertTrue( $gateway->check_payment_lock( $order ) );
+		$this->assertTrue( $gateway->lock_order_payment( $order ) );
+
+		$order_helper->unlock_order_payment( $order );
+		$this->assertFalse( $gateway->lock_order_payment( $order ) );
+		$this->assertTrue( $order_helper->lock_order_payment( $order ) );
+
+		$gateway->unlock_order_payment( $order );
+		$this->assertFalse( $gateway->check_payment_lock( $order ) );
 	}
 
 	/**

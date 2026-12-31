@@ -18,6 +18,7 @@ const ExpressCheckoutEnableSection = ( { wallet = null } ) => {
 			<CardBody>
 				{ ( ! wallet || wallet === 'apple_pay' ) && (
 					<CheckboxControl
+						__nextHasNoMarginBottom
 						checked={ applePayEnabled }
 						onChange={ setApplePayEnabled }
 						label={ __(
@@ -32,6 +33,7 @@ const ExpressCheckoutEnableSection = ( { wallet = null } ) => {
 				) }
 				{ ( ! wallet || wallet === 'google_pay' ) && (
 					<CheckboxControl
+						__nextHasNoMarginBottom
 						checked={ googlePayEnabled }
 						onChange={ setGooglePayEnabled }
 						label={ __(

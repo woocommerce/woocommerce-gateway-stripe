@@ -69,6 +69,7 @@ const ManualCaptureControl = () => {
 	return (
 		<>
 			<CheckboxControl
+				__nextHasNoMarginBottom
 				onChange={ handleCheckboxToggle }
 				checked={ isManualCaptureEnabled }
 				label={ __(

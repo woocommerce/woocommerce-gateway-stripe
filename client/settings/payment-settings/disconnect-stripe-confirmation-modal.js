@@ -97,6 +97,7 @@ const DisconnectStripeConfirmationModal = ( {
 				{ canDeauthorize && (
 					<div className="wc-stripe-deauthorize-checkbox">
 						<CheckboxControl
+							__nextHasNoMarginBottom
 							checked={ shouldDeauthorize }
 							disabled={ status === 'pending' }
 							onChange={ setShouldDeauthorize }

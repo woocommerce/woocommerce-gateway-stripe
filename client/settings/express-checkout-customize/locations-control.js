@@ -44,6 +44,7 @@ const ExpressCheckoutLocationsControl = ( {
 				{ definitions.map( ( location ) => (
 					<li key={ location.key }>
 						<CheckboxControl
+							__nextHasNoMarginBottom
 							disabled={ ! methodEnabled }
 							checked={
 								methodEnabled &&
