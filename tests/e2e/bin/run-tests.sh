@@ -55,7 +55,7 @@ cli sh -c "cp /var/www/html/wp-content/plugins/woocommerce-gateway-stripe/tests/
 
 # The CLI listener forwards events without a registered localhost endpoint.
 # Adaptive Pricing tests declare endpoint availability in a Docker-only fixture.
-if [[ "adaptive-pricing" == "$project" ]]; then
+if [[ "adaptive-pricing" == "$project" || "blik-oc" == "$project" || "acss-oc" == "$project" ]]; then
 	echo "Seeding Adaptive Pricing prerequisites"
 	cli wp option patch insert woocommerce_stripe_settings pmc_enabled 'yes'
 	cli wp option patch insert woocommerce_stripe_settings test_webhook_data --format=json '{"id":"we_e2e_placeholder","secret":"whsec_e2e_placeholder"}'

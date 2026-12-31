@@ -89,10 +89,12 @@ const config = {
 			testMatch: '**/*.spec.js',
 			testIgnore: [
 				'**/acss.spec.js',
+				'**/acss-oc.spec.js',
 				'**/*optimized-checkout.spec.js',
 				'**/*optimized-checkout-link-off.spec.js',
 				'**/adaptive-pricing.spec.js',
 				'**/blik.spec.js',
+				'**/blik-oc.spec.js',
 				'**/becs.spec.js',
 				'**/isk.spec.js',
 				'**/free-trial-link.spec.js',
@@ -128,6 +130,14 @@ const config = {
 			name: 'acss',
 			testMatch: '**/acss.spec.js',
 			dependencies: [ 'acss-setup' ],
+			use: { ...devices[ 'Desktop Chrome' ] },
+		},
+		{
+			name: 'acss-oc',
+			testMatch: '**/acss-oc.spec.js',
+			dependencies: [ 'acss-setup' ],
+			// Each test sets the store-wide Adaptive Pricing mode.
+			workers: 1,
 			use: { ...devices[ 'Desktop Chrome' ] },
 		},
 		{
@@ -194,6 +204,14 @@ const config = {
 			name: 'blik',
 			testMatch: '**/blik.spec.js',
 			dependencies: [ 'blik-setup' ],
+			use: { ...devices[ 'Desktop Chrome' ] },
+		},
+		{
+			name: 'blik-oc',
+			testMatch: '**/blik-oc.spec.js',
+			dependencies: [ 'blik-setup' ],
+			// Each test sets the store-wide Adaptive Pricing mode.
+			workers: 1,
 			use: { ...devices[ 'Desktop Chrome' ] },
 		},
 		{

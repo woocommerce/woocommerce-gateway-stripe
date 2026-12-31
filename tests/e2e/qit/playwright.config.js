@@ -80,9 +80,11 @@ const config = {
 			testMatch: '**/*.spec.js',
 			testIgnore: [
 				'**/acss.spec.js',
+				'**/acss-oc.spec.js',
 				'**/optimized-checkout.spec.js',
 				'**/optimized-checkout-link-off.spec.js',
 				'**/blik.spec.js',
+				'**/blik-oc.spec.js',
 				'**/becs.spec.js',
 				'**/isk.spec.js',
 			],
