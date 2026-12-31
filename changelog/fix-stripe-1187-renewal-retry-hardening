@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Resend a subscription renewal payment that times out, without charging the customer twice

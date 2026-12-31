@@ -662,7 +662,14 @@ trait WC_Stripe_Subscriptions_Trait {
 				$prepared_source->source = '';
 			}
 
-			$payment_attempt            = $this->attempt_subscription_renewal_payment( $amount, $renewal_order, $prepared_source );
+			$attempt_payment = function () use ( $amount, $renewal_order, $prepared_source ) {
+				return $this->attempt_subscription_renewal_payment( $amount, $renewal_order, $prepared_source );
+			};
+
+			// A timeout can hide a charge, so resend while the lock leaves 30 seconds to record the result.
+			$payment_attempt            = 0 < $lock_expiry
+				? WC_Stripe_API::with_inconclusive_request_resend( $attempt_payment, $lock_expiry - 30 )
+				: $attempt_payment();
 			$response                   = $payment_attempt['response'];
 			$is_authentication_required = $payment_attempt['is_authentication_required'];
 
