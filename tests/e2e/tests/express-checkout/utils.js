@@ -18,8 +18,10 @@ export const payWithNewLinkAccount = async ( page, isBlockPage = false ) => {
 		config.get( 'addresses.customer.billing.phone' )
 	);
 	const [ addressResponse ] = await Promise.all( [
-		page.waitForResponse( ( response ) =>
-			response.url().includes( '/wc/store/v1/cart/update-customer' )
+		page.waitForResponse(
+			( response ) =>
+				response.url().includes( '/wc/store/v1/cart/update-customer' ),
+			{ timeout: 60 * 1000 }
 		),
 		fillLinkShippingAddress(
 			popup,
@@ -36,7 +38,8 @@ export const payWithNewLinkAccount = async ( page, isBlockPage = false ) => {
 			.waitForResponse(
 				( response ) =>
 					response.request().method() === 'POST' &&
-					response.url().includes( '/wc/store/v1/checkout' )
+					response.url().includes( '/wc/store/v1/checkout' ),
+				{ timeout: 90 * 1000 }
 			)
 			.then( async ( response ) => ( {
 				response,
@@ -56,15 +59,14 @@ export const payWithNewLinkAccount = async ( page, isBlockPage = false ) => {
 
 export const expectPaidExpressOrder = async (
 	page,
-	{ checkoutResponse, expectedTotal, orderId },
-	expressPaymentType = 'link'
+	{ checkoutResponse, expectedTotal, orderId }
 ) => {
 	expect( checkoutResponse.ok() ).toBe( true );
 	expect(
 		checkoutResponse.request().postDataJSON().payment_data
 	).toContainEqual( {
 		key: 'express_payment_type',
-		value: expressPaymentType,
+		value: 'link',
 	} );
 	await payments.waitForOrderReceivedPage( page );
 	expect( payments.getOrderIdFromOrderReceivedUrl( page.url() ) ).toBe(

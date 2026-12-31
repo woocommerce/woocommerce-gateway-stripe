@@ -109,9 +109,10 @@ for ( const scenario of scenarios ) {
 	test.describe( scenario.name, () => {
 		test.use( { accountSettings: scenario.settings ?? guestSettings } );
 
-		test( 'completes a Link payment @express-checkout', async ( {
-			page,
-		} ) => {
+		const tags = scenario.blocks
+			? '@blocks @express-checkout'
+			: '@express-checkout';
+		test( `completes a Link payment ${ tags }`, async ( { page } ) => {
 			test.setTimeout( 240 * 1000 );
 			let customerId = 0;
 			if ( scenario.loggedIn ) {
