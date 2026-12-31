@@ -23,7 +23,8 @@ button.stripe-gateway-stripelink-modal-trigger:hover {
 	align-items: center;
 	justify-content: center;
 }
-.wcstripe-payment-element + .wc-block-components-payment-methods__save-card-info {
+.wcstripe-payment-element + .wc-block-components-payment-methods__save-card-info,
+.wc-stripe-redirect-notice + .wc-block-components-payment-methods__save-card-info {
 	margin-top: 1.4em;
 }
 /* stylelint-disable selector-id-pattern */
@@ -47,8 +48,9 @@ button.stripe-gateway-stripelink-modal-trigger:hover {
 	align-items: center;
 	gap: 12px;
 	margin: 0;
-	padding: 24px 9px 8px;
+	padding: 16px 9px 0;
 	border: 0;
+	background: none;
 	min-inline-size: 0;
 	color: rgb(43, 45, 47);
 	font-family: 'Source Sans Pro', 'HelveticaNeue-Light', 'Helvetica Neue Light', 'Helvetica Neue', 'Helvetica', 'Arial', 'Lucida Grande', sans-serif;
