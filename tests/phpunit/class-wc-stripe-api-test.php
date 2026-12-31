@@ -1567,12 +1567,17 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Tests that a resend answered with idempotency_key_in_use is reported as inconclusive, so the
-	 * caller cannot retry it with a new key while Stripe is still working on the first request.
+	 * Tests that a resend answered without the first request's outcome is reported as inconclusive, so
+	 * the caller cannot retry with a new key. Stripe did answer, so an earlier outage flag is cleared.
+	 *
+	 * @dataProvider provide_resend_answers_without_an_outcome
+	 *
+	 * @param int    $code The HTTP status code of the second answer.
+	 * @param string $body The body of the second answer.
 	 */
-	public function test_request_reports_a_resend_that_is_still_in_progress_as_inconclusive() {
+	public function test_request_reports_a_resend_answered_without_an_outcome_as_inconclusive( int $code, string $body ) {
 		$sends    = 0;
-		$callback = function () use ( &$sends ) {
+		$callback = function () use ( &$sends, $code, $body ) {
 			++$sends;
 
 			if ( 1 === $sends ) {
@@ -1581,17 +1586,77 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 
 			return [
 				'response' => [
-					'code'    => 409,
-					'message' => 'Conflict',
+					'code'    => $code,
+					'message' => 'Error',
 				],
 				'headers'  => [],
-				'body'     => '{"error":{"type":"idempotency_error","code":"idempotency_key_in_use","message":"There is currently another in-progress request using this Stripe-Idempotency-Key."}}',
+				'body'     => $body,
 			];
 		};
 		add_filter( 'pre_http_request', $callback );
+		WC_Stripe_API_Outage_Status::record_outage();
+		$caught = null;
 
 		try {
-			$this->expectException( WC_Stripe_Inconclusive_Request_Exception::class );
+			WC_Stripe_API::with_inconclusive_request_resend(
+				function () {
+					return WC_Stripe_API::request( [ 'amount' => 100 ], 'payment_intents' );
+				}
+			);
+		} catch ( WC_Stripe_Exception $e ) {
+			$caught = $e;
+		} finally {
+			remove_filter( 'pre_http_request', $callback );
+			$in_outage = WC_Stripe_API_Outage_Status::is_in_outage();
+			WC_Stripe_API_Outage_Status::record_success();
+		}
+
+		$this->assertInstanceOf( WC_Stripe_Inconclusive_Request_Exception::class, $caught );
+		$this->assertSame( 2, $sends );
+		$this->assertFalse( $in_outage );
+	}
+
+	/**
+	 * Provides second answers that do not say what happened to the first request.
+	 *
+	 * @return array<string, array{int, string}>
+	 */
+	public function provide_resend_answers_without_an_outcome(): array {
+		return [
+			'first request still running' => [ 409, '{"error":{"type":"idempotency_error","code":"idempotency_key_in_use","message":"There is currently another in-progress request using this Stripe-Idempotency-Key."}}' ],
+			'rate limited'                => [ 429, '{"error":{"type":"invalid_request_error","code":"rate_limit","message":"Too many requests."}}' ],
+		];
+	}
+
+	/**
+	 * Tests that personal details in the first attempt's error are redacted when the resend is logged.
+	 */
+	public function test_request_redacts_the_first_error_when_logging_a_resend() {
+		$sends    = 0;
+		$callback = function () use ( &$sends ) {
+			++$sends;
+
+			return 1 === $sends ? new \WP_Error( 'http_request_failed', 'Failed: https://example.test/?email=jane%40example.test' ) : [
+				'response' => [
+					'code'    => 200,
+					'message' => 'OK',
+				],
+				'headers'  => [],
+				'body'     => '{"id":"pi_123","object":"payment_intent"}',
+			];
+		};
+		$logged   = [];
+		$logger   = $this->createMock( WC_Logger::class );
+		$logger->method( 'info' )->willReturnCallback(
+			function ( $message, $context = [] ) use ( &$logged ) {
+				$logged[] = $message . wp_json_encode( $context );
+			}
+		);
+		add_filter( 'pre_http_request', $callback );
+		add_filter( 'wc_stripe_logger_can_log', '__return_true' );
+		WC_Stripe_Logger::$logger = $logger;
+
+		try {
 			WC_Stripe_API::with_inconclusive_request_resend(
 				function () {
 					return WC_Stripe_API::request( [ 'amount' => 100 ], 'payment_intents' );
@@ -1599,8 +1664,14 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 			);
 		} finally {
 			remove_filter( 'pre_http_request', $callback );
-			$this->assertSame( 2, $sends );
+			remove_filter( 'wc_stripe_logger_can_log', '__return_true' );
+			WC_Stripe_Logger::$logger = null;
 		}
+
+		$logged = implode( "\n", $logged );
+		$this->assertStringContainsString( 'sending it once more', $logged );
+		$this->assertStringContainsString( 'idempotency_key', $logged );
+		$this->assertStringNotContainsString( 'jane', $logged );
 	}
 
 	/**

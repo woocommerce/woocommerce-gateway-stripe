@@ -405,18 +405,24 @@ class WC_Stripe_API {
 		if ( self::$resend_inconclusive_requests && 'POST' === $method && $idempotency_key && self::is_resendable_response( $response ) && self::has_time_for_resend() ) {
 			WC_Stripe_Logger::info(
 				"Stripe API request {$method} {$api} ended without a known outcome; sending it once more with the same idempotency key.",
-				[
-					'idempotency_key' => $idempotency_key,
-					'http_status'     => wp_remote_retrieve_response_code( $response ),
-					'error_message'   => is_wp_error( $response ) ? $response->get_error_message() : '',
-				]
+				WC_Stripe_Logger::redact_sensitive_data(
+					[
+						'idempotency_key' => $idempotency_key,
+						'http_status'     => wp_remote_retrieve_response_code( $response ),
+						'error_message'   => is_wp_error( $response ) ? $response->get_error_message() : '',
+					]
+				)
 			);
 			$response = wp_remote_post( self::ENDPOINT . $api, $request_args );
 
-			// Stripe is still working on the first request, so its outcome is still unknown. Returning
-			// this as an ordinary error would let the caller retry with a new key and do the work twice.
-			$resent_error = json_decode( (string) wp_remote_retrieve_body( $response ) );
-			if ( 409 === (int) wp_remote_retrieve_response_code( $response ) && 'idempotency_key_in_use' === ( $resent_error->error->code ?? '' ) ) {
+			// Stripe is still working on the first request, or rate limited the resend before looking up its
+			// key, so the outcome is still unknown. Returning this as an ordinary error would let the caller
+			// retry with a new key and do the work twice.
+			$resent_status = (int) wp_remote_retrieve_response_code( $response );
+			$resent_error  = json_decode( (string) wp_remote_retrieve_body( $response ) );
+			if ( 429 === $resent_status || ( 409 === $resent_status && 'idempotency_key_in_use' === ( $resent_error->error->code ?? '' ) ) ) {
+				// Stripe answered, so it is not down.
+				WC_Stripe_API_Outage_Status::record_success();
 				self::log_error_response(
 					$response,
 					$api,
@@ -430,7 +436,7 @@ class WC_Stripe_API {
 
 				throw new WC_Stripe_Inconclusive_Request_Exception(
 					print_r( $response, true ), // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-					__( 'The Stripe API is still processing this request. Please try again in a few minutes.', 'woocommerce-gateway-stripe' ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+					__( 'The result of this Stripe API request is not known yet. Please try again in a few minutes.', 'woocommerce-gateway-stripe' ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 				);
 			}
 		}
