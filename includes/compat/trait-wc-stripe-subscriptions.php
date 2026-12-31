@@ -614,7 +614,7 @@ trait WC_Stripe_Subscriptions_Trait {
 	 */
 	private function note_renewal_not_attempted( WC_Order $renewal_order ): void {
 		WC_Stripe_Logger::error( "Stripe: not continuing a subscription renewal attempt for order {$renewal_order->get_id()} because its payment lock is no longer owned." );
-		$renewal_order->add_order_note( __( 'Stripe: this renewal payment was not attempted because another process took over the payment before the charge began.', 'woocommerce-gateway-stripe' ) );
+		$renewal_order->add_order_note( __( 'Stripe: this renewal was not charged because another attempt to process this payment had started.', 'woocommerce-gateway-stripe' ) );
 	}
 
 	/**
@@ -627,12 +627,12 @@ trait WC_Stripe_Subscriptions_Trait {
 		$payment_id = is_object( $response ) && isset( $response->id ) && is_string( $response->id ) ? $response->id : '';
 
 		if ( '' === $payment_id ) {
-			return __( 'Stripe responded to this renewal payment, but the result was not saved to this order because another process took over the payment while it was running. The order is updated when Stripe confirms the payment; you can also check it in the Stripe dashboard.', 'woocommerce-gateway-stripe' );
+			return __( 'Stripe answered this renewal payment, but the result was not saved to this order because another attempt to process this payment had started. The order is updated when Stripe confirms the payment. You can also check it in the Stripe dashboard.', 'woocommerce-gateway-stripe' );
 		}
 
 		return sprintf(
 			/* translators: %s is a link to the payment in the Stripe dashboard. */
-			__( 'Stripe responded to renewal payment %s, but the result was not saved to this order because another process took over the payment while it was running. The order is updated when Stripe confirms the payment; you can also check it in the Stripe dashboard.', 'woocommerce-gateway-stripe' ),
+			__( 'Stripe answered renewal payment %s, but the result was not saved to this order because another attempt to process this payment had started. The order is updated when Stripe confirms the payment. You can also check it in the Stripe dashboard.', 'woocommerce-gateway-stripe' ),
 			WC_Stripe_Helper::get_external_link( WC_Stripe_Helper::get_transaction_url_for_id( $payment_id, empty( $response->livemode ) ), $payment_id )
 		);
 	}
@@ -665,7 +665,6 @@ trait WC_Stripe_Subscriptions_Trait {
 
 			$prepared_source = $this->prepare_renewal_source( $amount, $renewal_order, $previous_error, $lock_expiry );
 
-			// The steps above can be slow, so start the charge with a full lock.
 			$renewed_expiry = WC_Stripe_Order_Helper::get_instance()->renew_order_payment_lock( $renewal_order );
 			if ( null === $renewed_expiry ) {
 				$this->note_renewal_not_attempted( $renewal_order );
@@ -902,7 +901,7 @@ trait WC_Stripe_Subscriptions_Trait {
 
 		// Stripe may have taken the payment, so do not report it as failed.
 		if ( $is_inconclusive && null === $order_helper->renew_order_payment_lock( $renewal_order ) ) {
-			$renewal_order->add_order_note( __( 'Stripe: the result of this renewal payment is not known, because Stripe did not confirm it and another process took over the payment. Check the customer\'s payments in the Stripe dashboard before retrying.', 'woocommerce-gateway-stripe' ) );
+			$renewal_order->add_order_note( __( 'Stripe: we do not know whether this renewal payment went through. Stripe did not confirm it, and another attempt to process this payment had started. Check the customer\'s payments in the Stripe dashboard before retrying.', 'woocommerce-gateway-stripe' ) );
 			return;
 		}
 
@@ -914,14 +913,13 @@ trait WC_Stripe_Subscriptions_Trait {
 		 */
 		do_action( 'wc_gateway_stripe_process_payment_error', $e, $renewal_order );
 
-		// Listeners can be slow, so check the lock again before changing the order.
 		if ( null === $order_helper->renew_order_payment_lock( $renewal_order ) ) {
 			WC_Stripe_Logger::error( "Stripe: not recording a failed renewal attempt for order {$renewal_order->get_id()} because its payment lock is no longer owned." );
 			// No retry gets scheduled here, so tell the merchant why the renewal stopped.
 			$renewal_order->add_order_note(
 				sprintf(
 					/* translators: %s is the reason the renewal payment failed. */
-					__( 'Stripe: this renewal payment failed (%s), but the failure was not saved to this order because another process took over the payment while it was running. Check the order before retrying the renewal.', 'woocommerce-gateway-stripe' ),
+					__( 'Stripe: this renewal payment failed (%s), but the failure was not saved to this order because another attempt to process this payment had started. Check the order before retrying the renewal.', 'woocommerce-gateway-stripe' ),
 					$e->getLocalizedMessage()
 				)
 			);
@@ -1048,7 +1046,6 @@ trait WC_Stripe_Subscriptions_Trait {
 	 */
 	private function handle_renewal_response( $amount, WC_Order $renewal_order, $response, bool $is_authentication_required ): void {
 		try {
-			// Recording the result can be slow, so start it with a full lock.
 			if ( null === WC_Stripe_Order_Helper::get_instance()->renew_order_payment_lock( $renewal_order ) ) {
 				// Stripe may have taken the payment, so do not report it as failed.
 				WC_Stripe_Logger::error( "Stripe: subscription renewal order {$renewal_order->get_id()} response was not processed because its payment lock could not be renewed." );
@@ -2388,7 +2385,6 @@ trait WC_Stripe_Subscriptions_Trait {
 			return;
 		}
 
-		// The lookups can be slow, so check the lock again before changing the order.
 		if ( null === $order_helper->renew_order_payment_lock( $renewal_order ) ) {
 			WC_Stripe_Logger::error( "Stripe: the saved PaymentIntent {$intent->id} was not recorded on renewal order {$order_id} because its payment lock is no longer owned." );
 			$renewal_order->add_order_note( $this->get_renewal_payment_not_recorded_note( $intent ) );

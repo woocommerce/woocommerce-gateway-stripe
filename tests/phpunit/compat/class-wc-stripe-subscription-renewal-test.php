@@ -1638,7 +1638,7 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 
 		// No status change means no retry, so the order says why the renewal stopped.
 		$note_contents = wp_list_pluck( wc_get_order_notes( [ 'order_id' => $renewal_order->get_id() ] ), 'content' );
-		$this->assertStringContainsString( 'another process took over the payment', implode( "\n", $note_contents ) );
+		$this->assertStringContainsString( 'another attempt to process this payment had started', implode( "\n", $note_contents ) );
 	}
 
 	/**
@@ -2195,7 +2195,7 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 		$this->assertSame( 0, $result['new_charges'] );
 		$this->assertSame( 0, $error_hooks );
 		$this->assertSame( OrderStatus::PENDING, $result['order']->get_status() );
-		$this->assertStringContainsString( 'was not attempted because another process took over', $result['notes'] );
+		$this->assertStringContainsString( 'was not charged because another attempt', $result['notes'] );
 		$this->assertSame( $replacement_lock, $current_lock );
 	}
 
@@ -2249,7 +2249,7 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 		$this->assertSame( 1, $requests );
 		$this->assertSame( 0, $error_hooks );
 		$this->assertSame( OrderStatus::PENDING, wc_get_order( $order->get_id() )->get_status() );
-		$this->assertStringContainsString( 'the result of this renewal payment is not known', $notes );
+		$this->assertStringContainsString( 'we do not know whether this renewal payment went through', $notes );
 	}
 
 	/**

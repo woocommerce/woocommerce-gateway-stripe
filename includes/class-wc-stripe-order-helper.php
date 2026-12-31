@@ -2032,6 +2032,8 @@ class WC_Stripe_Order_Helper {
 	/**
 	 * Restarts the time limit of the payment lock this request holds.
 	 *
+	 * Call this before each charge and before saving its result, as the steps between them can outlast the lock.
+	 *
 	 * @since x.x.x
 	 *
 	 * @param WC_Order $order The order that is being paid.
