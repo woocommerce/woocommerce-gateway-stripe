@@ -20,6 +20,11 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	private const PAYMENT_METHOD_LOCK_OPTION_PREFIX = 'wc_stripe_payment_method_lock_';
 	private const PAYMENT_METHOD_LOCK_TTL           = 5 * MINUTE_IN_SECONDS;
 
+	// What happened to the order's stored Checkout Session before a new payment attempt.
+	private const STORED_SESSION_RETIRED = 'retired';
+	private const STORED_SESSION_BLOCKS  = 'blocks';
+	private const STORED_SESSION_SETTLED = 'settled';
+
 	/**
 	 * Upe Available Methods
 	 *
@@ -1719,7 +1724,11 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 
 			if ( $order instanceof WC_Order ) {
 				try {
-					if ( ! $this->retire_stored_checkout_session( $order ) ) {
+					$stored_session_result = $this->retire_stored_checkout_session( $order );
+					if ( self::STORED_SESSION_SETTLED === $stored_session_result ) {
+						return $this->get_settled_by_earlier_checkout_session_response( $order );
+					}
+					if ( self::STORED_SESSION_BLOCKS === $stored_session_result ) {
 						return $this->get_payment_already_in_progress_response();
 					}
 				} catch ( WC_Stripe_Exception $e ) {
@@ -1857,14 +1866,14 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	 *
 	 * @param WC_Order $order                  The order being paid.
 	 * @param string   $replacement_session_id The Checkout Session about to be linked, if any.
-	 * @return bool False when the stored session's payment may still succeed, or another request is processing the order's payment, so the new attempt must not go ahead.
+	 * @return string One of the STORED_SESSION_* constants: the session was retired, it blocks the new attempt (its payment may still succeed, or another request holds the order), or its payment settled the order.
 	 * @throws WC_Stripe_Exception When the stored session cannot be checked or expired.
 	 */
-	private function retire_stored_checkout_session( WC_Order $order, string $replacement_session_id = '' ): bool {
+	private function retire_stored_checkout_session( WC_Order $order, string $replacement_session_id = '' ): string {
 		$order_helper        = WC_Stripe_Order_Helper::get_instance();
 		$checkout_session_id = $order_helper->get_stripe_checkout_session_id( $order );
 		if ( ! is_string( $checkout_session_id ) || '' === $checkout_session_id || $replacement_session_id === $checkout_session_id ) {
-			return true;
+			return self::STORED_SESSION_RETIRED;
 		}
 
 		// Expiring the session makes Stripe send `checkout.session.expired`, often before it answers. Until the
@@ -1872,9 +1881,10 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		// this attempt is paying for. While the order is locked, the webhook is only re-queued, and by the time
 		// it runs again the session is no longer linked to the order.
 		if ( $order_helper->lock_order_payment( $order ) ) {
-			return false;
+			return self::STORED_SESSION_BLOCKS;
 		}
 
+		$settlement_attempted = false;
 		try {
 			// Webhooks find an Adaptive Pricing payment only through the session ID stored on the order,
 			// since its intent is created before the order exists. Unlinking a session that can still be
@@ -1895,6 +1905,13 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			}
 
 			if ( 'complete' === $checkout_session_status && $this->may_checkout_session_payment_succeed( $checkout_session, $order ) ) {
+				if ( $this->is_checkout_session_paid( $checkout_session ) ) {
+					$settlement_attempted = true;
+					if ( $this->settle_order_from_paid_checkout_session( $order, $checkout_session, $replacement_session_id ) ) {
+						return self::STORED_SESSION_SETTLED;
+					}
+				}
+
 				// One note per blocked attempt, so a merchant asked about repeated payment attempts can see each of them.
 				$order->add_order_note(
 					sprintf(
@@ -1903,7 +1920,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 						$checkout_session_id
 					)
 				);
-				return false;
+				return self::STORED_SESSION_BLOCKS;
 			}
 
 			if ( ! in_array( $checkout_session_status, [ 'expired', 'complete', 'missing' ], true ) ) {
@@ -1914,10 +1931,74 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			$order->save();
 			WC_Stripe_Checkout_Session_Context::delete_context( $checkout_session_id );
 
-			return true;
+			return self::STORED_SESSION_RETIRED;
 		} finally {
-			$order_helper->unlock_order_payment( $order );
+			// Unlocking can save the whole order on HPOS. After settling, the copy read before it is still
+			// pending and would be written back over the paid order, so a fresh one is unlocked instead.
+			$order_to_unlock = $settlement_attempted ? $order_helper->get_uncached_order( $order ) : null;
+			$order_helper->unlock_order_payment( $order_to_unlock ?? $order );
 		}
+	}
+
+	/**
+	 * Checks whether Stripe reports a Checkout Session's payment as received.
+	 *
+	 * @param object $checkout_session The Checkout Session from Stripe.
+	 * @return bool
+	 */
+	private function is_checkout_session_paid( object $checkout_session ): bool {
+		return 'paid' === ( $checkout_session->payment_status ?? '' );
+	}
+
+	/**
+	 * Settles a pending order from its stored Checkout Session, once Stripe confirms the session was paid.
+	 *
+	 * The caller must hold the order payment lock, which the webhook and reconciliation also take before settling.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $order                The order being paid, as read before the lock.
+	 * @param object   $checkout_session     The complete and paid Checkout Session stored on the order.
+	 * @param string   $submitted_session_id The Checkout Session the shopper just submitted, if any.
+	 * @return bool True when the order is paid afterwards.
+	 */
+	private function settle_order_from_paid_checkout_session( WC_Order $order, object $checkout_session, string $submitted_session_id ): bool {
+		// The checkout page confirms the submitted session once this request succeeds, so it must not be able
+		// to charge by then. That holds even when a webhook already paid the order, so it is expired first.
+		if ( '' !== $submitted_session_id ) {
+			try {
+				$this->expire_submitted_checkout_session_for_paid_order( $submitted_session_id, $order );
+			} catch ( Throwable $e ) {
+				WC_Stripe_Logger::info(
+					'Order not settled at checkout: the submitted Checkout Session could not be expired.',
+					[
+						'order_id'             => $order->get_id(),
+						'submitted_session_id' => $submitted_session_id,
+						'error_message'        => $e instanceof WC_Stripe_Exception ? $e->getLocalizedMessage() : $e->getMessage(),
+					]
+				);
+				return false;
+			}
+		}
+
+		$reconciliation = new WC_Stripe_Order_Reconciliation( $this, new WC_Stripe_Webhook_Handler() );
+		return $reconciliation->settle_paid_checkout_session( $order, $checkout_session );
+	}
+
+	/**
+	 * Builds the response for a payment attempt on an order its earlier Checkout Session already paid.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $order The paid order.
+	 * @return array The success response.
+	 */
+	private function get_settled_by_earlier_checkout_session_response( WC_Order $order ): array {
+		return [
+			'result'   => 'success',
+			// Flagged so the order-received page tells the shopper they were not charged again.
+			'redirect' => add_query_arg( WC_Stripe_Duplicate_Payment_Prevention::REDIRECT_QUERY_ARG, '1', $this->get_return_url( $order ) ),
+		];
 	}
 
 	/**
@@ -2304,7 +2385,23 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 		$order_helper = WC_Stripe_Order_Helper::get_instance();
 
 		try {
-			if ( ! $this->retire_stored_checkout_session( $order, $checkout_session_id ) ) {
+			$stored_session_result = $this->retire_stored_checkout_session( $order, $checkout_session_id );
+			if ( self::STORED_SESSION_SETTLED === $stored_session_result ) {
+				if ( WC()->cart instanceof WC_Cart ) {
+					WC()->cart->empty_cart();
+				}
+
+				// The browser skips confirming the submitted session on this flag, as for any already-paid order.
+				return $this->get_settled_by_earlier_checkout_session_response( $order ) + [ 'wc_stripe_checkout_session_already_paid' => 'yes' ];
+			}
+			if ( self::STORED_SESSION_BLOCKS === $stored_session_result ) {
+				// A paid order is not resumed by the next submission, so a session that could not be expired
+				// must not stay payable through the same cart on a new order.
+				$current_order = $order_helper->get_uncached_order( $order );
+				if ( $current_order && $current_order->is_paid() && WC()->cart instanceof WC_Cart ) {
+					WC()->cart->empty_cart();
+				}
+
 				return $this->get_payment_already_in_progress_response();
 			}
 		} catch ( WC_Stripe_Exception $e ) {
