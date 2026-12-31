@@ -415,12 +415,12 @@ class WC_Stripe_API {
 			);
 			$response = wp_remote_post( self::ENDPOINT . $api, $request_args );
 
-			// Stripe is still working on the first request, or rate limited the resend before looking up its
-			// key, so the outcome is still unknown. Returning this as an ordinary error would let the caller
-			// retry with a new key and do the work twice.
+			// Stripe is still working on the first request, or refused the resend (API key or rate limit) before
+			// looking up its idempotency key, so the outcome is still unknown. Returning this as an ordinary
+			// error would let the caller retry with a new key and do the work twice.
 			$resent_status = (int) wp_remote_retrieve_response_code( $response );
 			$resent_error  = json_decode( (string) wp_remote_retrieve_body( $response ) );
-			if ( 429 === $resent_status || ( 409 === $resent_status && 'idempotency_key_in_use' === ( $resent_error->error->code ?? '' ) ) ) {
+			if ( in_array( $resent_status, [ 401, 403, 429 ], true ) || ( 409 === $resent_status && 'idempotency_key_in_use' === ( $resent_error->error->code ?? '' ) ) ) {
 				// Stripe answered, so it is not down.
 				WC_Stripe_API_Outage_Status::record_success();
 				self::log_error_response(
@@ -435,7 +435,7 @@ class WC_Stripe_API {
 				);
 
 				throw new WC_Stripe_Inconclusive_Request_Exception(
-					print_r( $response, true ), // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+					"Stripe API request {$method} {$api} has no known outcome; the resend returned HTTP {$resent_status}.", // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 					__( 'The result of this Stripe API request is not known yet. Please try again in a few minutes.', 'woocommerce-gateway-stripe' ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 				);
 			}
@@ -459,7 +459,8 @@ class WC_Stripe_API {
 			self::log_error_response( $response, $api, $method, $error_data );
 
 			throw new WC_Stripe_Inconclusive_Request_Exception(
-				print_r( $response, true ), // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+				// Some callers log or show this message, so keep a proxy's error page out of it.
+				$is_outage ? print_r( $response, true ) : sprintf( 'Stripe API request %1$s %2$s returned HTTP %3$d.', $method, $api, wp_remote_retrieve_response_code( $response ) ), // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 				__( 'The Stripe API is temporarily unavailable. Please try again in a few minutes.', 'woocommerce-gateway-stripe' ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 			);
 		}

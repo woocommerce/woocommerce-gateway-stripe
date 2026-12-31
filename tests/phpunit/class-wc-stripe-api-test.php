@@ -1612,8 +1612,34 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 		}
 
 		$this->assertInstanceOf( WC_Stripe_Inconclusive_Request_Exception::class, $caught );
+		$this->assertSame( "Stripe API request POST payment_intents has no known outcome; the resend returned HTTP {$code}.", $caught->getMessage() );
 		$this->assertSame( 2, $sends );
 		$this->assertFalse( $in_outage );
+	}
+
+	/**
+	 * Tests that a proxy's error page stays out of the exception message, which some callers log or show.
+	 */
+	public function test_request_keeps_a_proxy_error_page_out_of_the_exception_message() {
+		$filter = $this->return_response(
+			[
+				'response' => [
+					'code'    => 520,
+					'message' => 'Unknown Error',
+				],
+				'headers'  => [],
+				'body'     => '<html>proxy error page</html>',
+			]
+		);
+		add_filter( 'pre_http_request', $filter );
+
+		try {
+			$this->expectException( WC_Stripe_Inconclusive_Request_Exception::class );
+			$this->expectExceptionMessageMatches( '/^Stripe API request POST payment_intents returned HTTP 520\.$/' );
+			WC_Stripe_API::request( [ 'amount' => 100 ], 'payment_intents' );
+		} finally {
+			remove_filter( 'pre_http_request', $filter );
+		}
 	}
 
 	/**
@@ -1625,6 +1651,8 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 		return [
 			'first request still running' => [ 409, '{"error":{"type":"idempotency_error","code":"idempotency_key_in_use","message":"There is currently another in-progress request using this Stripe-Idempotency-Key."}}' ],
 			'rate limited'                => [ 429, '{"error":{"type":"invalid_request_error","code":"rate_limit","message":"Too many requests."}}' ],
+			'key revoked'                 => [ 401, '{"error":{"type":"invalid_request_error","message":"Invalid API Key provided."}}' ],
+			'key lost its permission'     => [ 403, '{"error":{"type":"invalid_request_error","message":"The provided key does not have access."}}' ],
 		];
 	}
 
