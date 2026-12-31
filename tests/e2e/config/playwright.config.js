@@ -97,6 +97,7 @@ const config = {
 				'**/isk.spec.js',
 				'**/free-trial-link.spec.js',
 				'**/custom-fields-link.spec.js',
+				'**/express-checkout-payments.spec.js',
 			],
 			dependencies: [ 'default-setup' ],
 			use: { ...devices[ 'Desktop Chrome' ] },
@@ -117,6 +118,14 @@ const config = {
 				'**/custom-fields-link.spec.js',
 			],
 			dependencies: [ 'default-setup' ],
+			use: { ...devices[ 'Desktop Chrome' ] },
+		},
+		{
+			name: 'express-checkout-payments',
+			testMatch: '**/express-checkout-payments.spec.js',
+			dependencies: [ 'default-setup' ],
+			// Account options belong to the store, not the shopper's browser.
+			workers: 1,
 			use: { ...devices[ 'Desktop Chrome' ] },
 		},
 		{

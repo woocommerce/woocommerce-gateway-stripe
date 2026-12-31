@@ -60,6 +60,16 @@ const createSubscriptionPlan = async ( productId, subscriptionPlan ) => {
 };
 
 const get = {
+	accountSetting: async ( id ) => {
+		try {
+			const response = await api.get( `settings/account/${ id }` );
+			return response.data.value;
+		} catch ( error ) {
+			throw new Error(
+				`Could not read account setting ${ id } (HTTP ${ error.response?.status }).`
+			);
+		}
+	},
 	order: async ( orderId ) => {
 		const response = await api
 			.get( `orders/${ orderId }` )
@@ -160,6 +170,18 @@ const create = {
 };
 
 const update = {
+	accountSetting: async ( id, value ) => {
+		try {
+			const response = await api.put( `settings/account/${ id }`, {
+				value,
+			} );
+			return response.data.value;
+		} catch ( error ) {
+			throw new Error(
+				`Could not update account setting ${ id } (HTTP ${ error.response?.status }).`
+			);
+		}
+	},
 	customer: async ( customer ) => {
 		const response = await api
 			.put( 'customers', customer )
