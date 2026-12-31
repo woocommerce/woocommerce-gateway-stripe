@@ -600,13 +600,13 @@ trait WC_Stripe_Subscriptions_Trait {
 	}
 
 	/**
-	 * Runs one renewal attempt and its retries under the caller's lock.
+	 * Runs one renewal attempt and its retries. The caller holds the lock.
 	 *
 	 * @param float        $amount         The amount to charge.
 	 * @param WC_Order     $renewal_order  The renewal order.
 	 * @param bool         $retry          Should we retry the process?
 	 * @param object|false $previous_error Previous error object.
-	 * @param int          $lock_expiry    Unix timestamp at which the caller's payment lock expires. 0 when unknown.
+	 * @param int          $lock_expiry    Unix timestamp at which the lock expires. 0 when unknown.
 	 * @return void
 	 */
 	private function process_subscription_payment_attempt( $amount, $renewal_order, $retry = true, $previous_error = false, int $lock_expiry = 0 ) {
@@ -614,348 +614,361 @@ trait WC_Stripe_Subscriptions_Trait {
 		$response     = null;
 
 		try {
-			$order_id = $renewal_order->get_id();
-
 			// Check for an existing intent, which is associated with the order.
 			if ( $this->has_authentication_already_failed( $renewal_order ) ) {
 				return;
 			}
 
-			$this->log_and_throw_if_lock_expired( $lock_expiry, $renewal_order );
+			$prepared_source = $this->prepare_renewal_source( $amount, $renewal_order, $previous_error, $lock_expiry );
 
-			// Get source from order
-			$prepared_source = $this->prepare_order_source( $renewal_order );
-			$source_object   = $prepared_source->source_object;
-
-			if ( ! $prepared_source->customer ) {
-				throw new WC_Stripe_Exception(
-					'Failed to process renewal for order ' . $renewal_order->get_id() . '. Stripe customer id is missing in the order',
-					__( 'Customer not found', 'woocommerce-gateway-stripe' )
-				);
-			}
-
-			WC_Stripe_Logger::debug(
-				"Begin processing subscription payment for order {$order_id} for the amount of {$amount}",
-				[
-					'order_id' => $order_id,
-					'amount'   => $amount,
-				]
-			);
-
-			$this->log_and_throw_if_lock_expired( $lock_expiry, $renewal_order );
-
-			/*
-			 * If we're doing a retry and source is chargeable, we need to pass
-			 * a different idempotency key and retry for success.
-			 */
-			if ( is_object( $source_object ) && empty( $source_object->error ) && $this->need_update_idempotency_key( $source_object, $previous_error ) ) {
-				add_filter( 'wc_stripe_idempotency_key', [ $this, 'change_idempotency_key' ], 10, 2 );
-			}
-
-			/**
-			 * Filters whether retrying a renewal should fall back to the customer's default source.
-			 *
-			 * @param bool $use_default_source Whether to use the customer's default source.
-			 */
-			if ( ( $this->is_no_such_source_error( $previous_error ) || $this->is_no_linked_source_error( $previous_error ) ) && apply_filters( 'wc_stripe_use_default_customer_source', true ) ) {
-				// Passing empty source will charge customer default.
-				$prepared_source->source = '';
-			}
-
-			$attempt_payment = function () use ( $amount, $renewal_order, $prepared_source ) {
-				return $this->attempt_subscription_renewal_payment( $amount, $renewal_order, $prepared_source );
-			};
-
-			// A timeout can hide a charge, so resend while the lock leaves 30 seconds to record the result.
-			$payment_attempt            = 0 < $lock_expiry
-				? WC_Stripe_API::with_inconclusive_request_resend( $attempt_payment, $lock_expiry - 30 )
-				: $attempt_payment();
+			$payment_attempt            = $this->send_renewal_payment( $amount, $renewal_order, $prepared_source, $lock_expiry );
 			$response                   = $payment_attempt['response'];
 			$is_authentication_required = $payment_attempt['is_authentication_required'];
 
 			// It's only a failed payment if it's an error and it's not of the type 'authentication_required'.
 			// If it's 'authentication_required', then we should email the user and ask them to authenticate.
 			if ( ! empty( $response->error ) && ! $is_authentication_required ) {
-				// Compute once here so the catch block can reuse the result without a second API call.
 				$radar_reason = $this->is_charge_blocked_by_radar( $response );
 
-				// Both failure notes below surface this link, so build it once.
-				$request_log_link = isset( $response->error->request_log_url )
-					? WC_Stripe_Helper::get_external_link( $response->error->request_log_url )
-					: '';
-
-				// We want to retry — unless Stripe Radar blocked the charge, in which case retrying
-				// would just create another blocked charge and inflate the block rate.
-				if ( $this->is_retryable_error( $response->error ) && false === $radar_reason ) {
-					// Stop retrying once the lock lapses; a concurrent renewal may hold its own lock by then.
-					$lock_expired = $this->is_order_payment_lock_expired( $lock_expiry );
-
-					if ( $retry && ! $lock_expired ) {
-						if ( 5 <= $this->retry_interval ) {
-							$this->process_subscription_payment_attempt( $amount, $renewal_order, false, $response->error, $lock_expiry );
-							return;
-						}
-
-						sleep( $this->retry_interval );
-
-						++$this->retry_interval;
-
-						$lock_expired = $this->is_order_payment_lock_expired( $lock_expiry );
-						if ( ! $lock_expired ) {
-							$this->process_subscription_payment_attempt( $amount, $renewal_order, true, $response->error, $lock_expiry );
-							return;
-						}
-					}
-
-					if ( $lock_expired ) {
-						$this->log_renewal_lock_expired( $renewal_order, false );
-					}
-
-					$localized_message = sprintf(
-						/* translators: 1) error message from Stripe; 2) HTML link to the Stripe request log */
-						__( 'Sorry, we are unable to process the payment at this time. Reason: %1$s %2$s', 'woocommerce-gateway-stripe' ),
-						$response->error->message,
-						$request_log_link
-					);
-					$renewal_order->add_order_note( $localized_message );
-					throw new WC_Stripe_Exception( print_r( $response, true ), $localized_message );
+				// Radar would block a retry too.
+				$can_retry = $this->is_retryable_error( $response->error ) && false === $radar_reason;
+				if ( $can_retry && $this->retry_renewal_payment( $amount, $renewal_order, $retry, $response->error, $lock_expiry ) ) {
+					return;
 				}
 
-				if ( isset( $response->error->code ) && 'payment_intent_mandate_invalid' === $response->error->code ) {
-					$localized_message = __(
-						'The mandate used for this renewal payment is invalid. You may need to bring the customer back to your store and ask them to resubmit their payment information.',
-						'woocommerce-gateway-stripe'
-					);
-				} else {
-					$localized_message = WC_Stripe_Helper::get_localized_error_message_from_response( $response );
-				}
-
-				if ( '' !== $request_log_link ) {
-					$localized_message .= ' ' . $request_log_link;
-				}
-
-				$renewal_order->add_order_note( $localized_message );
-
-				throw new WC_Stripe_Exception( print_r( $response, true ), $localized_message );
+				$this->note_and_throw_renewal_error( $renewal_order, $response, $can_retry );
 			}
 		} catch ( WC_Stripe_Exception $e ) {
-			WC_Stripe_Logger::error(
-				'Error processing subscription renewal payment: ' . $e->getMessage(),
-				[
-					'order_id'          => $renewal_order->get_id(),
-					'amount'            => $amount,
-					'error_message'     => $e->getMessage(),
-					'localized_message' => $e->getLocalizedMessage(),
-				]
-			);
-
-			/**
-			 * Fires after Stripe payment processing fails for an order.
-			 *
-			 * @param WC_Stripe_Exception $e     The exception raised during payment processing.
-			 * @param WC_Order            $order The order that failed payment processing.
-			 */
-			do_action( 'wc_gateway_stripe_process_payment_error', $e, $renewal_order );
-
-			// Radar would block a retry too.
-			$is_blocked_by_radar = false !== $radar_reason;
-			$retry_rule_skipped  = $this->mark_renewal_order_failed( $renewal_order, $is_blocked_by_radar );
-
-			// Guard the Radar side effects, which include a hook that runs listener code.
-			try {
-				// Skipping the retry rule can't stop a retry that is already pending, e.g. when
-				// the renewal is processed by hand while one is scheduled. Cancel it so Radar
-				// doesn't block another charge.
-				if ( $is_blocked_by_radar ) {
-					$radar_cause = '';
-					switch ( $radar_reason ) {
-						case 'rule':
-							$radar_cause = __( 'Stripe Radar blocked payment for the saved payment method due to a custom Radar rule.', 'woocommerce-gateway-stripe' );
-							break;
-						case 'low_probability_of_authorization':
-							$radar_cause = __( 'Stripe blocked payment for the saved payment method due to low probability of authorization.', 'woocommerce-gateway-stripe' );
-							break;
-						case 'highest_risk_level':
-							$radar_cause = __( 'Stripe Radar blocked payment for the saved payment method as high risk.', 'woocommerce-gateway-stripe' );
-							break;
-						default:
-							$radar_cause = sprintf(
-								/* translators: %s is the Stripe Radar reason code returned by the API. */
-								__( 'Stripe Radar blocked payment for the saved payment method (reason: %s).', 'woocommerce-gateway-stripe' ),
-								$radar_reason
-							);
-							break;
-					}
-					$retry_cancelled_suffix = __( 'The automatic retry has been cancelled to prevent further blocked payment attempts.', 'woocommerce-gateway-stripe' );
-					$retry_skipped_suffix   = __( 'No automatic retry was scheduled, to prevent further blocked payment attempts.', 'woocommerce-gateway-stripe' );
-
-					try {
-						$subscriptions = function_exists( 'wcs_get_subscriptions_for_renewal_order' )
-							? wcs_get_subscriptions_for_renewal_order( $renewal_order )
-							: [];
-
-						$pending_retry_cancelled = false;
-						if ( class_exists( 'WCS_Retry_Manager' ) && method_exists( 'WCS_Retry_Manager', 'is_retry_enabled' ) && WCS_Retry_Manager::is_retry_enabled() && method_exists( 'WCS_Retry_Manager', 'store' ) ) {
-							$retry_store = WCS_Retry_Manager::store();
-							$last_retry  = method_exists( $retry_store, 'get_last_retry_for_order' ) ? $retry_store->get_last_retry_for_order( $renewal_order->get_id() ) : null;
-							if ( $last_retry && 'pending' === $last_retry->get_status() ) {
-								$last_retry->update_status( 'cancelled' );
-								$pending_retry_cancelled = true;
-							}
-							foreach ( $subscriptions as $subscription ) {
-								if ( $subscription->get_date( 'payment_retry' ) > 0 ) {
-									$subscription->delete_date( 'payment_retry' );
-								}
-							}
-						}
-
-						// Only a pending retry counts as cancelled. A retry that is running keeps its
-						// payment_retry date until it finishes, so clearing that date cancels nothing.
-						$radar_note = $radar_cause;
-						if ( $pending_retry_cancelled ) {
-							$radar_note .= ' ' . $retry_cancelled_suffix;
-						} elseif ( $retry_rule_skipped ) {
-							$radar_note .= ' ' . $retry_skipped_suffix;
-						}
-
-						foreach ( $subscriptions as $subscription ) {
-							$subscription->add_order_note( $radar_note );
-						}
-						$renewal_order->add_order_note( $radar_note );
-					} catch ( Exception $radar_e ) {
-						WC_Stripe_Logger::error(
-							'Failed to cancel scheduled retry after Stripe Radar blocked subscription renewal: ' . $radar_e->getMessage(),
-							[ 'order_id' => $renewal_order->get_id() ]
-						);
-					}
-
-					/**
-					 * Fires when a subscription renewal payment is blocked by Stripe Radar.
-					 *
-					 * @param WC_Order    $renewal_order The renewal order blocked by Radar.
-					 * @param object|null $response      The Stripe API error response.
-					 * @param string      $radar_reason  The Radar block reason (e.g. 'rule', 'highest_risk_level').
-					 */
-					do_action( 'wc_stripe_subscription_renewal_blocked_by_radar', $renewal_order, $response, $radar_reason );
-				}
-			} catch ( Exception $exception ) {
-				WC_Stripe_Logger::error(
-					'Error while handling a Stripe Radar-blocked subscription renewal: ' . $exception->getMessage(),
-					[ 'order_id' => $renewal_order->get_id() ]
-				);
-			}
-
+			$this->handle_failed_renewal( $e, $amount, $renewal_order, $response, $radar_reason );
 			return;
 		}
 
+		$this->handle_renewal_response( $amount, $renewal_order, $response, $is_authentication_required );
+	}
+
+	/**
+	 * Prepares the payment source for a renewal charge.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param float        $amount         The amount to charge.
+	 * @param WC_Order     $renewal_order  The renewal order.
+	 * @param object|false $previous_error Error from the attempt before this one.
+	 * @param int          $lock_expiry    Unix timestamp at which the lock expires.
+	 * @return object
+	 * @throws WC_Stripe_Exception When the lock expired or the customer is missing.
+	 */
+	private function prepare_renewal_source( $amount, WC_Order $renewal_order, $previous_error, int $lock_expiry ) {
+		$this->log_and_throw_if_lock_expired( $lock_expiry, $renewal_order );
+
+		// Get source from order
+		$prepared_source = $this->prepare_order_source( $renewal_order );
+		$source_object   = $prepared_source->source_object;
+
+		if ( ! $prepared_source->customer ) {
+			throw new WC_Stripe_Exception(
+				'Failed to process renewal for order ' . $renewal_order->get_id() . '. Stripe customer id is missing in the order', // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+				__( 'Customer not found', 'woocommerce-gateway-stripe' ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+			);
+		}
+
+		WC_Stripe_Logger::debug(
+			"Begin processing subscription payment for order {$renewal_order->get_id()} for the amount of {$amount}",
+			[
+				'order_id' => $renewal_order->get_id(),
+				'amount'   => $amount,
+			]
+		);
+
+		$this->log_and_throw_if_lock_expired( $lock_expiry, $renewal_order );
+
+		/*
+		 * If we're doing a retry and source is chargeable, we need to pass
+		 * a different idempotency key and retry for success.
+		 */
+		if ( is_object( $source_object ) && empty( $source_object->error ) && $this->need_update_idempotency_key( $source_object, $previous_error ) ) {
+			add_filter( 'wc_stripe_idempotency_key', [ $this, 'change_idempotency_key' ], 10, 2 );
+		}
+
+		/**
+		 * Filters whether retrying a renewal should fall back to the customer's default source.
+		 *
+		 * @param bool $use_default_source Whether to use the customer's default source.
+		 */
+		if ( ( $this->is_no_such_source_error( $previous_error ) || $this->is_no_linked_source_error( $previous_error ) ) && apply_filters( 'wc_stripe_use_default_customer_source', true ) ) {
+			// Passing empty source will charge customer default.
+			$prepared_source->source = '';
+		}
+
+		return $prepared_source;
+	}
+
+	/**
+	 * Sends the renewal charge to Stripe.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param float    $amount          The amount to charge.
+	 * @param WC_Order $renewal_order   The renewal order.
+	 * @param object   $prepared_source The prepared payment source.
+	 * @param int      $lock_expiry     Unix timestamp at which the lock expires.
+	 * @return array{response: stdClass, is_authentication_required: bool}
+	 * @throws WC_Stripe_Exception When the request fails.
+	 */
+	private function send_renewal_payment( $amount, WC_Order $renewal_order, $prepared_source, int $lock_expiry ): array {
+		$attempt_payment = function () use ( $amount, $renewal_order, $prepared_source ) {
+			return $this->attempt_subscription_renewal_payment( $amount, $renewal_order, $prepared_source );
+		};
+
+		// A timeout can hide a charge, so resend while the lock leaves 30 seconds to record the result.
+		return 0 < $lock_expiry
+			? WC_Stripe_API::with_inconclusive_request_resend( $attempt_payment, $lock_expiry - 30 )
+			: $attempt_payment();
+	}
+
+	/**
+	 * Runs the renewal again after a temporary Stripe error.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param float    $amount        The amount to charge.
+	 * @param WC_Order $renewal_order The renewal order.
+	 * @param bool     $retry         Whether a retry is allowed.
+	 * @param object   $error         The Stripe error.
+	 * @param int      $lock_expiry   Unix timestamp at which the lock expires.
+	 * @return bool Whether the renewal was run again.
+	 */
+	private function retry_renewal_payment( $amount, WC_Order $renewal_order, $retry, $error, int $lock_expiry ): bool {
+		// Stop retrying once the lock lapses; a concurrent renewal may hold its own lock by then.
+		$lock_expired = $this->is_order_payment_lock_expired( $lock_expiry );
+
+		if ( $retry && ! $lock_expired ) {
+			if ( 5 <= $this->retry_interval ) {
+				$this->process_subscription_payment_attempt( $amount, $renewal_order, false, $error, $lock_expiry );
+				return true;
+			}
+
+			sleep( $this->retry_interval );
+
+			++$this->retry_interval;
+
+			$lock_expired = $this->is_order_payment_lock_expired( $lock_expiry );
+			if ( ! $lock_expired ) {
+				$this->process_subscription_payment_attempt( $amount, $renewal_order, true, $error, $lock_expiry );
+				return true;
+			}
+		}
+
+		if ( $lock_expired ) {
+			$this->log_renewal_lock_expired( $renewal_order, false );
+		}
+
+		return false;
+	}
+
+	/**
+	 * Adds the Stripe error to the order as a note, then throws it.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $renewal_order The renewal order.
+	 * @param stdClass $response      The Stripe error response.
+	 * @param bool     $is_temporary  Whether the error is temporary.
+	 * @return void
+	 * @throws WC_Stripe_Exception Always.
+	 * @phpstan-return never
+	 */
+	private function note_and_throw_renewal_error( WC_Order $renewal_order, $response, bool $is_temporary ): void {
+		$request_log_link = isset( $response->error->request_log_url )
+			? WC_Stripe_Helper::get_external_link( $response->error->request_log_url )
+			: '';
+
+		if ( $is_temporary ) {
+			$localized_message = sprintf(
+				/* translators: 1) error message from Stripe; 2) HTML link to the Stripe request log */
+				__( 'Sorry, we are unable to process the payment at this time. Reason: %1$s %2$s', 'woocommerce-gateway-stripe' ),
+				$response->error->message,
+				$request_log_link
+			);
+			$renewal_order->add_order_note( $localized_message );
+			throw new WC_Stripe_Exception( print_r( $response, true ), $localized_message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+
+		if ( isset( $response->error->code ) && 'payment_intent_mandate_invalid' === $response->error->code ) {
+			$localized_message = __(
+				'The mandate used for this renewal payment is invalid. You may need to bring the customer back to your store and ask them to resubmit their payment information.',
+				'woocommerce-gateway-stripe'
+			);
+		} else {
+			$localized_message = WC_Stripe_Helper::get_localized_error_message_from_response( $response );
+		}
+
+		if ( '' !== $request_log_link ) {
+			$localized_message .= ' ' . $request_log_link;
+		}
+
+		$renewal_order->add_order_note( $localized_message );
+
+		throw new WC_Stripe_Exception( print_r( $response, true ), $localized_message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+	}
+
+	/**
+	 * Records a failed renewal attempt on the order.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Stripe_Exception $e               The error that ended the attempt.
+	 * @param float               $amount          The amount to charge.
+	 * @param WC_Order            $renewal_order   The renewal order.
+	 * @param stdClass|null       $response        The Stripe response, if any.
+	 * @param string|false        $radar_reason    Why Radar blocked the charge, or false.
+	 * @return void
+	 */
+	private function handle_failed_renewal( WC_Stripe_Exception $e, $amount, WC_Order $renewal_order, $response, $radar_reason ): void {
+		WC_Stripe_Logger::error(
+			'Error processing subscription renewal payment: ' . $e->getMessage(),
+			[
+				'order_id'          => $renewal_order->get_id(),
+				'amount'            => $amount,
+				'error_message'     => $e->getMessage(),
+				'localized_message' => $e->getLocalizedMessage(),
+			]
+		);
+
+		/**
+		 * Fires after Stripe payment processing fails for an order.
+		 *
+		 * @param WC_Stripe_Exception $e     The exception raised during payment processing.
+		 * @param WC_Order            $order The order that failed payment processing.
+		 */
+		do_action( 'wc_gateway_stripe_process_payment_error', $e, $renewal_order );
+
+		// Radar would block a retry too.
+		$is_blocked_by_radar = false !== $radar_reason;
+		$retry_rule_skipped  = $this->mark_renewal_order_failed( $renewal_order, $is_blocked_by_radar );
+
+		if ( ! $is_blocked_by_radar ) {
+			return;
+		}
+
+		// The hook below runs other plugins' code, which can throw.
 		try {
+			$this->cancel_retry_after_radar_block( $renewal_order, $radar_reason, $retry_rule_skipped );
 
-			// Either the charge was successfully captured, or it requires further authentication.
+			/**
+			 * Fires when a subscription renewal payment is blocked by Stripe Radar.
+			 *
+			 * @param WC_Order    $renewal_order The renewal order blocked by Radar.
+			 * @param object|null $response      The Stripe API error response.
+			 * @param string      $radar_reason  The Radar block reason (e.g. 'rule', 'highest_risk_level').
+			 */
+			do_action( 'wc_stripe_subscription_renewal_blocked_by_radar', $renewal_order, $response, $radar_reason );
+		} catch ( Exception $exception ) {
+			WC_Stripe_Logger::error(
+				'Error while handling a Stripe Radar-blocked subscription renewal: ' . $exception->getMessage(),
+				[ 'order_id' => $renewal_order->get_id() ]
+			);
+		}
+	}
+
+	/**
+	 * Cancels the pending retry of a renewal that Radar blocked, and adds notes about it.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $renewal_order      The renewal order.
+	 * @param string   $radar_reason       Why Radar blocked the charge.
+	 * @param bool     $retry_rule_skipped Whether a new retry was skipped.
+	 * @return void
+	 */
+	private function cancel_retry_after_radar_block( WC_Order $renewal_order, string $radar_reason, bool $retry_rule_skipped ): void {
+		$retry_cancelled_suffix = __( 'The automatic retry has been cancelled to prevent further blocked payment attempts.', 'woocommerce-gateway-stripe' );
+		$retry_skipped_suffix   = __( 'No automatic retry was scheduled, to prevent further blocked payment attempts.', 'woocommerce-gateway-stripe' );
+
+		try {
+			$subscriptions = function_exists( 'wcs_get_subscriptions_for_renewal_order' )
+				? wcs_get_subscriptions_for_renewal_order( $renewal_order )
+				: [];
+
+			$pending_retry_cancelled = false;
+			if ( class_exists( 'WCS_Retry_Manager' ) && method_exists( 'WCS_Retry_Manager', 'is_retry_enabled' ) && WCS_Retry_Manager::is_retry_enabled() && method_exists( 'WCS_Retry_Manager', 'store' ) ) {
+				$retry_store = WCS_Retry_Manager::store();
+				$last_retry  = method_exists( $retry_store, 'get_last_retry_for_order' ) ? $retry_store->get_last_retry_for_order( $renewal_order->get_id() ) : null;
+				if ( $last_retry && 'pending' === $last_retry->get_status() ) {
+					$last_retry->update_status( 'cancelled' );
+					$pending_retry_cancelled = true;
+				}
+				foreach ( $subscriptions as $subscription ) {
+					if ( $subscription->get_date( 'payment_retry' ) > 0 ) {
+						$subscription->delete_date( 'payment_retry' );
+					}
+				}
+			}
+
+			// A retry that is already running cannot be cancelled, so only count a pending one.
+			$radar_note = $this->get_radar_block_note( $radar_reason );
+			if ( $pending_retry_cancelled ) {
+				$radar_note .= ' ' . $retry_cancelled_suffix;
+			} elseif ( $retry_rule_skipped ) {
+				$radar_note .= ' ' . $retry_skipped_suffix;
+			}
+
+			foreach ( $subscriptions as $subscription ) {
+				$subscription->add_order_note( $radar_note );
+			}
+			$renewal_order->add_order_note( $radar_note );
+		} catch ( Exception $radar_e ) {
+			WC_Stripe_Logger::error(
+				'Failed to cancel scheduled retry after Stripe Radar blocked subscription renewal: ' . $radar_e->getMessage(),
+				[ 'order_id' => $renewal_order->get_id() ]
+			);
+		}
+	}
+
+	/**
+	 * Explains why Radar blocked a renewal charge.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param string $radar_reason The Radar reason code.
+	 * @return string
+	 */
+	private function get_radar_block_note( string $radar_reason ): string {
+		switch ( $radar_reason ) {
+			case 'rule':
+				return __( 'Stripe Radar blocked payment for the saved payment method due to a custom Radar rule.', 'woocommerce-gateway-stripe' );
+			case 'low_probability_of_authorization':
+				return __( 'Stripe blocked payment for the saved payment method due to low probability of authorization.', 'woocommerce-gateway-stripe' );
+			case 'highest_risk_level':
+				return __( 'Stripe Radar blocked payment for the saved payment method as high risk.', 'woocommerce-gateway-stripe' );
+			default:
+				return sprintf(
+					/* translators: %s is the Stripe Radar reason code returned by the API. */
+					__( 'Stripe Radar blocked payment for the saved payment method (reason: %s).', 'woocommerce-gateway-stripe' ),
+					$radar_reason
+				);
+		}
+	}
+
+	/**
+	 * Records Stripe's answer to a renewal charge on the order.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param float    $amount                     The amount charged.
+	 * @param WC_Order $renewal_order              The renewal order.
+	 * @param stdClass $response                   The Stripe response.
+	 * @param bool     $is_authentication_required Whether the customer must authenticate.
+	 * @return void
+	 */
+	private function handle_renewal_response( $amount, WC_Order $renewal_order, $response, bool $is_authentication_required ): void {
+		try {
 			if ( $is_authentication_required ) {
-				$id = $this->get_subscription_renewal_authentication_charge_id( $response->error->payment_intent, $order_id );
-
-				/**
-				 * Fires when a Stripe payment requires customer authentication.
-				 *
-				 * @param WC_Order          $order    The order that requires authentication.
-				 * @param object|array|null $response Stripe API response.
-				 */
-				do_action( 'wc_gateway_stripe_process_payment_authentication_required', $renewal_order, $response );
-
-				$error_message = __( 'This transaction requires authentication.', 'woocommerce-gateway-stripe' );
-				$renewal_order->add_order_note( $error_message );
-
-				if ( '' !== $id ) {
-					$renewal_order->set_transaction_id( $id );
-				}
-				$renewal_order->update_status(
-					OrderStatus::FAILED,
-					'' === $id
-						? __( 'Stripe payment awaiting authentication by user.', 'woocommerce-gateway-stripe' )
-						/* translators: %s is the charge Id */
-						: sprintf( __( 'Stripe charge awaiting authentication by user: %s.', 'woocommerce-gateway-stripe' ), $id )
-				);
-				if ( is_callable( [ $renewal_order, 'save' ] ) ) {
-					$renewal_order->save();
-				}
+				$this->handle_renewal_authentication_required( $renewal_order, $response );
 			} elseif ( $this->is_charge_attempt_delayed( $response ) ) {
-				$charge_attempt_at = $response->processing->card->customer_notification->completes_at;
-				$attempt_date      = wp_date( get_option( 'date_format', 'F j, Y' ), $charge_attempt_at, wp_timezone() );
-				$attempt_time      = wp_date( get_option( 'time_format', 'g:i a' ), $charge_attempt_at, wp_timezone() );
-
-				$message = '';
-				if ( ! empty( $response->processing->card->customer_notification->approval_requested ) ) {
-					$message = sprintf(
-						/* translators: 1) a date in the format yyyy-mm-dd, e.g. 2021-09-21; 2) time in the 24-hour format HH:mm, e.g. 23:04 */
-						__( 'The customer must authorize this payment via the pre-debit notification sent to them by their card issuing bank, before %1$s at %2$s, when the charge will be attempted.', 'woocommerce-gateway-stripe' ),
-						$attempt_date,
-						$attempt_time
-					);
-				} else {
-					$message = sprintf(
-						/* translators: 1) a date in the format yyyy-mm-dd, e.g. 2021-09-21; 2) time in the 24-hour format HH:mm, e.g. 23:04 */
-						__( 'The charge will be attempted on %1$s at %2$s.', 'woocommerce-gateway-stripe' ),
-						$attempt_date,
-						$attempt_time
-					);
-				}
-
-				$renewal_order->add_order_note( $message );
-				$renewal_order->update_status( OrderStatus::PENDING );
-				if ( is_callable( [ $renewal_order, 'save' ] ) ) {
-					$renewal_order->save();
-				}
-
-				/**
-				 * Fires when a subscription charge attempt is delayed by Stripe.
-				 *
-				 * @param object|array $response      Stripe API response.
-				 * @param WC_Order     $renewal_order Renewal order associated with the charge attempt.
-				 */
-				do_action( 'wc_gateway_stripe_process_payment_subscription_charge_attempt_delayed', $response, $renewal_order );
+				$this->handle_delayed_renewal_charge( $renewal_order, $response );
 			} else {
-				// The charge was successfully captured
-				/** This action is documented in includes/class-wc-stripe-webhook-handler.php. */
-				do_action_deprecated(
-					'wc_gateway_stripe_process_payment',
-					[ $response, $renewal_order ],
-					'9.7.0',
-					'wc_gateway_stripe_process_payment_charge',
-					'The wc_gateway_stripe_process_payment action is deprecated. Use wc_gateway_stripe_process_payment_charge instead.'
-				);
-
-				// Use the last charge within the intent, or the full response body in case of SEPA.
-				try {
-					$latest_charge = $this->resolve_stripe_charge_object( $this->get_latest_charge_for_subscription_renewal( $response ) );
-				} catch ( WC_Stripe_Exception $charge_exception ) {
-					// The payment may have gone through, so leave the note below.
-					WC_Stripe_Logger::error( "Stripe: the charge lookup for subscription renewal order {$order_id} failed: " . $charge_exception->getLocalizedMessage() );
-					$latest_charge = null;
-				}
-
-				if (
-					'payment_intent' === ( $response->object ?? '' )
-					&& WC_Stripe_Intent_Status::PROCESSING === ( $response->status ?? '' )
-					&& null === $latest_charge
-				) {
-					// The saved intent lets a later webhook complete the renewal.
-					// Reporting failure now could prompt a retry while payment is still processing.
-					return;
-				}
-
-				$charge_response = $latest_charge ?? $response;
-
-				// Stripe reported success, so do not fail the order. A later webhook can record the payment.
-				if ( ! $this->is_stripe_charge_object( $charge_response ) ) {
-					$renewal_order->add_order_note( $this->get_renewal_without_charge_note( $response ) );
-					// Do not log the full response: it holds private data.
-					WC_Stripe_Logger::error(
-						sprintf( 'Stripe: the renewal response %s for order %d did not contain a readable charge.', $this->describe_stripe_response_for_log( $response ), $order_id )
-					);
-					return;
-				}
-
-				$this->process_response( $charge_response, $renewal_order );
+				$this->handle_successful_renewal( $renewal_order, $response );
 			}
 		} catch ( WC_Stripe_Exception $e ) {
 			WC_Stripe_Logger::error(
@@ -973,6 +986,144 @@ trait WC_Stripe_Subscriptions_Trait {
 			 */
 			do_action( 'wc_gateway_stripe_process_payment_error', $e, $renewal_order );
 		}
+	}
+
+	/**
+	 * Fails the renewal order and asks the customer to authenticate the payment.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $renewal_order The renewal order.
+	 * @param stdClass $response      The Stripe response.
+	 * @return void
+	 */
+	private function handle_renewal_authentication_required( WC_Order $renewal_order, $response ): void {
+		$id = $this->get_subscription_renewal_authentication_charge_id( $response->error->payment_intent, $renewal_order->get_id() );
+
+		/**
+		 * Fires when a Stripe payment requires customer authentication.
+		 *
+		 * @param WC_Order          $order    The order that requires authentication.
+		 * @param object|array|null $response Stripe API response.
+		 */
+		do_action( 'wc_gateway_stripe_process_payment_authentication_required', $renewal_order, $response );
+
+		$error_message = __( 'This transaction requires authentication.', 'woocommerce-gateway-stripe' );
+		$renewal_order->add_order_note( $error_message );
+
+		if ( '' !== $id ) {
+			$renewal_order->set_transaction_id( $id );
+		}
+		$renewal_order->update_status(
+			OrderStatus::FAILED,
+			'' === $id
+				? __( 'Stripe payment awaiting authentication by user.', 'woocommerce-gateway-stripe' )
+				/* translators: %s is the charge Id */
+				: sprintf( __( 'Stripe charge awaiting authentication by user: %s.', 'woocommerce-gateway-stripe' ), $id )
+		);
+		if ( is_callable( [ $renewal_order, 'save' ] ) ) {
+			$renewal_order->save();
+		}
+	}
+
+	/**
+	 * Keeps the renewal order pending until the bank allows the charge.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $renewal_order The renewal order.
+	 * @param stdClass $response      The Stripe response.
+	 * @return void
+	 */
+	private function handle_delayed_renewal_charge( WC_Order $renewal_order, $response ): void {
+		$charge_attempt_at = $response->processing->card->customer_notification->completes_at;
+		$attempt_date      = wp_date( get_option( 'date_format', 'F j, Y' ), $charge_attempt_at, wp_timezone() );
+		$attempt_time      = wp_date( get_option( 'time_format', 'g:i a' ), $charge_attempt_at, wp_timezone() );
+
+		$message = '';
+		if ( ! empty( $response->processing->card->customer_notification->approval_requested ) ) {
+			$message = sprintf(
+				/* translators: 1) a date in the format yyyy-mm-dd, e.g. 2021-09-21; 2) time in the 24-hour format HH:mm, e.g. 23:04 */
+				__( 'The customer must authorize this payment via the pre-debit notification sent to them by their card issuing bank, before %1$s at %2$s, when the charge will be attempted.', 'woocommerce-gateway-stripe' ),
+				$attempt_date,
+				$attempt_time
+			);
+		} else {
+			$message = sprintf(
+				/* translators: 1) a date in the format yyyy-mm-dd, e.g. 2021-09-21; 2) time in the 24-hour format HH:mm, e.g. 23:04 */
+				__( 'The charge will be attempted on %1$s at %2$s.', 'woocommerce-gateway-stripe' ),
+				$attempt_date,
+				$attempt_time
+			);
+		}
+
+		$renewal_order->add_order_note( $message );
+		$renewal_order->update_status( OrderStatus::PENDING );
+		if ( is_callable( [ $renewal_order, 'save' ] ) ) {
+			$renewal_order->save();
+		}
+
+		/**
+		 * Fires when a subscription charge attempt is delayed by Stripe.
+		 *
+		 * @param object|array $response      Stripe API response.
+		 * @param WC_Order     $renewal_order Renewal order associated with the charge attempt.
+		 */
+		do_action( 'wc_gateway_stripe_process_payment_subscription_charge_attempt_delayed', $response, $renewal_order );
+	}
+
+	/**
+	 * Records a successful renewal charge on the order.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $renewal_order The renewal order.
+	 * @param stdClass $response      The Stripe response.
+	 * @return void
+	 * @throws WC_Stripe_Exception When the charge could not be recorded.
+	 */
+	private function handle_successful_renewal( WC_Order $renewal_order, $response ): void {
+		// The charge was successfully captured
+		/** This action is documented in includes/class-wc-stripe-webhook-handler.php. */
+		do_action_deprecated(
+			'wc_gateway_stripe_process_payment',
+			[ $response, $renewal_order ],
+			'9.7.0',
+			'wc_gateway_stripe_process_payment_charge',
+			'The wc_gateway_stripe_process_payment action is deprecated. Use wc_gateway_stripe_process_payment_charge instead.'
+		);
+
+		// Use the last charge within the intent, or the full response body in case of SEPA.
+		try {
+			$latest_charge = $this->resolve_stripe_charge_object( $this->get_latest_charge_for_subscription_renewal( $response ) );
+		} catch ( WC_Stripe_Exception $charge_exception ) {
+			// The payment may have gone through, so leave the note below.
+			WC_Stripe_Logger::error( "Stripe: the charge lookup for subscription renewal order {$renewal_order->get_id()} failed: " . $charge_exception->getLocalizedMessage() );
+			$latest_charge = null;
+		}
+
+		if (
+			'payment_intent' === ( $response->object ?? '' )
+			&& WC_Stripe_Intent_Status::PROCESSING === ( $response->status ?? '' )
+			&& null === $latest_charge
+		) {
+			// The payment is still processing. A later webhook completes the renewal.
+			return;
+		}
+
+		$charge_response = $latest_charge ?? $response;
+
+		// Stripe reported success, so do not fail the order. A later webhook can record the payment.
+		if ( ! $this->is_stripe_charge_object( $charge_response ) ) {
+			$renewal_order->add_order_note( $this->get_renewal_without_charge_note( $response ) );
+			// Do not log the full response: it holds private data.
+			WC_Stripe_Logger::error(
+				sprintf( 'Stripe: the renewal response %s for order %d did not contain a readable charge.', $this->describe_stripe_response_for_log( $response ), $renewal_order->get_id() )
+			);
+			return;
+		}
+
+		$this->process_response( $charge_response, $renewal_order );
 	}
 
 	/**
