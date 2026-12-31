@@ -21,6 +21,10 @@ trait WC_Stripe_Upgrade_Requests {
 		'wc_stripe_failed_refund_email_additional_content_cleared',
 		'wc_stripe_removed_duplicate_webhook_keys',
 		'woocommerce_stripe_subscriptions_legacy_sepa_tokens_updated',
+		'wc_stripe_radar_blocked_renewals_scan_started',
+		'wc_stripe_radar_blocked_renewals_scan_complete',
+		'wc_stripe_radar_blocked_renewals_scan_cursor',
+		'wc_stripe_radar_blocked_renewals_notice_dismissed',
 		// Webhook monitoring is diagnostic state, not a merchant preference.
 		'wc_stripe_wh_monitor_began_at',
 		'wc_stripe_wh_last_success_at',

@@ -85,6 +85,7 @@ class WC_Stripe_Update_Manager {
 			[ new WC_Stripe_Express_Checkout_Password_Cleanup(), 'maybe_migrate' ],
 			[ new WC_Stripe_Failed_Refund_Email_Additional_Content_Update(), 'maybe_migrate' ],
 			[ new WC_Stripe_Remove_Duplicate_Webhook_Keys(), 'maybe_migrate' ],
+			[ new WC_Stripe_Radar_Blocked_Renewals_Scan(), 'maybe_migrate' ],
 		];
 
 		return $functions;
