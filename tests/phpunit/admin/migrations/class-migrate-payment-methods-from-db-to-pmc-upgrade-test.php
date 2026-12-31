@@ -137,32 +137,16 @@ class Migrate_Payment_Methods_From_DB_To_PMC_Upgrade_Test extends WP_UnitTestCas
 		$expected            = $this->snapshot();
 		$this->request_hooks = $this->clone_hooks();
 		$this->assertNotSame( WC_STRIPE_VERSION, $options['wc_stripe_version'] );
-		// Keep webhook replacement and PMC recovery together to cover their interaction.
+		// Keep webhook event updates and PMC recovery together to cover their interaction.
 		$writes = [];
 		foreach ( [ 'live', 'test' ] as $mode ) {
 			$prefix = 'live' === $mode ? '' : 'test_';
-			$expected['woocommerce_stripe_settings'][ $prefix . 'webhook_data' ]   = [
-				'id'             => 'we_' . $mode . '_new',
-				'url'            => WC_Stripe_Helper::get_webhook_url(),
-				'signing_secret' => 'whsec_' . $mode . '_new_fixture',
-			];
-			$expected['woocommerce_stripe_settings'][ $prefix . 'webhook_secret' ] = 'whsec_' . $mode . '_new_fixture';
+			unset( $expected['woocommerce_stripe_settings'][ $prefix . 'webhook_data' ]['secret'] );
 			$writes[] = [
 				'method' => 'POST',
-				'path'   => '/v1/webhook_endpoints',
-				'mode'   => $mode,
-				'body'   => [
-					'enabled_events' => WC_Stripe_Webhook_Settings::WEBHOOK_EVENTS,
-					'url'            => WC_Stripe_Helper::get_webhook_url(),
-					'api_version'    => WC_Stripe_API::STRIPE_API_VERSION,
-					'metadata'       => [ 'created_by' => 'woocommerce_gateway_stripe' ],
-				],
-			];
-			$writes[] = [
-				'method' => 'DELETE',
 				'path'   => '/v1/webhook_endpoints/we_' . $mode . '_old',
 				'mode'   => $mode,
-				'body'   => [],
+				'body'   => [ 'enabled_events' => WC_Stripe_Webhook_Settings::WEBHOOK_EVENTS ],
 			];
 		}
 		$writes[] = [

@@ -11,6 +11,9 @@ class WC_Stripe_Webhook_Settings_Test extends WP_UnitTestCase {
 	private $lookup_error;
 	private $creation_error;
 	private $listed_endpoints;
+	private $list_response;
+	private $update_error;
+	private $pages;
 
 	public function set_up() {
 		parent::set_up();
@@ -18,6 +21,9 @@ class WC_Stripe_Webhook_Settings_Test extends WP_UnitTestCase {
 		$this->requests         = [];
 		$this->lookup_error     = null;
 		$this->creation_error   = null;
+		$this->list_response    = null;
+		$this->update_error     = null;
+		$this->pages            = [];
 		$this->endpoint         = [
 			'id'             => 'we_old',
 			'url'            => WC_Stripe_Helper::get_webhook_url(),
@@ -59,6 +65,17 @@ class WC_Stripe_Webhook_Settings_Test extends WP_UnitTestCase {
 			];
 			if ( 'DELETE' === $args['method'] ) {
 				$body = [ 'deleted' => true ];
+			} elseif ( 'POST' === $args['method'] && 'webhook_endpoints' !== basename( $url ) ) {
+				if ( $this->update_error ) {
+					return $this->update_error;
+				}
+				foreach ( $this->listed_endpoints as $endpoint ) {
+					if ( basename( $url ) === $endpoint['id'] ) {
+						$this->endpoint = array_merge( $endpoint, $args['body'] );
+						break;
+					}
+				}
+				$body = $this->endpoint;
 			} elseif ( 'POST' === $args['method'] ) {
 				if ( $this->creation_error ) {
 					return $this->creation_error;
@@ -72,7 +89,13 @@ class WC_Stripe_Webhook_Settings_Test extends WP_UnitTestCase {
 				);
 				$body           = array_merge( $this->endpoint, [ 'secret' => 'whsec_new' ] );
 			} elseif ( 'webhook_endpoints' === basename( $url ) ) {
-				$body = [ 'data' => $this->listed_endpoints ];
+				if ( ! empty( $args['body']['limit'] ) && null !== $this->list_response ) {
+					return $this->list_response;
+				}
+				$body = $this->pages[ $args['body']['starting_after'] ?? '' ] ?? [
+					'data'     => $this->listed_endpoints,
+					'has_more' => false,
+				];
 			} elseif ( $this->lookup_error ) {
 				return $this->lookup_error;
 			} else {
@@ -129,9 +152,6 @@ class WC_Stripe_Webhook_Settings_Test extends WP_UnitTestCase {
 			case 'disabled':
 				$this->endpoint['status'] = 'disabled';
 				break;
-			case 'secret':
-				$settings[ $prefix . 'webhook_secret' ] = '';
-				break;
 			case 'unconfigured':
 				$this->listed_endpoints                 = [];
 				$settings[ $prefix . 'webhook_data' ]   = [];
@@ -144,6 +164,9 @@ class WC_Stripe_Webhook_Settings_Test extends WP_UnitTestCase {
 					'body'     => wp_json_encode( [ 'error' => [ 'code' => 'resource_missing' ] ] ),
 				];
 				break;
+		}
+		if ( ! in_array( $change, [ 'unconfigured', 'deleted' ], true ) ) {
+			$this->listed_endpoints = [ $this->endpoint ];
 		}
 		WC_Stripe_Helper::update_main_stripe_settings( $settings );
 		WC_Stripe_API::set_secret_key( 'sk_caller' );
@@ -167,6 +190,13 @@ class WC_Stripe_Webhook_Settings_Test extends WP_UnitTestCase {
 			$this->assertSame( 'whsec_new', $stored[ $prefix . 'webhook_secret' ] );
 			$this->assertSame( [ 'created_by' => 'woocommerce_gateway_stripe' ], $this->endpoint['metadata'] );
 			$this->assertNull( WC_Stripe_Database_Cache::get_with_mode( WC_Stripe_Webhook_Settings::WEBHOOK_STATUS_CACHE_KEY, $mode ) );
+		} elseif ( ! in_array( $change, [ 'healthy', 'event order' ], true ) ) {
+			$this->assertSame( 'we_old', $result->id );
+			$this->assertSame( 'whsec_old', $result->secret );
+			$this->assertSame( $settings, $stored );
+			$this->assertSame( in_array( $change, [ 'events', 'legacy' ], true ) ? [ 'GET', 'GET', 'POST' ] : ( $force ? [ 'GET' ] : [ 'GET', 'GET' ] ), array_column( $this->requests, 'method' ) );
+			$this->assertNull( WC_Stripe_Database_Cache::get_with_mode( WC_Stripe_Webhook_Settings::WEBHOOK_STATUS_CACHE_KEY, $mode ) );
+			$this->assertSame( 'disabled' !== $change, $this->webhook_settings->is_webhook_enabled( $mode ) );
 		} else {
 			$this->assertNull( $result );
 			$this->assertSame( $settings, $stored );
@@ -187,15 +217,21 @@ class WC_Stripe_Webhook_Settings_Test extends WP_UnitTestCase {
 		}
 		$this->requests     = [];
 		$this->lookup_error = null;
-		$this->assertNull( $this->webhook_settings->maybe_autoconfigure_webhooks( $mode ) );
-		$this->assertSame( [ 'GET' ], array_column( $this->requests, 'method' ) );
+		$result             = $this->webhook_settings->maybe_autoconfigure_webhooks( $mode );
+		if ( in_array( $change, [ 'version', 'default version', 'disabled' ], true ) ) {
+			$this->assertSame( 'we_old', $result->id );
+			$this->assertSame( [ 'GET', 'GET' ], array_column( $this->requests, 'method' ) );
+		} else {
+			$this->assertNull( $result );
+			$this->assertSame( [ 'GET' ], array_column( $this->requests, 'method' ) );
+		}
 	}
 
 	public function provide_reconciliation_cases() {
 		$cases = [];
 		foreach ( [ 'live', 'test' ] as $mode ) {
-			foreach ( [ 'healthy', 'event order', 'url', 'query', 'events', 'legacy', 'version', 'default version', 'disabled', 'secret', 'unconfigured', 'deleted', 'force' ] as $change ) {
-				$cases[ $mode . ' ' . $change ] = [ $mode, $change, ! in_array( $change, [ 'healthy', 'event order' ], true ) ];
+			foreach ( [ 'healthy', 'event order', 'url', 'query', 'events', 'legacy', 'version', 'default version', 'disabled', 'unconfigured', 'deleted', 'force' ] as $change ) {
+				$cases[ $mode . ' ' . $change ] = [ $mode, $change, in_array( $change, [ 'url', 'query', 'unconfigured', 'deleted' ], true ) ];
 			}
 		}
 		return $cases;
@@ -223,7 +259,15 @@ class WC_Stripe_Webhook_Settings_Test extends WP_UnitTestCase {
 			'body'     => wp_json_encode( [ 'error' => [ 'code' => 'resource_missing' ] ] ),
 		];
 
-		$result = $this->webhook_settings->maybe_autoconfigure_webhooks( $mode );
+		if ( ! $manual_secret ) {
+			$this->expectExceptionMessage( 'Save the signing secret for the matching webhook endpoint' );
+		}
+		try {
+			$result = $this->webhook_settings->maybe_autoconfigure_webhooks( $mode );
+		} finally {
+			$this->assertSame( $settings, WC_Stripe_Helper::get_stripe_settings() );
+			$this->assertSame( $manual_secret ? [ 'GET' ] : [ 'GET', 'GET' ], array_column( $this->requests, 'method' ) );
+		}
 		$stored = WC_Stripe_Helper::get_stripe_settings();
 		$this->assertSame( 'we_ghost', $this->requests[0]['id'] );
 		foreach ( $this->requests as $request ) {
@@ -237,13 +281,6 @@ class WC_Stripe_Webhook_Settings_Test extends WP_UnitTestCase {
 			$this->assertSame( [ 'GET' ], array_column( $this->requests, 'method' ) );
 			$this->assertSame( $settings, $stored );
 			$this->assertSame( 'yes', get_option( WC_Stripe_Webhook_Settings::get_webhook_missing_notice_option( $mode ) ) );
-		} else {
-			$this->assertSame( 'we_new', $result->id );
-			$this->assertSame( [ 'GET', 'POST', 'GET' ], array_column( $this->requests, 'method' ) );
-			$this->assertSame( 'we_new', $stored[ $prefix . 'webhook_data' ]['id'] );
-			$this->assertSame( 'whsec_new', $stored[ $prefix . 'webhook_secret' ] );
-			$this->assertSame( 'whsec_new', $stored[ $prefix . 'webhook_data' ]['signing_secret'] );
-			$this->assertFalse( get_option( WC_Stripe_Webhook_Settings::get_webhook_missing_notice_option( $mode ) ) );
 		}
 	}
 
@@ -257,7 +294,7 @@ class WC_Stripe_Webhook_Settings_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Automatic setup must preserve manual secrets; the explicit Configure action may replace them.
+	 * Automatic setup must preserve manual secrets; explicit setup reuses them when the URL matches.
 	 *
 	 * @dataProvider provide_manual_configurations
 	 */
@@ -278,8 +315,9 @@ class WC_Stripe_Webhook_Settings_Test extends WP_UnitTestCase {
 		WC_Stripe_Helper::update_main_stripe_settings( $settings );
 		$result = $this->webhook_settings->maybe_autoconfigure_webhooks( $mode, $force );
 		if ( $force ) {
-			$this->assertSame( 'whsec_new', $result->secret );
-			$this->assertSame( 'whsec_new', WC_Stripe_Helper::get_stripe_settings()[ $prefix . 'webhook_secret' ] );
+			$expected_secret = 'missing' === $configuration ? 'whsec_new' : 'whsec_manual';
+			$this->assertSame( $expected_secret, $result->secret );
+			$this->assertSame( $expected_secret, WC_Stripe_Helper::get_stripe_settings()[ $prefix . 'webhook_secret' ] );
 			$this->assertFalse( get_option( WC_Stripe_Webhook_Settings::get_webhook_manual_secret_notice_option( $mode ) ) );
 		} else {
 			$this->assertNull( $result );
@@ -382,7 +420,8 @@ class WC_Stripe_Webhook_Settings_Test extends WP_UnitTestCase {
 	public function test_api_failure_preserves_configuration( $failure, $during_creation ) {
 		$settings = WC_Stripe_Helper::get_stripe_settings();
 		if ( $during_creation ) {
-			$this->creation_error = $failure;
+			$this->listed_endpoints = [];
+			$this->creation_error   = $failure;
 		} else {
 			$this->lookup_error = $failure;
 		}
@@ -391,7 +430,7 @@ class WC_Stripe_Webhook_Settings_Test extends WP_UnitTestCase {
 			$this->webhook_settings->maybe_autoconfigure_webhooks( 'test', $during_creation );
 		} finally {
 			$this->assertSame( $settings, WC_Stripe_Helper::get_stripe_settings() );
-			$this->assertSame( [ $during_creation ? 'POST' : 'GET' ], array_column( $this->requests, 'method' ) );
+			$this->assertSame( $during_creation ? [ 'GET', 'POST' ] : [ 'GET' ], array_column( $this->requests, 'method' ) );
 			$this->assertSame( 'sk_caller', WC_Stripe_API::get_secret_key() );
 			$this->assertFalse( get_option( WC_Stripe_Webhook_Settings::get_webhook_missing_notice_option( 'test' ) ) );
 		}
@@ -426,6 +465,215 @@ class WC_Stripe_Webhook_Settings_Test extends WP_UnitTestCase {
 			];
 		}
 		return $cases;
+	}
+
+
+	/** @dataProvider provide_exact_reuse_cases */
+	public function test_exact_url_reuse( $mode, $events, $recorded ) {
+		$prefix                                 = 'test' === $mode ? 'test_' : '';
+		$settings                               = WC_Stripe_Helper::get_stripe_settings();
+		$settings[ $prefix . 'webhook_secret' ] = 'whsec_manual';
+		$settings[ $prefix . 'webhook_data' ]   = $recorded ? [
+			'id'             => 'we_old',
+			'url'            => $this->endpoint['url'],
+			'secret'         => 'sk_stale',
+			'signing_secret' => 'whsec_old',
+		] : [];
+		WC_Stripe_Helper::update_main_stripe_settings( $settings );
+		$this->listed_endpoints[0]['enabled_events'] = $events;
+		$this->endpoint['enabled_events']            = $events;
+		$history_key                                 = 'test' === $mode ? WC_Stripe_Webhook_State::OPTION_TEST_LAST_SUCCESS_AT : WC_Stripe_Webhook_State::OPTION_LIVE_LAST_SUCCESS_AT;
+		update_option( $history_key, 12345 );
+		foreach ( [ 'live', 'test' ] as $notice_mode ) {
+			update_option( WC_Stripe_Webhook_Settings::get_webhook_manual_secret_notice_option( $notice_mode ), 'yes' );
+			update_option( WC_Stripe_Webhook_Settings::get_webhook_missing_notice_option( $notice_mode ), 'yes' );
+		}
+		WC_Stripe_Database_Cache::set_with_mode( WC_Stripe_Webhook_Settings::WEBHOOK_STATUS_CACHE_KEY, 'disabled', HOUR_IN_SECONDS, $mode );
+		$result = $this->webhook_settings->maybe_autoconfigure_webhooks( $mode, true );
+		$this->assertSame( 'we_old', $result->id );
+		$this->assertSame( 'whsec_manual', $result->secret );
+		$changed = count( $events ) !== count( WC_Stripe_Webhook_Settings::WEBHOOK_EVENTS );
+		$this->assertSame( $changed ? [ 'GET', 'POST' ] : [ 'GET' ], array_column( $this->requests, 'method' ) );
+		$this->assertSame( [ 'limit' => 100 ], $this->requests[0]['body'] );
+		if ( $changed ) {
+			$this->assertSame( 'we_old', $this->requests[1]['id'] );
+			$this->assertSame( [ 'enabled_events' => WC_Stripe_Webhook_Settings::WEBHOOK_EVENTS ], $this->requests[1]['body'] );
+		}
+		$expected                                    = $settings;
+		$expected[ $prefix . 'webhook_data' ]['id']  = 'we_old';
+		$expected[ $prefix . 'webhook_data' ]['url'] = $this->endpoint['url'];
+		unset( $expected[ $prefix . 'webhook_data' ]['secret'] );
+		$this->assertSame( $expected, WC_Stripe_Helper::get_stripe_settings() );
+		$this->assertSame( '12345', (string) get_option( $history_key ) );
+		$this->assertNull( WC_Stripe_Database_Cache::get_with_mode( WC_Stripe_Webhook_Settings::WEBHOOK_STATUS_CACHE_KEY, $mode ) );
+		$this->assertFalse( get_option( WC_Stripe_Webhook_Settings::get_webhook_manual_secret_notice_option( $mode ) ) );
+		$this->assertFalse( get_option( WC_Stripe_Webhook_Settings::get_webhook_missing_notice_option( $mode ) ) );
+		$other_mode = 'live' === $mode ? 'test' : 'live';
+		$this->assertSame( 'yes', get_option( WC_Stripe_Webhook_Settings::get_webhook_missing_notice_option( $other_mode ) ) );
+		$this->assertSame( 'yes', get_option( WC_Stripe_Webhook_Settings::get_webhook_manual_secret_notice_option( $other_mode ) ) );
+		$this->assertTrue( $this->webhook_settings->is_webhook_enabled( $mode ) );
+		foreach ( $this->requests as $request ) {
+			$this->assertSame( 'sk_' . $mode . '_current', $request['key'] );
+		}
+		delete_option( $history_key );
+	}
+
+	public function provide_exact_reuse_cases() {
+		$cases = [];
+		foreach ( [ 'live', 'test' ] as $mode ) {
+			foreach ( [ false, true ] as $recorded ) {
+				foreach ( [
+					'unchanged' => WC_Stripe_Webhook_Settings::WEBHOOK_EVENTS,
+					'reordered' => array_reverse( WC_Stripe_Webhook_Settings::WEBHOOK_EVENTS ),
+					'changed'   => [ 'charge.succeeded' ],
+				] as $name => $events ) {
+					$cases[ "$mode $name recorded " . (int) $recorded ] = [ $mode, $events, $recorded ];
+				}
+			}
+		}
+		return $cases;
+	}
+
+	/** @dataProvider provide_matching_endpoint_pages */
+	public function test_reuse_searches_later_pages_and_prefers_recorded_id( $mode, $recorded ) {
+		$prefix                                     = 'test' === $mode ? 'test_' : '';
+		$settings                                   = WC_Stripe_Helper::get_stripe_settings();
+		$settings[ $prefix . 'webhook_secret' ]     = 'whsec_manual';
+		$settings[ $prefix . 'webhook_data' ]['id'] = $recorded ? 'we_old' : 'we_missing';
+		WC_Stripe_Helper::update_main_stripe_settings( $settings );
+		$other       = array_merge( $this->endpoint, [ 'id' => 'we_other' ] );
+		$nonmatch    = array_merge(
+			$this->endpoint,
+			[
+				'id'  => 'we_nonmatch',
+				'url' => $this->endpoint['url'] . '&extra=1',
+			]
+		);
+		$this->pages = [
+			''            => [
+				'data'     => [ $nonmatch ],
+				'has_more' => true,
+			],
+			'we_nonmatch' => [
+				'data'     => [ $other ],
+				'has_more' => true,
+			],
+			'we_other'    => [
+				'data'     => [ $this->endpoint ],
+				'has_more' => false,
+			],
+		];
+		$result      = $this->webhook_settings->maybe_autoconfigure_webhooks( $mode, true );
+		$this->assertSame( $recorded ? 'we_old' : 'we_other', $result->id );
+		$this->assertSame( [ 'GET', 'GET', 'GET' ], array_column( $this->requests, 'method' ) );
+		$this->assertSame(
+			[
+				'limit'          => 100,
+				'starting_after' => 'we_nonmatch',
+			],
+			$this->requests[1]['body']
+		);
+		$this->assertSame(
+			[
+				'limit'          => 100,
+				'starting_after' => 'we_other',
+			],
+			$this->requests[2]['body']
+		);
+	}
+
+	public function provide_matching_endpoint_pages() {
+		return [ [ 'live', false ], [ 'live', true ], [ 'test', false ], [ 'test', true ] ];
+	}
+
+	/** @dataProvider provide_reuse_failures */
+	public function test_reuse_failure_never_creates_or_deletes( $mode, $failure ) {
+		$prefix     = 'test' === $mode ? 'test_' : '';
+		$settings   = WC_Stripe_Helper::get_stripe_settings();
+		$http_error = [
+			'response' => [ 'code' => 401 ],
+			'body'     => wp_json_encode( [ 'error' => [ 'message' => 'API error' ] ] ),
+		];
+		$invalid    = [
+			'response' => [ 'code' => 200 ],
+			'body'     => '{}',
+		];
+		if ( 'missing secret' === $failure ) {
+			$settings[ $prefix . 'webhook_secret' ] = '';
+		} elseif ( 'wrong secret' === $failure ) {
+			$this->listed_endpoints[0]['id'] = 'we_other';
+		} elseif ( 'list error' === $failure ) {
+			$this->list_response = $http_error;
+		} elseif ( 'list network' === $failure ) {
+			$this->list_response = new WP_Error( 'http_request_failed', 'Network error' );
+		} elseif ( 'list malformed' === $failure ) {
+			$this->list_response = $invalid;
+		} elseif ( 'list entry malformed' === $failure ) {
+			$this->listed_endpoints = [ [ 'id' => 'we_other' ] ];
+		} elseif ( 'empty page with more' === $failure ) {
+			$this->pages = [
+				'' => [
+					'data'     => [],
+					'has_more' => true,
+				],
+			];
+		} elseif ( 'repeated cursor' === $failure ) {
+			$nonmatch    = [
+				'id'  => 'we_other',
+				'url' => 'https://other.example.com',
+			];
+			$this->pages = [
+				''         => [
+					'data'     => [ $nonmatch ],
+					'has_more' => true,
+				],
+				'we_other' => [
+					'data'     => [ $nonmatch ],
+					'has_more' => true,
+				],
+			];
+		} else {
+			$this->listed_endpoints[0]['enabled_events'] = [];
+			$this->update_error                          = 'update malformed' === $failure ? $invalid : ( 'update network' === $failure ? new WP_Error( 'http_request_failed', 'Network error' ) : $http_error );
+		}
+		WC_Stripe_Helper::update_main_stripe_settings( $settings );
+		WC_Stripe_API::set_secret_key( 'sk_caller' );
+		$this->expectException( Exception::class );
+		if ( in_array( $failure, [ 'missing secret', 'wrong secret' ], true ) ) {
+			$this->expectExceptionMessage( 'Save the signing secret for the matching webhook endpoint' );
+		}
+		try {
+			$this->webhook_settings->maybe_autoconfigure_webhooks( $mode, true );
+		} finally {
+			$this->assertSame( $settings, WC_Stripe_Helper::get_stripe_settings() );
+			$this->assertSame( 'sk_caller', WC_Stripe_API::get_secret_key() );
+			foreach ( $this->requests as $request ) {
+				$this->assertNotSame( 'DELETE', $request['method'] );
+				$this->assertFalse( 'POST' === $request['method'] && 'webhook_endpoints' === $request['id'] );
+			}
+		}
+	}
+
+	public function provide_reuse_failures() {
+		$cases = [];
+		foreach ( [ 'live', 'test' ] as $mode ) {
+			foreach ( [ 'missing secret', 'wrong secret', 'list error', 'list network', 'list malformed', 'list entry malformed', 'empty page with more', 'repeated cursor', 'update error', 'update network', 'update malformed' ] as $failure ) {
+				$cases[ "$mode $failure" ] = [ $mode, $failure ];
+			}
+		}
+		return $cases;
+	}
+
+	/** @dataProvider provide_matching_endpoint_pages */
+	public function test_key_change_preserves_explicit_manual_secret( $mode, $disconnect ) {
+		$prefix                                  = 'test' === $mode ? 'test_' : '';
+		$previous                                = WC_Stripe_Helper::get_stripe_settings();
+		$candidate                               = $previous;
+		$candidate[ $prefix . 'secret_key' ]     = $disconnect ? '' : 'sk_new';
+		$candidate[ $prefix . 'webhook_secret' ] = 'whsec_manual';
+		$result                                  = $this->webhook_settings->decommission_for_key_change( $previous, $candidate, [ $mode ] );
+		$this->assertSame( [], $result[ $prefix . 'webhook_data' ] );
+		$this->assertSame( $disconnect ? '' : 'whsec_manual', $result[ $prefix . 'webhook_secret' ] );
 	}
 
 
@@ -524,8 +772,9 @@ class WC_Stripe_Webhook_Settings_Test extends WP_UnitTestCase {
 	}
 
 	public function test_configuration_redacts_signing_secret_in_api_logs() {
-		$settings            = WC_Stripe_Helper::get_stripe_settings();
-		$settings['logging'] = 'yes';
+		$this->listed_endpoints = [];
+		$settings               = WC_Stripe_Helper::get_stripe_settings();
+		$settings['logging']    = 'yes';
 		WC_Stripe_Helper::update_main_stripe_settings( $settings );
 
 		$logged_responses = [];
@@ -556,6 +805,11 @@ class WC_Stripe_Webhook_Settings_Test extends WP_UnitTestCase {
 	public function test_agentic_api_version() {
 		add_filter( 'wc_stripe_is_agentic_commerce_enabled', '__return_true' );
 		$result = $this->webhook_settings->maybe_autoconfigure_webhooks( 'test' );
+		$this->assertSame( WC_Stripe_API::STRIPE_API_VERSION, $result->api_version );
+		$this->assertSame( 'we_old', $result->id );
+		$this->assertSame( [ 'GET', 'GET' ], array_column( $this->requests, 'method' ) );
+		$this->listed_endpoints = [];
+		$result                 = $this->webhook_settings->maybe_autoconfigure_webhooks( 'test', true );
 		$this->assertSame( WC_Stripe_API::AGENTIC_COMMERCE_API_VERSION, $result->api_version );
 		$this->requests = [];
 		$this->assertNull( $this->webhook_settings->maybe_autoconfigure_webhooks( 'test' ) );
@@ -565,7 +819,8 @@ class WC_Stripe_Webhook_Settings_Test extends WP_UnitTestCase {
 
 	/** @dataProvider provide_cleanup_failures */
 	public function test_cleanup_failure_does_not_fail_saved_configuration( $failure ) {
-		$filter = static function ( $preempt, $args ) use ( $failure ) {
+		$this->listed_endpoints[0]['url'] .= '&old=1';
+		$filter                            = static function ( $preempt, $args ) use ( $failure ) {
 			if ( 'DELETE' === $args['method'] ) {
 				if ( 'exception' === $failure ) {
 					throw new Exception( 'Network error' );
@@ -623,6 +878,15 @@ class WC_Stripe_Webhook_Settings_Test extends WP_UnitTestCase {
 				'url' => 'https://other.example.com',
 			],
 			[ 'url' => $url ],
+		];
+		$this->list_response    = [
+			'response' => [ 'code' => 200 ],
+			'body'     => wp_json_encode(
+				[
+					'data'     => [],
+					'has_more' => false,
+				]
+			),
 		];
 		$this->webhook_settings->maybe_autoconfigure_webhooks( 'test', true );
 		$deletions = array_filter(

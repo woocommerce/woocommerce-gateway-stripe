@@ -1121,7 +1121,10 @@ class WC_REST_Stripe_Account_Keys_Controller_Test extends WC_Mock_Stripe_API_Uni
 					'url'    => WC_Stripe_Helper::get_webhook_url(),
 					'secret' => 'whsec_new',
 				]
-				: [ 'data' => [] ];
+				: [
+					'data'     => [],
+					'has_more' => false,
+				];
 			return [
 				'response' => [ 'code' => 200 ],
 				'body'     => wp_json_encode( $body ),
@@ -1135,8 +1138,63 @@ class WC_REST_Stripe_Account_Keys_Controller_Test extends WC_Mock_Stripe_API_Uni
 			$response = $this->controller->configure_webhooks( $request );
 			$this->assertSame( 200, $response->get_status() );
 			$authorization = 'Basic ' . base64_encode( 'sk_' . $mode . '_current:' );
-			$this->assertSame( [ [ 'POST', $authorization ], [ 'GET', $authorization ] ], $requests );
+			$this->assertSame( [ [ 'GET', $authorization ], [ 'POST', $authorization ], [ 'GET', $authorization ] ], $requests );
 			$this->assertSame( 'live' === $mode ? 'sk_test_current' : 'sk_live_current', WC_Stripe_API::get_secret_key() );
+		} finally {
+			remove_filter( 'pre_http_request', $filter );
+			WC_Stripe_API::set_secret_key( '' );
+		}
+	}
+
+	/** @dataProvider provide_webhook_setup_modes */
+	public function test_webhook_setup_reuse_returns_masked_saved_secret( $mode ) {
+		$prefix                                 = 'test' === $mode ? 'test_' : '';
+		$settings                               = WC_Stripe_Helper::get_stripe_settings();
+		$settings[ $prefix . 'secret_key' ]     = 'sk_' . $mode . '_current';
+		$settings[ $prefix . 'webhook_secret' ] = 'whsec_saved12345';
+		$settings[ $prefix . 'webhook_data' ]   = [
+			'id'             => 'we_saved',
+			'signing_secret' => 'whsec_saved12345',
+		];
+		WC_Stripe_Helper::update_main_stripe_settings( $settings );
+		WC_Stripe::get_instance()->webhook_settings = new WC_Stripe_Webhook_Settings( WC_Stripe_API::class );
+		$requests                                   = [];
+		$endpoint                                   = [
+			'id'             => 'we_saved',
+			'url'            => WC_Stripe_Helper::get_webhook_url(),
+			'enabled_events' => [],
+		];
+		$filter                                     = static function ( $preempt, $args, $url ) use ( &$requests, $endpoint ) {
+			if ( false === strpos( $url, 'https://api.stripe.com/v1/webhook_endpoints' ) ) {
+				return $preempt;
+			}
+			$requests[] = [ $args['method'], basename( $url ), $args['body'], $args['headers']['Authorization'] ];
+			$body       = 'GET' === $args['method'] ? [
+				'data'     => [ $endpoint ],
+				'has_more' => false,
+			] : array_merge( $endpoint, $args['body'] );
+			return [
+				'response' => [ 'code' => 200 ],
+				'body'     => wp_json_encode( $body ),
+			];
+		};
+		$request                                    = new WP_REST_Request( 'POST', self::ROUTE . '/webhook' );
+		$request->set_param( 'live_mode', 'live' === $mode );
+		add_filter( 'pre_http_request', $filter, 10, 3 );
+		try {
+			$response = $this->controller->configure_webhooks( $request );
+			$this->assertSame( 200, $response->get_status() );
+			$this->assertSame( rawurlencode( $endpoint['url'] ), $response->get_data()['webhookURL'] );
+			$this->assertSame( 'whsec_save' . str_repeat( '*', 50 ) . '45', $response->get_data()['webhookSecret'] );
+			$authorization = 'Basic ' . base64_encode( 'sk_' . $mode . '_current:' );
+			$this->assertSame(
+				[
+					[ 'GET', 'webhook_endpoints', [ 'limit' => 100 ], $authorization ],
+					[ 'POST', 'we_saved', [ 'enabled_events' => WC_Stripe_Webhook_Settings::WEBHOOK_EVENTS ], $authorization ],
+				],
+				$requests
+			);
+			$this->assertSame( 'whsec_saved12345', WC_Stripe_Helper::get_stripe_settings()[ $prefix . 'webhook_secret' ] );
 		} finally {
 			remove_filter( 'pre_http_request', $filter );
 			WC_Stripe_API::set_secret_key( '' );
