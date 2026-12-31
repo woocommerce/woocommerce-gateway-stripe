@@ -863,6 +863,127 @@ class WC_Stripe_Checkout_Session_Manager_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Checkout integrations may discard fee selections if totals run again without checkout fields.
+	 *
+	 * @since x.x.x
+	 * @dataProvider provide_native_checkout_paths
+	 * @param string $checkout_path Native checkout response carrying the session update.
+	 */
+	public function test_native_sync_preserves_calculated_taxable_fee( string $checkout_path ): void {
+		$restore           = $this->enable_adaptive_pricing();
+		$original_customer = WC()->customer;
+		$original_post     = $_POST;
+		$session_key       = 'stripe_test_checkout_add_on';
+		$session_id        = 'cs_test_taxable_fee';
+		$original_options  = [];
+		$options           = [
+			'woocommerce_calc_taxes'         => 'yes',
+			'woocommerce_prices_include_tax' => 'no',
+			'woocommerce_tax_based_on'       => 'shipping',
+			'woocommerce_currency'           => 'USD',
+		];
+		foreach ( $options as $name => $value ) {
+			$original_options[ $name ] = get_option( $name );
+			update_option( $name, $value );
+		}
+		$tax_rate_id = WC_Tax::_insert_tax_rate(
+			[
+				'tax_rate_country' => 'US',
+				'tax_rate'         => '20',
+				'tax_rate_name'    => 'VAT',
+			]
+		);
+
+		$fee_calculations = 0;
+		$add_fee          = static function ( $cart ) use ( $session_key, &$fee_calculations ): void {
+			++$fee_calculations;
+			if ( empty( $_POST['post_data'] ) ) {
+				WC()->session->set( $session_key, null );
+				return;
+			}
+			$cart->add_fee( 'Checkout add-on', WC()->session->get( $session_key ), true );
+		};
+		$requests         = [];
+		$mock_request     = static function ( $return_value, $parsed_args, $url ) use ( $session_id, &$requests ) {
+			if ( ! in_array( $url, [ 'https://api.stripe.com/v1/checkout/sessions', "https://api.stripe.com/v1/checkout/sessions/$session_id" ], true ) ) {
+				return $return_value;
+			}
+			$requests[] = [
+				'url'  => $url,
+				'body' => $parsed_args['body'],
+			];
+			return [
+				'response' => 200,
+				'headers'  => [ 'Content-Type' => 'application/json' ],
+				'body'     => wp_json_encode(
+					(object) [
+						'id'            => $session_id,
+						'client_secret' => 'cs_test_taxable_fee_secret',
+					]
+				),
+			];
+		};
+		add_filter( 'pre_http_request', $mock_request, 10, 3 );
+
+		try {
+			WC()->customer = new WC_Customer( 0, true );
+			WC()->customer->set_shipping_country( 'US' );
+			WC()->customer->set_is_vat_exempt( false );
+			$product = WC_Helper_Product::create_simple_product( true, [ 'regular_price' => 10 ] );
+			$product->set_tax_status( 'none' );
+			$product->save();
+			WC()->cart->add_to_cart( $product->get_id(), 1 );
+			WC()->cart->calculate_totals();
+			WC_Stripe_Checkout_Session_Manager::get_instance()->synchronize();
+
+			WC()->session->set( $session_key, 5 );
+			$_POST = [ 'post_data' => 'checkout_add_on=5' ];
+			add_action( 'woocommerce_cart_calculate_fees', $add_fee );
+			WC()->cart->calculate_totals();
+			$this->assertEquals( 1, WC()->cart->get_fee_tax() );
+			$this->assertEquals( 16, WC()->cart->get_total( 'edit' ) );
+			$fees = WC()->cart->get_fees();
+
+			$_POST = [];
+			if ( 'classic' === $checkout_path ) {
+				$fragments = ( new WC_Stripe_Checkout_Session_Lifecycle() )->add_classic_fragment( [] );
+				$data      = json_decode( $this->get_fragment_session_data( $fragments['#wc-stripe-checkout-session-data'] ), true );
+			} else {
+				$data = WC_Stripe_Checkout_Session_Lifecycle::get_store_api_data();
+			}
+
+			$this->assertSame( 'success', $data['status'] );
+			$this->assertSame( $session_id, $data['session_id'] );
+			$this->assertCount( 2, $requests );
+			$this->assertSame( "https://api.stripe.com/v1/checkout/sessions/$session_id", $requests[1]['url'] );
+			$this->assertSame( 1600, $requests[1]['body']['line_items'][0]['price_data']['unit_amount'] );
+			$this->assertSame( 'usd', $requests[1]['body']['line_items'][0]['price_data']['currency'] );
+			$this->assertSame( 1, $fee_calculations );
+			$this->assertSame( 5, WC()->session->get( $session_key ) );
+			$this->assertSame( $fees, WC()->cart->get_fees() );
+			$this->assertEquals( 16, WC()->cart->get_total( 'edit' ) );
+		} finally {
+			remove_action( 'woocommerce_cart_calculate_fees', $add_fee );
+			remove_filter( 'pre_http_request', $mock_request, 10 );
+			WC()->session->set( $session_key, null );
+			WC()->customer = $original_customer;
+			$_POST         = $original_post;
+			WC_Tax::_delete_tax_rate( $tax_rate_id );
+			foreach ( $original_options as $name => $value ) {
+				update_option( $name, $value );
+			}
+			$restore();
+		}
+	}
+
+	public function provide_native_checkout_paths(): array {
+		return [
+			'classic'   => [ 'classic' ],
+			'Store API' => [ 'store_api' ],
+		];
+	}
+
+	/**
 	 * A context that no longer matches the cart must be repaired, whatever left it behind. It is the
 	 * value validate_for_order() enforces, so a stale one fails the order with an amount mismatch.
 	 */
