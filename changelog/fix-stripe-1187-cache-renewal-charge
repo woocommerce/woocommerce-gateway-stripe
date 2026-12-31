@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Do not mark a paid subscription renewal as failed when its charge details cannot be read from Stripe
