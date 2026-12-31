@@ -419,7 +419,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 						$level3_data = $this->get_level3_data_from_order( $order );
 						$result      = WC_Stripe_API::request_with_level3_data(
 							[
-								'amount'   => WC_Stripe_Helper::get_stripe_amount( $order_total ),
+								'amount'   => WC_Stripe_Helper::get_stripe_amount( $order_total, $order->get_currency() ),
 								'expand[]' => 'charges.data.balance_transaction',
 							],
 							'payment_intents/' . $intent->id . '/capture',
@@ -476,7 +476,7 @@ class WC_Stripe_Order_Handler extends WC_Stripe_Payment_Gateway {
 						$level3_data = $this->get_level3_data_from_order( $order );
 						$result      = WC_Stripe_API::request_with_level3_data(
 							[
-								'amount'   => WC_Stripe_Helper::get_stripe_amount( $order_total ),
+								'amount'   => WC_Stripe_Helper::get_stripe_amount( $order_total, $order->get_currency() ),
 								'expand[]' => 'balance_transaction',
 							],
 							'charges/' . $charge . '/capture',

@@ -2295,9 +2295,8 @@ parameters:
 		-
 			message: '#^Access to an undefined property object\:\:\$amount\.$#'
 			identifier: property.notFound
-			count: 4
+			count: 3
 			path: includes/class-wc-stripe-webhook-handler.php
-
 
 		-
 			message: '#^Access to an undefined property object\:\:\$currency\.$#'
@@ -2308,7 +2307,7 @@ parameters:
 		-
 			message: '#^Access to an undefined property object\:\:\$data\.$#'
 			identifier: property.notFound
-			count: 42
+			count: 40
 			path: includes/class-wc-stripe-webhook-handler.php
 
 		-
