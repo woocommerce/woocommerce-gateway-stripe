@@ -1,20 +1,9 @@
 import { randomUUID } from 'crypto';
 import { expect, test } from '@playwright/test';
-import config from 'config';
-import { api, payments } from '../../utils';
-import {
-	fillLinkCardDetails,
-	fillLinkShippingAddress,
-	getLinkPayButton,
-	openLinkPopup,
-	signUpForLink,
-} from './utils';
+import { payments } from '../../utils';
+import { expectPaidExpressOrder, payWithNewLinkAccount } from './utils';
 
-const {
-	addProductToCartFromProductPageBySlug,
-	emptyCart,
-	waitForOrderReceivedPage,
-} = payments;
+const { addProductToCartFromProductPageBySlug, emptyCart } = payments;
 
 // Set by wc-stripe-e2e-checkout-fields.php: requests carrying the cookie get
 // a required classic-API billing field ("E2E custom field").
@@ -40,30 +29,6 @@ test.describe( 'express checkout with a required classic custom checkout field',
 		await addProductToCartFromProductPageBySlug( page, 'beanie' );
 	};
 
-	const payWithNewLinkAccount = async ( page, isBlockPage ) => {
-		const { content: popup, waitForClose } = await openLinkPopup(
-			page,
-			isBlockPage
-		);
-		// A unique address per run: Link sandbox keeps accounts around, and an
-		// already-enrolled email would flip the signup flow into a login flow.
-		await signUpForLink(
-			popup,
-			`wc-stripe-link-e2e-${ randomUUID() }@example.com`,
-			config.get( 'addresses.customer.billing.phone' )
-		);
-		await fillLinkShippingAddress(
-			popup,
-			config.get( 'addresses.customer.shipping' )
-		);
-		await fillLinkCardDetails( popup, config.get( 'cards.basic' ) );
-
-		await Promise.all( [
-			waitForClose(),
-			getLinkPayButton( popup ).click(),
-		] );
-	};
-
 	test( 'completes the purchase on the block checkout, which cannot render the field @blocks @express-checkout', async ( {
 		page,
 	} ) => {
@@ -75,8 +40,8 @@ test.describe( 'express checkout with a required classic custom checkout field',
 		// Fields API, so the classic-API field must not appear on it.
 		await expect( page.locator( `#${ CUSTOM_FIELD_KEY }` ) ).toBeHidden();
 
-		await payWithNewLinkAccount( page, true );
-		await waitForOrderReceivedPage( page );
+		const payment = await payWithNewLinkAccount( page, true );
+		await expectPaidExpressOrder( page, payment );
 	} );
 
 	test( 'refuses the purchase on the classic checkout while the field is empty @express-checkout', async ( {
@@ -106,11 +71,8 @@ test.describe( 'express checkout with a required classic custom checkout field',
 
 		await page.locator( `#${ CUSTOM_FIELD_KEY }` ).fill( fieldValue );
 
-		await payWithNewLinkAccount( page, false );
-		await waitForOrderReceivedPage( page );
-
-		const orderId = page.url().match( /order-received\/(\d+)/ )[ 1 ];
-		const order = await api.get.order( orderId );
+		const payment = await payWithNewLinkAccount( page, false );
+		const order = await expectPaidExpressOrder( page, payment );
 		expect(
 			order.meta_data.find( ( meta ) => meta.key === CUSTOM_FIELD_KEY )
 				?.value

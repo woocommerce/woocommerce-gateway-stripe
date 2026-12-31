@@ -1,7 +1,91 @@
 import { expect } from '@playwright/test';
+import { randomUUID } from 'crypto';
+import config from 'config';
 import { api, payments, products } from '../../utils';
 
 const { retryWithBackoff } = payments;
+
+export const payWithNewLinkAccount = async ( page, isBlockPage = false ) => {
+	const { content: popup, waitForClose } = await openLinkPopup(
+		page,
+		isBlockPage
+	);
+	// Sandbox accounts persist, so each attempt needs an unenrolled address.
+	const email = `wc-stripe-link-e2e-${ randomUUID() }@example.com`;
+	await signUpForLink(
+		popup,
+		email,
+		config.get( 'addresses.customer.billing.phone' )
+	);
+	const [ addressResponse ] = await Promise.all( [
+		page.waitForResponse(
+			( response ) =>
+				response.url().includes( '/wc/store/v1/cart/update-customer' ),
+			{ timeout: 60 * 1000 }
+		),
+		fillLinkShippingAddress(
+			popup,
+			config.get( 'addresses.customer.shipping' )
+		),
+	] );
+	expect( addressResponse.ok() ).toBe( true );
+	// Link can clear card fields while its form settles. Retry entry until
+	// confirmation appears, keeping the payment submission outside the retry.
+	await expect( async () => {
+		if ( ! ( await getLinkPayButton( popup ).isVisible() ) ) {
+			await fillLinkCardDetails( popup, config.get( 'cards.basic' ) );
+		}
+		await expect( getLinkPayButton( popup ) ).toBeEnabled( {
+			timeout: 5 * 1000,
+		} );
+	} ).toPass( { timeout: 60 * 1000 } );
+	// The wallet address changes shipping/tax; the initial cart total is stale.
+	const expectedTotal = await payments.getCartTotal( page );
+	const [ checkoutResponse ] = await Promise.all( [
+		page.waitForResponse(
+			( response ) =>
+				response.request().method() === 'POST' &&
+				response.url().includes( '/wc/store/v1/checkout' ),
+			{ timeout: 90 * 1000 }
+		),
+		waitForClose(),
+		getLinkPayButton( popup ).click(),
+	] );
+	return { email, expectedTotal, checkoutResponse };
+};
+
+export const expectPaidExpressOrder = async (
+	page,
+	{ checkoutResponse, expectedTotal, email }
+) => {
+	expect( checkoutResponse.ok() ).toBe( true );
+	expect(
+		checkoutResponse.request().postDataJSON().payment_data
+	).toContainEqual( {
+		key: 'express_payment_type',
+		value: 'link',
+	} );
+	expect(
+		checkoutResponse.request().postDataJSON().billing_address.email
+	).toBe( email );
+	await payments.waitForOrderReceivedPage( page );
+	const orderId = payments.getOrderIdFromOrderReceivedUrl( page.url() );
+	let order;
+	await expect
+		.poll( async () => {
+			order = await api.get.order( orderId );
+			return order;
+		} )
+		.toMatchObject( {
+			status: 'processing',
+			payment_method: 'stripe',
+			transaction_id: expect.stringMatching( /\S/ ),
+			total: expectedTotal,
+			currency: 'USD',
+			billing: { email },
+		} );
+	return order;
+};
 
 export const createFreeTrialProduct = ( { virtual } ) =>
 	api.create.product( products.freeTrialSubscriptionData( { virtual } ) );

@@ -130,7 +130,7 @@ jobs:
       matrix:
         # Run every project under a classic theme (storefront) and a block theme (purple).
         theme: ['storefront', 'purple']
-        project: ['default', 'express-checkout-link', 'isk', 'acss', 'optimized-checkout', 'optimized-checkout-link-off', 'adaptive-pricing', 'blik', 'becs']
+        project: ['default', 'express-checkout-link', 'express-checkout-payments', 'isk', 'acss', 'optimized-checkout', 'optimized-checkout-link-off', 'adaptive-pricing', 'blik', 'becs']
 
     name: E2E - ${{ matrix.project }} (${{ matrix.theme }}) WP=latest, WC=latest, PHP=7.4
     steps:
