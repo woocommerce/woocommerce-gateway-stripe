@@ -56,8 +56,9 @@ reserve_e2e_stack() (
 		exit 1
 	}
 
-	printf '%sE2E_COMPOSE_PROJECT=%s\nE2E_WP_PORT=%s\nE2E_DB_PORT=%s\n' "$id_line" "$project" "$wp_port" "$db_port" >> "$CWD/.env"
-	echo "Reserved e2e stack $project (ports $wp_port/$db_port) for this worktree in .env"
+	# Starts on a new line: a last line without a newline would swallow the first key.
+	printf '\n%sE2E_COMPOSE_PROJECT=%s\nE2E_WP_PORT=%s\nE2E_DB_PORT=%s\n' "$id_line" "$project" "$wp_port" "$db_port" >> "$CWD/.env" \
+		&& echo "Reserved e2e stack $project (ports $wp_port/$db_port) for this worktree in .env"
 )
 
 # Only for runs against the local Docker stack, not remote --base_url runs. A worktree
