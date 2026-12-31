@@ -666,9 +666,7 @@ trait WC_Stripe_Subscriptions_Trait {
 				return $this->attempt_subscription_renewal_payment( $amount, $renewal_order, $prepared_source );
 			};
 
-			// A timeout may hide a charge Stripe already made. Resending the identical request with the same
-			// idempotency key returns that outcome instead of charging again. Each resend, including one for
-			// the Level 3 fallback request, must finish while the lock still leaves 30 seconds to record the response.
+			// A timeout can hide a charge, so resend while the lock leaves 30 seconds to record the result.
 			$payment_attempt            = 0 < $lock_expiry
 				? WC_Stripe_API::with_inconclusive_request_resend( $attempt_payment, $lock_expiry - 30 )
 				: $attempt_payment();
