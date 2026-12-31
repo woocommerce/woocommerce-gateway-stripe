@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Prevent a second subscription renewal charge when an earlier payment succeeded but was not recorded on the order

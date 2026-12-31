@@ -160,6 +160,43 @@ final class WC_Stripe_Option_Lock {
 	}
 
 	/**
+	 * Restarts the time limit of a lock, but only while the caller still owns it.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param string $name  The lock option name. Must be an allowlisted lock name or lock prefix.
+	 * @param string $owner The owner value returned by `acquire()` or an earlier `refresh()`.
+	 * @return string|null The new owner value, or null when the caller no longer owns the lock.
+	 */
+	public static function refresh( string $name, string $owner ): ?string {
+		global $wpdb;
+
+		if ( ! self::is_supported_lock_name( $name ) ) {
+			wc_doing_it_wrong( __METHOD__, 'Unsupported lock name: ' . $name, '11.4.0' );
+			return null;
+		}
+
+		$new_owner = time() . ':' . wp_generate_uuid4();
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$updated = $wpdb->query(
+			$wpdb->prepare(
+				"UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s",
+				$new_owner,
+				$name,
+				$owner
+			)
+		);
+
+		if ( 1 !== $updated ) {
+			return null;
+		}
+
+		self::forget_cached_option( $name );
+		return $new_owner;
+	}
+
+	/**
 	 * Removes the lock whoever holds it. Note that only allowlisted lock names are supported.
 	 *
 	 * Only for cleanup once the guarded resource is gone and no holder can act on it any more;

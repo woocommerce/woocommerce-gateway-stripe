@@ -785,6 +785,127 @@ class WC_Stripe_Webhook_Handler_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * An order can be charged without its intent ID being saved, for example when Stripe's answer was
+	 * lost. The deferred webhook must still record that payment, but only on the order it belongs to.
+	 *
+	 * @dataProvider provide_deferred_webhook_without_saved_intent
+	 *
+	 * @param array $metadata        Intent metadata; `{order_key}` stands for the order's own key.
+	 * @param bool  $expect_recorded Whether the payment is recorded on the order.
+	 */
+	public function test_deferred_webhook_without_saved_intent( array $metadata, bool $expect_recorded ): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( 'stripe' );
+		$order->set_status( OrderStatus::FAILED );
+		$order->save();
+
+		$metadata = array_map(
+			static function ( $value ) use ( $order ) {
+				return str_replace( '{order_key}', $order->get_order_key(), $value );
+			},
+			$metadata
+		);
+		$amount   = (int) WC_Stripe_Helper::get_stripe_amount( $order->get_total(), $order->get_currency() );
+		$charge   = array_merge( self::MOCK_PAYMENT_INTENT['charges']['data'][0], [ 'object' => 'charge' ] );
+		$intent   = array_merge(
+			self::MOCK_PAYMENT_INTENT,
+			[
+				'object'          => 'payment_intent',
+				'status'          => 'succeeded',
+				'amount'          => $amount,
+				'amount_received' => $amount,
+				'currency'        => strtolower( $order->get_currency() ),
+				'metadata'        => array_merge( [ 'order_id' => (string) $order->get_id() ], $metadata ),
+			]
+		);
+
+		$this->mock_webhook_handler( [ 'handle_deferred_payment_intent_succeeded', 'get_intent_from_order' ] );
+		$this->mock_webhook_handler->method( 'get_latest_charge_from_intent' )->willReturn( (object) $charge );
+		$this->mock_webhook_handler->expects( $expect_recorded ? $this->once() : $this->never() )->method( 'process_response' );
+
+		$respond = $this->mock_intent_lookup( 200, $intent );
+		try {
+			[ $data, $notification ] = $this->build_deferred_intent_succeeded_payload( $order );
+			$this->mock_webhook_handler->process_deferred_webhook( 'payment_intent.succeeded', $data, $notification );
+		} finally {
+			remove_filter( 'pre_http_request', $respond, 10 );
+		}
+
+		$this->assertSame(
+			$expect_recorded ? self::MOCK_PAYMENT_INTENT['id'] : '',
+			(string) WC_Stripe_Order_Helper::get_instance()->get_stripe_intent_id( wc_get_order( $order->get_id() ) )
+		);
+	}
+
+	/**
+	 * Data provider for test_deferred_webhook_without_saved_intent().
+	 *
+	 * @return array[]
+	 */
+	public function provide_deferred_webhook_without_saved_intent(): array {
+		return [
+			'payment made for this order' => [ [ 'order_key' => '{order_key}' ], true ],
+			'payment made for another'    => [ [ 'order_key' => 'wc_order_other' ], false ],
+			'payment not tied to a key'   => [ [], false ],
+		];
+	}
+
+	/**
+	 * When Stripe can't return the payment, the job must fail so that it is tried again. Ending it
+	 * normally would leave a charged order unpaid for good.
+	 */
+	public function test_deferred_webhook_without_saved_intent_throws_when_stripe_lookup_fails(): void {
+		$order = WC_Helper_Order::create_order();
+
+		$this->mock_webhook_handler( [ 'handle_deferred_payment_intent_succeeded', 'get_intent_from_order' ] );
+		$this->mock_webhook_handler->expects( $this->never() )->method( 'process_response' );
+
+		$respond = $this->mock_intent_lookup(
+			429,
+			[
+				'error' => [
+					'code'    => 'rate_limit',
+					'message' => 'Too many requests',
+				],
+			]
+		);
+		$this->expectException( WC_Stripe_Exception::class );
+		try {
+			[ $data, $notification ] = $this->build_deferred_intent_succeeded_payload( $order );
+			$this->mock_webhook_handler->process_deferred_webhook( 'payment_intent.succeeded', $data, $notification );
+		} finally {
+			remove_filter( 'pre_http_request', $respond, 10 );
+		}
+	}
+
+	/**
+	 * Answers PaymentIntent lookups with the given response.
+	 *
+	 * @param int   $status HTTP status code.
+	 * @param array $body   Response body.
+	 * @return callable The filter callback, for removal.
+	 */
+	private function mock_intent_lookup( int $status, array $body ): callable {
+		$respond = static function ( $preempt, $args, $url ) use ( $status, $body ) {
+			if ( false === strpos( $url, '/payment_intents/' . self::MOCK_PAYMENT_INTENT['id'] ) ) {
+				return $preempt;
+			}
+			return [
+				'headers'  => [],
+				'body'     => wp_json_encode( $body ),
+				'response' => [
+					'code'    => $status,
+					'message' => '',
+				],
+				'cookies'  => [],
+			];
+		};
+		add_filter( 'pre_http_request', $respond, 10, 3 );
+
+		return $respond;
+	}
+
+	/**
 	 * While the order-received redirect handler holds the payment lock, the deferred
 	 * payment_intent webhook must re-queue itself instead of settling. Otherwise both paths
 	 * reach payment_complete() concurrently and whichever runs second no-ops on an

@@ -2522,6 +2522,35 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	}
 
 	/**
+	 * Saves the PaymentIntent of an event on an order that has none.
+	 *
+	 * The order has none when Stripe's answer to the payment request was lost.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $order     The order, with no stored intent.
+	 * @param string   $intent_id The PaymentIntent ID from the event.
+	 * @return stdClass|null The intent, or null when it was not made for this order.
+	 * @throws WC_Stripe_Exception When the intent could not be retrieved, so that the event is retried.
+	 */
+	private function save_missing_intent_to_order( WC_Order $order, string $intent_id ): ?stdClass {
+		$intent = WC_Stripe_API::request( [], "payment_intents/$intent_id?expand[]=payment_method", 'GET' );
+		if ( ! $intent instanceof stdClass || ( $intent->id ?? '' ) !== $intent_id ) {
+			throw new WC_Stripe_Exception( "Could not retrieve the PaymentIntent {$intent_id} for order {$order->get_id()} from Stripe." ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+
+		// The order may have changed since the event arrived, so match them again.
+		$matched_order = $this->get_order_from_intent( $intent );
+		if ( ! $matched_order instanceof WC_Order || $matched_order->get_id() !== $order->get_id() ) {
+			return null;
+		}
+
+		$this->save_intent_to_order( $order, $intent );
+
+		return $intent;
+	}
+
+	/**
 	 * Handles a deferred payment_intent.succeeded event.
 	 *
 	 * @param WC_Order $order     The order object.
@@ -2531,8 +2560,13 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 		$intent = $this->get_intent_from_order( $order );
 		$this->throw_if_stored_intent_unavailable( $order, $intent );
 
+		if ( ! $intent ) {
+			$intent = $this->save_missing_intent_to_order( $order, (string) $intent_id );
+		}
+
 		if ( ! $intent || $intent->id !== $intent_id ) {
-			WC_Stripe_Logger::debug( "Skipped processing deferred webhook for Stripe PaymentIntent {$intent_id} for order {$order->get_id()} - intent ID stored on order ({$intent->id}) doesn't match." );
+			$stored_intent_id = $intent->id ?? '';
+			WC_Stripe_Logger::debug( "Skipped processing deferred webhook for Stripe PaymentIntent {$intent_id} for order {$order->get_id()} - intent ID stored on order ({$stored_intent_id}) doesn't match." );
 			return;
 		}
 

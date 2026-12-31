@@ -533,7 +533,8 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 		$order_helper_spy->expects( $this->once() )
 			->method( 'lock_order_payment' )
 			->willReturnCallback( [ $original_order_helper, 'lock_order_payment' ] );
-		$order_helper_spy->method( 'unlock_order_payment' )
+		$order_helper_spy->expects( $this->once() )
+			->method( 'unlock_order_payment' )
 			->willReturnCallback( [ $original_order_helper, 'unlock_order_payment' ] );
 
 		$instance_property = new ReflectionProperty( WC_Stripe_Order_Helper::class, 'instance' );
@@ -841,14 +842,7 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 		// Note that is_order_payment_lock_expired() is mocked and ignores this value.
 		$lock_expiry = (string) ( time() + 5 * MINUTE_IN_SECONDS );
 
-		$order_helper_mock = $this->getMockBuilder( WC_Stripe_Order_Helper::class )
-			->disableOriginalConstructor()
-			->onlyMethods( [ 'lock_order_payment', 'unlock_order_payment', 'get_order_existing_payment_lock' ] )
-			->getMock();
-		$order_helper_mock->method( 'lock_order_payment' )
-			->willReturn( false );
-		$order_helper_mock->method( 'get_order_existing_payment_lock' )
-			->willReturn( $lock_expiry );
+		$order_helper_mock = $this->mock_owned_payment_lock_helper( $lock_expiry );
 
 		$instance_property = new ReflectionProperty( WC_Stripe_Order_Helper::class, 'instance' );
 		$instance_property->setAccessible( true );
@@ -972,13 +966,7 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 		// Note that is_order_payment_lock_expired() is mocked and ignores this value.
 		$lock_expiry = (string) ( time() + 5 * MINUTE_IN_SECONDS );
 
-		$order_helper_mock = $this->getMockBuilder( WC_Stripe_Order_Helper::class )
-			->disableOriginalConstructor()
-			->onlyMethods( [ 'lock_order_payment', 'unlock_order_payment', 'get_order_existing_payment_lock' ] )
-			->getMock();
-		$order_helper_mock->method( 'lock_order_payment' )->willReturn( false );
-		$order_helper_mock->method( 'get_order_existing_payment_lock' )->willReturn( $lock_expiry );
-		$order_helper_mock->method( 'unlock_order_payment' );
+		$order_helper_mock = $this->mock_owned_payment_lock_helper( $lock_expiry );
 
 		$instance_property = new ReflectionProperty( WC_Stripe_Order_Helper::class, 'instance' );
 		$instance_property->setAccessible( true );
@@ -1083,13 +1071,7 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 		// Note that is_order_payment_lock_expired() is mocked and ignores this value.
 		$lock_expiry = (string) ( time() + 5 * MINUTE_IN_SECONDS );
 
-		$order_helper_mock = $this->getMockBuilder( WC_Stripe_Order_Helper::class )
-			->disableOriginalConstructor()
-			->onlyMethods( [ 'lock_order_payment', 'unlock_order_payment', 'get_order_existing_payment_lock' ] )
-			->getMock();
-		$order_helper_mock->method( 'lock_order_payment' )->willReturn( false );
-		$order_helper_mock->method( 'get_order_existing_payment_lock' )->willReturn( $lock_expiry );
-		$order_helper_mock->method( 'unlock_order_payment' );
+		$order_helper_mock = $this->mock_owned_payment_lock_helper( $lock_expiry );
 
 		$instance_property = new ReflectionProperty( WC_Stripe_Order_Helper::class, 'instance' );
 		$instance_property->setAccessible( true );
@@ -1188,12 +1170,8 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 				]
 			);
 
-		$order_helper_mock = $this->getMockBuilder( WC_Stripe_Order_Helper::class )
-			->disableOriginalConstructor()
-			->onlyMethods( [ 'lock_order_payment', 'unlock_order_payment', 'get_order_existing_payment_lock' ] )
-			->getMock();
-		$order_helper_mock->method( 'lock_order_payment' )->willReturn( false );
-		$order_helper_mock->method( 'get_order_existing_payment_lock' )->willReturn( (string) ( time() + $lock_seconds ) );
+		// The renewal renews its lock before charging; the mock keeps the same expiry so the budget holds.
+		$order_helper_mock = $this->mock_owned_payment_lock_helper( (string) ( time() + $lock_seconds ) );
 
 		$instance_property = new ReflectionProperty( WC_Stripe_Order_Helper::class, 'instance' );
 		$instance_property->setAccessible( true );
@@ -1266,19 +1244,36 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 		];
 	}
 
-	public function test_renewal_does_not_release_lock_held_by_another_process() {
-		$renewal_order = WC_Helper_Order::create_order();
+	/**
+	 * Builds an order helper mock that hands out and renews a payment lock without touching the database.
+	 *
+	 * @param string $lock_expiry Unix timestamp the lock expires at, also after a renewal.
+	 * @return WC_Stripe_Order_Helper&PHPUnit\Framework\MockObject\MockObject
+	 */
+	private function mock_owned_payment_lock_helper( string $lock_expiry ) {
+		$order_helper_mock = $this->getMockBuilder( WC_Stripe_Order_Helper::class )
+			->disableOriginalConstructor()
+			->onlyMethods( [ 'lock_order_payment', 'get_order_existing_payment_lock', 'renew_order_payment_lock', 'unlock_order_payment' ] )
+			->getMock();
+		$order_helper_mock->method( 'lock_order_payment' )->willReturn( false );
+		$order_helper_mock->method( 'get_order_existing_payment_lock' )->willReturn( (int) $lock_expiry );
+		$order_helper_mock->method( 'renew_order_payment_lock' )->willReturn( (int) $lock_expiry );
 
-		$renewal_order->set_payment_method( 'stripe' );
-		$renewal_order->save();
+		return $order_helper_mock;
+	}
 
+	/**
+	 * Makes the gateway's prepare_order_source() return a chargeable card source.
+	 *
+	 * @param string $customer Stripe customer ID.
+	 */
+	private function mock_prepared_card_source( $customer = 'cus_123abc' ) {
 		$this->wc_gateway_stripe
-			->expects( $this->any() )
 			->method( 'prepare_order_source' )
 			->willReturn(
 				(object) [
 					'token_id'       => false,
-					'customer'       => 'cus_123abc',
+					'customer'       => $customer,
 					'source'         => 'src_123abc',
 					'source_object'  => (object) [
 						'type' => WC_Stripe_Payment_Methods::CARD,
@@ -1286,54 +1281,1104 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 					'payment_method' => null,
 				]
 			);
+	}
 
-		// Another process replaced the lock before the finally block; unlock must not run.
-		$our_lock     = (string) ( time() + 5 * MINUTE_IN_SECONDS );
-		$foreign_lock = (string) ( time() + 10 * MINUTE_IN_SECONDS );
+	/**
+	 * Builds a pre_http_request response.
+	 *
+	 * @param array|string $body Response body, JSON-encoded when it is not already a string.
+	 * @param int          $code HTTP status code.
+	 * @return array
+	 */
+	private function build_mock_response( $body, $code = 200 ) {
+		return [
+			'headers'  => [],
+			'body'     => is_string( $body ) ? $body : wp_json_encode( $body ),
+			'response' => [
+				'code'    => $code,
+				'message' => 200 === $code ? 'OK' : 'Bad Request',
+			],
+			'cookies'  => [],
+			'filename' => null,
+		];
+	}
 
-		$order_helper_mock = $this->getMockBuilder( WC_Stripe_Order_Helper::class )
-			->disableOriginalConstructor()
-			->onlyMethods( [ 'lock_order_payment', 'unlock_order_payment', 'get_order_existing_payment_lock' ] )
-			->getMock();
-		$order_helper_mock->method( 'lock_order_payment' )->willReturn( false );
-		$order_helper_mock->method( 'get_order_existing_payment_lock' )
-			->willReturnOnConsecutiveCalls( $our_lock, $foreign_lock );
-		$order_helper_mock->expects( $this->never() )->method( 'unlock_order_payment' );
+	/**
+	 * Simulates another worker taking over the order's payment lock.
+	 *
+	 * @param WC_Order $renewal_order    The renewal order.
+	 * @param string   $replacement_lock Lock value the other worker writes.
+	 */
+	private function replace_payment_lock( WC_Order $renewal_order, string $replacement_lock ): void {
+		global $wpdb;
+		$wpdb->update(
+			$wpdb->options,
+			[ 'option_value' => $replacement_lock ],
+			[ 'option_name' => 'wc_stripe_order_payment_lock_' . $renewal_order->get_id() ]
+		);
+		$this->assertSame( $replacement_lock, $this->read_payment_lock( $renewal_order ), 'The renewal should hold the lock when another worker takes it over.' );
+	}
 
-		$instance_property = new ReflectionProperty( WC_Stripe_Order_Helper::class, 'instance' );
-		$instance_property->setAccessible( true );
-		$original_instance = $instance_property->getValue();
-		$instance_property->setValue( null, $order_helper_mock );
+	/**
+	 * Reads the order's payment lock row, whoever holds it.
+	 *
+	 * @param WC_Order $renewal_order The renewal order.
+	 * @return string The lock value, or an empty string when there is no lock.
+	 */
+	private function read_payment_lock( WC_Order $renewal_order ): string {
+		global $wpdb;
 
-		$pre_http_request_response_callback = function ( $preempt, $request_args, $url ) {
-			if ( 'https://api.stripe.com/v1/payment_intents' !== $url ) {
-				return $preempt;
+		return (string) $wpdb->get_var( $wpdb->prepare( 'SELECT option_value FROM %i WHERE option_name = %s', $wpdb->options, 'wc_stripe_order_payment_lock_' . $renewal_order->get_id() ) );
+	}
+
+	/**
+	 * Removes the order's payment lock, whoever holds it.
+	 *
+	 * @param WC_Order $renewal_order The renewal order.
+	 */
+	private function clear_payment_lock( WC_Order $renewal_order ): void {
+		WC_Stripe_Option_Lock::force_release( 'wc_stripe_order_payment_lock_' . $renewal_order->get_id() );
+	}
+
+	/**
+	 * Tests that an active lock written only as order meta, by an older plugin version, still blocks a renewal.
+	 *
+	 * @dataProvider provide_active_legacy_payment_lock_suffixes
+	 *
+	 * @param string $suffix Text after the expiry timestamp in the lock value.
+	 */
+	public function test_renewal_honors_active_legacy_payment_lock( string $suffix ): void {
+		$renewal_order = WC_Helper_Order::create_order();
+		$legacy_lock   = ( time() + 5 * MINUTE_IN_SECONDS ) . $suffix;
+
+		$renewal_order->set_payment_method( 'stripe' );
+		$renewal_order->update_meta_data( '_stripe_lock_payment', $legacy_lock );
+		$renewal_order->save();
+
+		$this->wc_gateway_stripe->expects( $this->never() )->method( 'prepare_order_source' );
+
+		$this->wc_gateway_stripe->process_subscription_payment( 20, $renewal_order, false, false );
+
+		$renewal_order = wc_get_order( $renewal_order->get_id() );
+
+		$this->assertSame( $legacy_lock, $renewal_order->get_meta( '_stripe_lock_payment', true ) );
+		$this->assertSame( OrderStatus::PENDING, $renewal_order->get_status() );
+	}
+
+	/**
+	 * Provides the text after the expiry in lock values an older plugin version writes.
+	 *
+	 * @return array<string, array{string}>
+	 */
+	public function provide_active_legacy_payment_lock_suffixes(): array {
+		return [
+			'bare timestamp'        => [ '' ],
+			'timestamp with suffix' => [ '|pi_existing' ],
+		];
+	}
+
+	/**
+	 * Tests that a renewal takes over an expired payment lock.
+	 *
+	 * @dataProvider provide_stale_subscription_payment_locks
+	 *
+	 * @param string $stale_lock Expired lock value.
+	 */
+	public function test_renewal_replaces_stale_payment_lock( string $stale_lock ): void {
+		$renewal_order = WC_Helper_Order::create_order();
+		$caught        = null;
+
+		$renewal_order->set_payment_method( 'stripe' );
+		$renewal_order->update_meta_data( '_stripe_lock_payment', $stale_lock );
+		$renewal_order->save();
+
+		$this->wc_gateway_stripe
+			->expects( $this->once() )
+			->method( 'prepare_order_source' )
+			->willThrowException( new RuntimeException( 'Reached renewal processing.' ) );
+
+		try {
+			$this->wc_gateway_stripe->process_subscription_payment( 20, $renewal_order, false, false );
+		} catch ( RuntimeException $error ) {
+			$caught = $error;
+		}
+
+		$this->assertInstanceOf( RuntimeException::class, $caught );
+		$this->assertEmpty( WC_Stripe_Order_Helper::get_instance()->get_order_existing_payment_lock( wc_get_order( $renewal_order->get_id() ) ) );
+	}
+
+	/**
+	 * Provides expired payment lock values a renewal may take over.
+	 *
+	 * @return array<string, array{string}>
+	 */
+	public function provide_stale_subscription_payment_locks(): array {
+		return [
+			'expired legacy lock' => [ ( time() - MINUTE_IN_SECONDS ) . '|pi_old' ],
+		];
+	}
+
+	/**
+	 * Tests that a renewal neither charges nor releases the lock once another worker has replaced it.
+	 */
+	public function test_renewal_does_not_start_or_release_payment_after_lock_is_replaced(): void {
+		$renewal_order    = WC_Helper_Order::create_order();
+		$replacement_lock = time() . ':other-worker';
+		$request_count    = 0;
+
+		$renewal_order->set_payment_method( 'stripe' );
+		$renewal_order->save();
+
+		// The lock changes hands while the source is being prepared.
+		$this->wc_gateway_stripe
+			->expects( $this->once() )
+			->method( 'prepare_order_source' )
+			->willReturnCallback(
+				function () use ( $renewal_order, $replacement_lock ) {
+					$this->replace_payment_lock( $renewal_order, $replacement_lock );
+
+					return (object) [
+						'token_id'       => false,
+						'customer'       => 'cus_123abc',
+						'source'         => 'src_123abc',
+						'source_object'  => (object) [
+							'type' => WC_Stripe_Payment_Methods::CARD,
+						],
+						'payment_method' => null,
+					];
+				}
+			);
+
+		$pre_http_request_response_callback = function ( $preempt, $request_args, $url ) use ( &$request_count ) {
+			if ( str_starts_with( $url, 'https://api.stripe.com/v1/' ) ) {
+				++$request_count;
+				return new WP_Error( 'unexpected_stripe_request', 'No Stripe request was expected.' );
 			}
 
-			return [
-				'headers'  => [],
-				'body'     => file_get_contents( __DIR__ . '/dummy-data/subscription_renewal_response_success.json' ),
-				'response' => [
-					'code'    => 200,
-					'message' => 'OK',
-				],
-				'cookies'  => [],
-				'filename' => null,
-			];
+			return $preempt;
 		};
-
 		add_filter( 'pre_http_request', $pre_http_request_response_callback, 10, 3 );
 
 		try {
 			$this->wc_gateway_stripe->process_subscription_payment( 20, $renewal_order, false, false );
 		} finally {
 			remove_filter( 'pre_http_request', $pre_http_request_response_callback, 10 );
-			$instance_property->setValue( null, $original_instance );
+		}
+
+		$renewal_order = wc_get_order( $renewal_order->get_id() );
+		$current_lock  = $this->read_payment_lock( $renewal_order );
+		$this->clear_payment_lock( $renewal_order );
+
+		$this->assertSame( 0, $request_count );
+		$this->assertSame( OrderStatus::PENDING, $renewal_order->get_status() );
+		$this->assertSame( $replacement_lock, $current_lock );
+	}
+
+	/**
+	 * Tests that no charge is sent when a wc_stripe_use_default_customer_source listener replaces the lock.
+	 */
+	public function test_renewal_does_not_start_payment_when_fallback_filter_replaces_lock(): void {
+		$renewal_order    = WC_Helper_Order::create_order();
+		$replacement_lock = time() . ':other-worker';
+		$request_count    = 0;
+
+		$this->mock_prepared_card_source();
+
+		$use_default_source_filter = function ( $use_default_source ) use ( $renewal_order, $replacement_lock ) {
+			$this->replace_payment_lock( $renewal_order, $replacement_lock );
+
+			return $use_default_source;
+		};
+
+		$pre_http_request_response_callback = function ( $preempt, $request_args, $url ) use ( &$request_count ) {
+			if ( str_starts_with( $url, 'https://api.stripe.com/v1/' ) ) {
+				++$request_count;
+				return new WP_Error( 'unexpected_stripe_request', 'No Stripe request was expected after the lock changed.' );
+			}
+
+			return $preempt;
+		};
+		$previous_error                     = (object) [
+			'type'    => 'invalid_request_error',
+			'message' => 'No such source: src_old',
+		];
+
+		add_filter( 'wc_stripe_use_default_customer_source', $use_default_source_filter );
+		add_filter( 'pre_http_request', $pre_http_request_response_callback, 10, 3 );
+
+		try {
+			$this->wc_gateway_stripe->process_subscription_payment( 20, $renewal_order, false, $previous_error );
+		} finally {
+			remove_filter( 'wc_stripe_use_default_customer_source', $use_default_source_filter );
+			remove_filter( 'pre_http_request', $pre_http_request_response_callback, 10 );
+			$this->clear_payment_lock( $renewal_order );
 		}
 
 		$renewal_order = wc_get_order( $renewal_order->get_id() );
 
-		$this->assertSame( OrderStatus::PROCESSING, $renewal_order->get_status() );
+		$this->assertSame( 0, $request_count );
+		$this->assertSame( OrderStatus::PENDING, $renewal_order->get_status() );
+	}
+
+	/**
+	 * Tests that a successful charge response is not recorded when another worker took the lock during the request.
+	 */
+	public function test_successful_payment_is_not_recorded_when_lock_is_replaced_during_stripe_request(): void {
+		$renewal_order      = WC_Helper_Order::create_order();
+		$replacement_lock   = time() . ':other-worker';
+		$request_count      = 0;
+		$error_hook_count   = 0;
+		$success_hook_count = 0;
+
+		$this->mock_prepared_card_source();
+
+		$pre_http_request_response_callback = function ( $preempt, $request_args, $url ) use ( &$request_count, $renewal_order, $replacement_lock ) {
+			if ( 'https://api.stripe.com/v1/payment_intents' !== $url ) {
+				return $preempt;
+			}
+
+			++$request_count;
+			$this->replace_payment_lock( $renewal_order, $replacement_lock );
+
+			return $this->build_mock_response( file_get_contents( __DIR__ . '/dummy-data/subscription_renewal_response_success.json' ) );
+		};
+
+		$error_hook   = function () use ( &$error_hook_count ) {
+			++$error_hook_count;
+		};
+		$success_hook = function () use ( &$success_hook_count ) {
+			++$success_hook_count;
+		};
+		add_filter( 'pre_http_request', $pre_http_request_response_callback, 10, 3 );
+		add_action( 'wc_gateway_stripe_process_payment_error', $error_hook );
+		add_action( 'wc_gateway_stripe_process_payment_charge', $success_hook );
+
+		try {
+			$this->wc_gateway_stripe->process_subscription_payment( 20, $renewal_order, false, false );
+		} finally {
+			remove_filter( 'pre_http_request', $pre_http_request_response_callback, 10 );
+			remove_action( 'wc_gateway_stripe_process_payment_error', $error_hook );
+			remove_action( 'wc_gateway_stripe_process_payment_charge', $success_hook );
+		}
+
+		$renewal_order = wc_get_order( $renewal_order->get_id() );
+		$current_lock  = $this->read_payment_lock( $renewal_order );
+		$this->clear_payment_lock( $renewal_order );
+
+		$this->assertSame( 1, $request_count );
+		// Stripe may have taken the payment, so the payment error hook must not fire.
+		$this->assertSame( 0, $error_hook_count );
+		$this->assertSame( 0, $success_hook_count );
+		$this->assertSame( OrderStatus::PENDING, $renewal_order->get_status() );
+		$this->assertSame( '', $renewal_order->get_transaction_id() );
+		$this->assertSame( $replacement_lock, $current_lock );
+	}
+
+	/**
+	 * Tests that a payment error does not fail the order once another worker has replaced the lock.
+	 *
+	 * @dataProvider provide_payment_lock_replacement_points
+	 *
+	 * @param bool $replace_during_request Whether the lock is replaced during the Stripe request rather than by an error listener.
+	 */
+	public function test_payment_error_does_not_fail_order_after_payment_lock_is_replaced( bool $replace_during_request ): void {
+		$renewal_order    = WC_Helper_Order::create_order();
+		$replacement_lock = time() . ':other-worker';
+		$request_count    = 0;
+		$error_hook_count = 0;
+
+		$this->mock_prepared_card_source();
+
+		$pre_http_request_response_callback = function ( $preempt, $request_args, $url ) use ( &$request_count, $renewal_order, $replacement_lock, $replace_during_request ) {
+			if ( 'https://api.stripe.com/v1/payment_intents' !== $url ) {
+				return $preempt;
+			}
+
+			++$request_count;
+			if ( $replace_during_request ) {
+				$this->replace_payment_lock( $renewal_order, $replacement_lock );
+			}
+
+			return $this->build_mock_response(
+				[
+					'error' => [
+						'type'    => 'card_error',
+						'code'    => 'card_declined',
+						'message' => 'Mock card declined error',
+					],
+				],
+				400
+			);
+		};
+		$error_hook                         = function () use ( &$error_hook_count, $replace_during_request, $renewal_order, $replacement_lock ) {
+			++$error_hook_count;
+			if ( ! $replace_during_request ) {
+				$this->replace_payment_lock( $renewal_order, $replacement_lock );
+			}
+		};
+
+		add_filter( 'pre_http_request', $pre_http_request_response_callback, 10, 3 );
+		add_action( 'wc_gateway_stripe_process_payment_error', $error_hook, 10, 2 );
+
+		try {
+			$this->wc_gateway_stripe->process_subscription_payment( 20, $renewal_order, false, false );
+		} finally {
+			remove_filter( 'pre_http_request', $pre_http_request_response_callback, 10 );
+			remove_action( 'wc_gateway_stripe_process_payment_error', $error_hook, 10 );
+		}
+
+		$renewal_order = wc_get_order( $renewal_order->get_id() );
+		$current_lock  = $this->read_payment_lock( $renewal_order );
+		$this->clear_payment_lock( $renewal_order );
+
+		$this->assertSame( 1, $request_count );
+		$this->assertSame( 1, $error_hook_count );
+		$this->assertSame( OrderStatus::PENDING, $renewal_order->get_status() );
+		$this->assertSame( $replacement_lock, $current_lock );
+
+		// No status change means no retry, so the order says why the renewal stopped.
+		$note_contents = wp_list_pluck( wc_get_order_notes( [ 'order_id' => $renewal_order->get_id() ] ), 'content' );
+		$this->assertStringContainsString( 'another process took over the payment', implode( "\n", $note_contents ) );
+	}
+
+	/**
+	 * Provides the points at which another worker replaces the lock.
+	 *
+	 * @return array<string, array{bool}>
+	 */
+	public function provide_payment_lock_replacement_points(): array {
+		return [
+			'replaced during the request'   => [ true ],
+			'replaced by an error listener' => [ false ],
+		];
+	}
+
+	/**
+	 * Tests that the ownership re-check after a payment error keeps unsaved metadata an error listener added.
+	 */
+	public function test_payment_error_hook_unsaved_metadata_is_preserved_across_lock_recheck(): void {
+		$renewal_order = WC_Helper_Order::create_order();
+
+		$this->mock_prepared_card_source();
+
+		$pre_http_request_response_callback = function ( $preempt, $request_args, $url ) {
+			if ( 'https://api.stripe.com/v1/payment_intents' !== $url ) {
+				return $preempt;
+			}
+
+			return $this->build_mock_response(
+				[
+					'error' => [
+						'type'    => 'card_error',
+						'code'    => 'card_declined',
+						'message' => 'Mock card declined error',
+					],
+				],
+				400
+			);
+		};
+		$error_hook                         = function ( $exception, $order ) use ( $renewal_order ) {
+			if ( $order->get_id() === $renewal_order->get_id() ) {
+				$order->update_meta_data( '_listener_unsaved_meta', 'preserved' );
+			}
+		};
+
+		add_filter( 'pre_http_request', $pre_http_request_response_callback, 10, 3 );
+		add_action( 'wc_gateway_stripe_process_payment_error', $error_hook, 10, 2 );
+
+		try {
+			$this->wc_gateway_stripe->process_subscription_payment( 20, $renewal_order, false, false );
+		} finally {
+			remove_filter( 'pre_http_request', $pre_http_request_response_callback, 10 );
+			remove_action( 'wc_gateway_stripe_process_payment_error', $error_hook, 10 );
+		}
+
+		$renewal_order = wc_get_order( $renewal_order->get_id() );
+
+		$this->assertSame( OrderStatus::FAILED, $renewal_order->get_status() );
+		$this->assertSame( 'preserved', $renewal_order->get_meta( '_listener_unsaved_meta', true ) );
+	}
+
+	/**
+	 * Tests that a Radar-blocked renewal does not fail the order when another worker took the lock during the Radar lookup.
+	 */
+	public function test_radar_lookup_does_not_fail_order_after_payment_lock_is_replaced(): void {
+		$renewal_order    = WC_Helper_Order::create_order();
+		$replacement_lock = time() . ':other-worker';
+		$request_count    = 0;
+		$error_hook_count = 0;
+		$radar_hook_count = 0;
+
+		$this->mock_prepared_card_source();
+
+		$pre_http_request_response_callback = function ( $preempt, $request_args, $url ) use ( &$request_count, $renewal_order, $replacement_lock ) {
+			if ( 'https://api.stripe.com/v1/payment_intents' === $url ) {
+				++$request_count;
+				return $this->build_mock_response( file_get_contents( __DIR__ . '/dummy-data/subscription_renewal_response_radar_blocked.json' ), 402 );
+			}
+
+			if ( str_starts_with( $url, 'https://api.stripe.com/v1/charges/' ) ) {
+				++$request_count;
+				$this->replace_payment_lock( $renewal_order, $replacement_lock );
+
+				return $this->build_mock_response( file_get_contents( __DIR__ . '/dummy-data/subscription_renewal_charge_radar_blocked.json' ) );
+			}
+
+			return $preempt;
+		};
+		$error_hook                         = function () use ( &$error_hook_count ) {
+			++$error_hook_count;
+		};
+		$radar_hook                         = function () use ( &$radar_hook_count ) {
+			++$radar_hook_count;
+		};
+
+		add_filter( 'pre_http_request', $pre_http_request_response_callback, 10, 3 );
+		add_action( 'wc_gateway_stripe_process_payment_error', $error_hook, 10, 2 );
+		add_action( 'wc_stripe_subscription_renewal_blocked_by_radar', $radar_hook, 10, 3 );
+
+		try {
+			$this->wc_gateway_stripe->process_subscription_payment( 20, $renewal_order, false, false );
+		} finally {
+			remove_filter( 'pre_http_request', $pre_http_request_response_callback, 10 );
+			remove_action( 'wc_gateway_stripe_process_payment_error', $error_hook, 10 );
+			remove_action( 'wc_stripe_subscription_renewal_blocked_by_radar', $radar_hook, 10 );
+		}
+
+		$renewal_order = wc_get_order( $renewal_order->get_id() );
+		$current_lock  = $this->read_payment_lock( $renewal_order );
+		$this->clear_payment_lock( $renewal_order );
+
+		$this->assertSame( 2, $request_count );
+		$this->assertSame( 1, $error_hook_count );
+		$this->assertSame( 0, $radar_hook_count );
+		$this->assertSame( OrderStatus::PENDING, $renewal_order->get_status() );
+		$this->assertSame( $replacement_lock, $current_lock );
+	}
+
+	/**
+	 * Tests that a charge response is not recorded when the lock cannot be renewed before response handling.
+	 */
+	public function test_renewal_does_not_record_payment_when_response_lease_cannot_be_renewed(): void {
+		$renewal_order    = WC_Helper_Order::create_order();
+		$error_hook_count = 0;
+
+		$renewal_order->set_payment_method( 'stripe' );
+		$renewal_order->save();
+
+		$this->mock_prepared_card_source();
+
+		$real_order_helper = WC_Stripe_Order_Helper::get_instance();
+		$order_helper_mock = $this->getMockBuilder( WC_Stripe_Order_Helper::class )
+			->disableOriginalConstructor()
+			->onlyMethods( [ 'renew_order_payment_lock' ] )
+			->getMock();
+		// Renewing works before the charge, right before the request and before saving the intent, then fails before the response.
+		$renewals = 0;
+		$order_helper_mock->expects( $this->exactly( 4 ) )
+			->method( 'renew_order_payment_lock' )
+			->willReturnCallback(
+				function ( $order ) use ( $real_order_helper, &$renewals ) {
+					return 3 <= $renewals++ ? null : $real_order_helper->renew_order_payment_lock( $order );
+				}
+			);
+
+		WC_Stripe_Order_Helper::set_instance( $order_helper_mock );
+
+		$pre_http_request_response_callback = function ( $preempt, $request_args, $url ) {
+			if ( 'https://api.stripe.com/v1/payment_intents' !== $url ) {
+				return $preempt;
+			}
+
+			return $this->build_mock_response( file_get_contents( __DIR__ . '/dummy-data/subscription_renewal_response_success.json' ) );
+		};
+		$error_hook                         = function () use ( &$error_hook_count ) {
+			++$error_hook_count;
+		};
+
+		add_filter( 'pre_http_request', $pre_http_request_response_callback, 10, 3 );
+		add_action( 'wc_gateway_stripe_process_payment_error', $error_hook );
+
+		try {
+			$this->wc_gateway_stripe->process_subscription_payment( 20, $renewal_order, false, false );
+
+			$renewal_order = wc_get_order( $renewal_order->get_id() );
+			// Stripe may have taken the payment, so the payment error hook must not fire.
+			$this->assertSame( 0, $error_hook_count );
+			$this->assertSame( OrderStatus::PENDING, $renewal_order->get_status() );
+			$this->assertSame( '', $renewal_order->get_transaction_id() );
+			// The payment Stripe accepted is still visible to the merchant.
+			$note_contents = wp_list_pluck( wc_get_order_notes( [ 'order_id' => $renewal_order->get_id() ] ), 'content' );
+			$this->assertStringContainsString( 'https://dashboard.stripe.com/test/payments/pi_123abc', implode( "\n", $note_contents ) );
+		} finally {
+			remove_filter( 'pre_http_request', $pre_http_request_response_callback, 10 );
+			remove_action( 'wc_gateway_stripe_process_payment_error', $error_hook );
+			WC_Stripe_Order_Helper::set_instance( $real_order_helper );
+		}
+	}
+
+	/**
+	 * Tests that a renewal whose saved PaymentIntent already took the payment is not charged again:
+	 * a succeeded intent is recorded on the order, one still in progress is left for the webhook,
+	 * and one that failed lets the renewal charge.
+	 *
+	 * @dataProvider provide_saved_renewal_intents
+	 *
+	 * @param string $intent_status        Status of the PaymentIntent saved on the order.
+	 * @param int    $expected_charges     Expected number of new PaymentIntent requests.
+	 * @param string $expected_status      Expected renewal order status.
+	 * @param string $expected_transaction Expected transaction id.
+	 * @param string $expected_note        Text expected in an order note, or empty for none.
+	 * @param bool   $charge_lookup_fails  Whether Stripe fails to return the intent's charge.
+	 */
+	public function test_renewal_is_not_charged_again_when_its_saved_intent_took_the_payment( string $intent_status, int $expected_charges, string $expected_status, string $expected_transaction, string $expected_note, bool $charge_lookup_fails = false ): void {
+		$renewal_order = $this->create_renewal_order_with_saved_intent();
+
+		$this->mock_prepared_card_source();
+
+		$saved_intent           = json_decode( file_get_contents( __DIR__ . '/dummy-data/subscription_renewal_response_success.json' ), true );
+		$saved_intent['status'] = $intent_status;
+		$new_charges            = 0;
+		if ( $charge_lookup_fails ) {
+			// Without embedded charges, the lookup has to fetch the charge from Stripe.
+			unset( $saved_intent['charges'] );
+			$saved_intent['latest_charge'] = 'ch_unreadable';
+		}
+
+		$pre_http_request_response_callback = function ( $preempt, $request_args, $url ) use ( $saved_intent, &$new_charges ) {
+			if ( 0 === strpos( $url, 'https://api.stripe.com/v1/payment_intents/pi_123abc' ) ) {
+				return $this->build_mock_response( wp_json_encode( $saved_intent ) );
+			}
+
+			if ( 0 === strpos( $url, 'https://api.stripe.com/v1/charges/ch_unreadable' ) ) {
+				return $this->build_mock_response(
+					wp_json_encode(
+						[
+							'error' => [
+								'type'    => 'api_error',
+								'message' => 'Temporary Stripe API error.',
+							],
+						]
+					)
+				);
+			}
+
+			if ( 'https://api.stripe.com/v1/payment_intents' !== $url ) {
+				return $preempt;
+			}
+
+			++$new_charges;
+			return $this->build_mock_response( file_get_contents( __DIR__ . '/dummy-data/subscription_renewal_response_success.json' ) );
+		};
+
+		add_filter( 'pre_http_request', $pre_http_request_response_callback, 10, 3 );
+		// Keep the Level 3 fallback out of the request count.
+		set_transient( 'wc_stripe_level3_not_allowed', true, MINUTE_IN_SECONDS );
+
+		try {
+			$this->wc_gateway_stripe->process_subscription_payment( 20, $renewal_order, false, false );
+		} finally {
+			remove_filter( 'pre_http_request', $pre_http_request_response_callback, 10 );
+			delete_transient( 'wc_stripe_level3_not_allowed' );
+		}
+
+		$renewal_order = wc_get_order( $renewal_order->get_id() );
+		$note_contents = implode( "\n", wp_list_pluck( wc_get_order_notes( [ 'order_id' => $renewal_order->get_id() ] ), 'content' ) );
+
+		$this->assertSame( $expected_charges, $new_charges );
+		$this->assertSame( $expected_status, $renewal_order->get_status() );
+		$this->assertSame( $expected_transaction, $renewal_order->get_transaction_id() );
+		if ( '' !== $expected_note ) {
+			$this->assertStringContainsString( $expected_note, $note_contents );
+			$this->assertStringContainsString( 'https://dashboard.stripe.com/test/payments/pi_123abc', $note_contents );
+		}
+	}
+
+	/**
+	 * Provides saved PaymentIntent statuses and how the renewal should treat them.
+	 *
+	 * @return array<string, array{0: string, 1: int, 2: string, 3: string, 4: string, 5?: bool}>
+	 */
+	public function provide_saved_renewal_intents(): array {
+		return [
+			'unreadable charge is not charged' => [ WC_Stripe_Intent_Status::SUCCEEDED, 0, OrderStatus::PENDING, '', 'its details could not be read', true ],
+			'succeeded is recorded'            => [ WC_Stripe_Intent_Status::SUCCEEDED, 0, OrderStatus::PROCESSING, 'ch_123abc', 'recorded instead of charging the customer again' ],
+			'processing is left to Stripe'     => [ WC_Stripe_Intent_Status::PROCESSING, 0, OrderStatus::PENDING, '', 'is still in progress in Stripe' ],
+			'failed intent is charged'         => [ WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD, 1, OrderStatus::PROCESSING, 'ch_123abc', '' ],
+		];
+	}
+
+	/**
+	 * Runs a renewal against a saved PaymentIntent and reports what it did.
+	 *
+	 * @param WC_Order      $renewal_order   The order instance the renewal is given.
+	 * @param array         $intent_response Response body for the saved PaymentIntent lookup.
+	 * @param int           $intent_code     HTTP status code for the saved PaymentIntent lookup.
+	 * @param callable|null $on_intent_read  Runs while the saved PaymentIntent is being read.
+	 * @param callable|null $on_new_charge   Runs while a new PaymentIntent is being created.
+	 * @return array{new_charges: int, charge_hooks: int, notes: string, order: WC_Order}
+	 */
+	private function run_renewal_with_saved_intent( WC_Order $renewal_order, array $intent_response, int $intent_code = 200, ?callable $on_intent_read = null, ?callable $on_new_charge = null ): array {
+		$new_charges  = 0;
+		$charge_hooks = 0;
+
+		$this->mock_prepared_card_source();
+
+		$http_callback = function ( $preempt, $request_args, $url ) use ( $intent_response, $intent_code, $on_intent_read, $on_new_charge, &$new_charges ) {
+			if ( 0 === strpos( $url, 'https://api.stripe.com/v1/payment_intents/' ) ) {
+				if ( $on_intent_read ) {
+					$on_intent_read();
+				}
+				return $this->build_mock_response( $intent_response, $intent_code );
+			}
+
+			if ( 'https://api.stripe.com/v1/payment_intents' !== $url ) {
+				return $preempt;
+			}
+
+			++$new_charges;
+			if ( $on_new_charge ) {
+				$on_new_charge();
+			}
+			return $this->build_mock_response( file_get_contents( __DIR__ . '/dummy-data/subscription_renewal_response_success.json' ) );
+		};
+		$charge_hook   = function () use ( &$charge_hooks ) {
+			++$charge_hooks;
+		};
+
+		add_filter( 'pre_http_request', $http_callback, 10, 3 );
+		add_action( 'wc_gateway_stripe_process_payment_charge', $charge_hook );
+		// Keep the Level 3 fallback out of the request count.
+		set_transient( 'wc_stripe_level3_not_allowed', true, MINUTE_IN_SECONDS );
+
+		try {
+			$this->wc_gateway_stripe->process_subscription_payment( 20, $renewal_order, false, false );
+		} finally {
+			remove_filter( 'pre_http_request', $http_callback, 10 );
+			remove_action( 'wc_gateway_stripe_process_payment_charge', $charge_hook );
+			delete_transient( 'wc_stripe_level3_not_allowed' );
+		}
+
+		return [
+			'new_charges'  => $new_charges,
+			'charge_hooks' => $charge_hooks,
+			'notes'        => implode( "\n", wp_list_pluck( wc_get_order_notes( [ 'order_id' => $renewal_order->get_id() ] ), 'content' ) ),
+			'order'        => wc_get_order( $renewal_order->get_id() ),
+		];
+	}
+
+	/**
+	 * Tests that a renewal given an order loaded before another worker paid finds that worker's PaymentIntent.
+	 *
+	 * @dataProvider provide_whether_first_payment_was_recorded
+	 *
+	 * @param bool $recorded              Whether the other worker also recorded its payment on the order.
+	 * @param int  $expected_charge_hooks How often this renewal should run the charge hook.
+	 */
+	public function test_renewal_with_stale_order_finds_payment_saved_by_another_worker( bool $recorded, int $expected_charge_hooks ): void {
+		$order = $this->create_renewal_order_with_saved_intent( '' );
+
+		$stale_order  = wc_get_order( $order->get_id() );
+		$other_worker = wc_get_order( $order->get_id() );
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $other_worker, 'pi_123abc' );
+		$other_worker->save();
+		if ( $recorded ) {
+			$other_worker->payment_complete( 'ch_123abc' );
+		}
+
+		$result = $this->run_renewal_with_saved_intent(
+			$stale_order,
+			json_decode( file_get_contents( __DIR__ . '/dummy-data/subscription_renewal_response_success.json' ), true )
+		);
+
+		$this->assertSame( 0, $result['new_charges'] );
+		$this->assertSame( $expected_charge_hooks, $result['charge_hooks'] );
+		$this->assertSame( OrderStatus::PROCESSING, $result['order']->get_status() );
+		$this->assertSame( 'ch_123abc', $result['order']->get_transaction_id() );
+	}
+
+	/**
+	 * Provides whether the first worker recorded its payment.
+	 *
+	 * @return array<string, array<int, mixed>>
+	 */
+	public function provide_whether_first_payment_was_recorded(): array {
+		return [
+			'only the intent was saved' => [ false, 1 ],
+			'payment was recorded'      => [ true, 0 ],
+		];
+	}
+
+	/**
+	 * Tests that a renewal charges again only when Stripe says the saved PaymentIntent does not exist.
+	 *
+	 * @dataProvider provide_failed_saved_intent_lookups
+	 *
+	 * @param int    $code             HTTP status code of the lookup.
+	 * @param array  $error            Stripe error returned by the lookup.
+	 * @param int    $expected_charges Expected number of new charges.
+	 * @param string $expected_status  Expected order status.
+	 */
+	public function test_renewal_is_not_charged_when_its_saved_intent_cannot_be_read( int $code, array $error, int $expected_charges, string $expected_status ): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( 'stripe' );
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $order, 'pi_saved' );
+		$order->save();
+
+		$result = $this->run_renewal_with_saved_intent( $order, [ 'error' => $error ], $code );
+
+		$this->assertSame( $expected_charges, $result['new_charges'] );
+		$this->assertSame( $expected_status, $result['order']->get_status() );
+		if ( 0 === $expected_charges ) {
+			$this->assertStringContainsString( 'its earlier payment pi_saved could not be read', $result['notes'] );
+		}
+	}
+
+	/**
+	 * Provides failed lookups of a saved PaymentIntent.
+	 *
+	 * @return array<string, array<int, mixed>>
+	 */
+	public function provide_failed_saved_intent_lookups(): array {
+		return [
+			'rate limited'          => [
+				429,
+				[
+					'type'    => 'invalid_request_error',
+					'code'    => 'rate_limit',
+					'message' => 'Too many requests.',
+				],
+				0,
+				OrderStatus::FAILED,
+			],
+			'intent does not exist' => [
+				404,
+				[
+					'type'    => 'invalid_request_error',
+					'code'    => 'resource_missing',
+					'message' => 'No such payment_intent.',
+				],
+				1,
+				OrderStatus::PROCESSING,
+			],
+		];
+	}
+
+	/**
+	 * Tests that a saved payment is not recorded once another worker owns the lock.
+	 */
+	public function test_saved_payment_is_not_recorded_when_lock_is_replaced_during_its_lookup(): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( 'stripe' );
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $order, 'pi_123abc' );
+		$order->save();
+		$replacement_lock = time() . ':other-worker';
+
+		$result       = $this->run_renewal_with_saved_intent(
+			$order,
+			json_decode( file_get_contents( __DIR__ . '/dummy-data/subscription_renewal_response_success.json' ), true ),
+			200,
+			function () use ( $order, $replacement_lock ) {
+				$this->replace_payment_lock( $order, $replacement_lock );
+			}
+		);
+		$current_lock = $this->read_payment_lock( $result['order'] );
+		$this->clear_payment_lock( $order );
+
+		$this->assertSame( 0, $result['new_charges'] );
+		$this->assertSame( 0, $result['charge_hooks'] );
+		$this->assertSame( OrderStatus::PENDING, $result['order']->get_status() );
+		$this->assertSame( '', $result['order']->get_transaction_id() );
+		$this->assertStringContainsString( 'the result was not saved to this order', $result['notes'] );
+		$this->assertSame( $replacement_lock, $current_lock );
+	}
+
+	/**
+	 * Tests which PaymentIntent stays on the order when the lock is taken over during the Stripe request.
+	 *
+	 * @dataProvider provide_new_owner_intents
+	 *
+	 * @param string $earlier_intent   Failed intent already on the order, or an empty string.
+	 * @param string $new_owner_intent Intent the new owner saves, or an empty string when it saved none.
+	 * @param bool   $new_owner_done   Whether the new owner has released the lock again.
+	 * @param string $expected_intent  Intent expected on the order afterwards, or an empty string for none.
+	 * @param string $expected_status  Order status expected afterwards.
+	 */
+	public function test_takeover_during_stripe_request_keeps_the_new_owners_intent( string $earlier_intent, string $new_owner_intent, bool $new_owner_done, string $expected_intent, string $expected_status ): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( 'stripe' );
+		if ( '' !== $earlier_intent ) {
+			WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $order, $earlier_intent );
+		}
+		$order->save();
+		$replacement_lock = time() . ':other-worker';
+
+		$result = $this->run_renewal_with_saved_intent(
+			$order,
+			[
+				'id'     => $earlier_intent,
+				'object' => 'payment_intent',
+				'status' => WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD,
+			],
+			200,
+			null,
+			function () use ( $order, $replacement_lock, $new_owner_intent, $new_owner_done ) {
+				$this->replace_payment_lock( $order, $replacement_lock );
+				if ( '' !== $new_owner_intent ) {
+					$new_owner = wc_get_order( $order->get_id() );
+					WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $new_owner, $new_owner_intent );
+					$new_owner->save();
+				}
+				if ( $new_owner_done ) {
+					$this->clear_payment_lock( $order );
+				}
+			}
+		);
+		$this->clear_payment_lock( $order );
+
+		$this->assertSame( 1, $result['new_charges'] );
+		$this->assertSame( '' === $expected_intent ? [] : [ $expected_intent ], array_values( wp_list_pluck( $result['order']->get_meta( '_stripe_intent_id', false ), 'value' ) ) );
+		$this->assertSame( $expected_status, $result['order']->get_status() );
+		// A payment that was not saved stays noted, so that the next renewal looks for it.
+		$this->assertCount( 'pi_123abc' === $expected_intent ? 0 : 1, $result['order']->get_meta( '_stripe_unconfirmed_payment', false ) );
+	}
+
+	/**
+	 * Provides the PaymentIntent a new lock owner has saved.
+	 *
+	 * @return array<string, array{string, string, bool, string, string}>
+	 */
+	public function provide_new_owner_intents(): array {
+		return [
+			'new owner saved the first intent'     => [ '', 'pi_new_owner', false, 'pi_new_owner', OrderStatus::PENDING ],
+			'new owner replaced an earlier intent' => [ 'pi_earlier', 'pi_new_owner', false, 'pi_new_owner', OrderStatus::PENDING ],
+			'new owner has saved none yet'         => [ '', '', false, '', OrderStatus::PENDING ],
+			'new owner saved none, one had failed' => [ 'pi_earlier', '', false, '', OrderStatus::PENDING ],
+			'new owner saved one and is done'      => [ 'pi_earlier', 'pi_new_owner', true, 'pi_new_owner', OrderStatus::PENDING ],
+			'new owner saved none and is done'     => [ 'pi_earlier', '', true, 'pi_123abc', OrderStatus::PROCESSING ],
+		];
+	}
+
+	/**
+	 * Tests that no charge is sent when a filter on the request itself lets another worker take the lock.
+	 *
+	 * @dataProvider provide_request_filters
+	 *
+	 * @param string $filter Filter that runs while the charge request is being built.
+	 */
+	public function test_renewal_is_not_charged_when_a_request_filter_loses_the_lock( string $filter ): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( 'stripe' );
+		$order->save();
+		$replacement_lock = time() . ':other-worker';
+		$error_hooks      = 0;
+
+		$lose_lock  = function ( $request ) use ( $order, $replacement_lock ) {
+			$this->replace_payment_lock( $order, $replacement_lock );
+			return $request;
+		};
+		$error_hook = function () use ( &$error_hooks ) {
+			++$error_hooks;
+		};
+		add_filter( $filter, $lose_lock );
+		add_action( 'wc_gateway_stripe_process_payment_error', $error_hook );
+
+		try {
+			$result = $this->run_renewal_with_saved_intent( $order, [] );
+		} finally {
+			remove_filter( $filter, $lose_lock );
+			remove_action( 'wc_gateway_stripe_process_payment_error', $error_hook );
+			$current_lock = $this->read_payment_lock( $order );
+			$this->clear_payment_lock( $order );
+		}
+
+		$this->assertSame( 0, $result['new_charges'] );
+		$this->assertSame( 0, $error_hooks );
+		$this->assertSame( OrderStatus::PENDING, $result['order']->get_status() );
+		$this->assertStringContainsString( 'was not attempted because another process took over', $result['notes'] );
+		$this->assertSame( $replacement_lock, $current_lock );
+	}
+
+	/**
+	 * Provides filters that run third-party code while the charge request is being built.
+	 *
+	 * @return array<string, array{string}>
+	 */
+	public function provide_request_filters(): array {
+		return [
+			'create intent filter' => [ 'wc_stripe_generate_create_intent_request' ],
+			'API body filter'      => [ 'wc_stripe_request_body' ],
+		];
+	}
+
+	/**
+	 * Tests that a charge Stripe never answered is not reported as failed, or sent again, once another worker has the lock.
+	 */
+	public function test_unanswered_charge_is_not_reported_failed_after_a_takeover(): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( 'stripe' );
+		$order->save();
+		$this->mock_prepared_card_source();
+		$requests    = 0;
+		$error_hooks = 0;
+
+		$http_callback = function ( $preempt, $request_args, $url ) use ( $order, &$requests ) {
+			if ( 'https://api.stripe.com/v1/payment_intents' !== $url ) {
+				return $preempt;
+			}
+			++$requests;
+			$this->replace_payment_lock( $order, time() . ':other-worker' );
+			return new WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' );
+		};
+		$error_hook    = function () use ( &$error_hooks ) {
+			++$error_hooks;
+		};
+		add_filter( 'pre_http_request', $http_callback, 10, 3 );
+		add_action( 'wc_gateway_stripe_process_payment_error', $error_hook );
+
+		try {
+			$this->wc_gateway_stripe->process_subscription_payment( 20, $order, false, false );
+		} finally {
+			remove_filter( 'pre_http_request', $http_callback, 10 );
+			remove_action( 'wc_gateway_stripe_process_payment_error', $error_hook );
+			$this->clear_payment_lock( $order );
+			WC_Stripe_API_Outage_Status::record_success();
+		}
+
+		$notes = implode( "\n", wp_list_pluck( wc_get_order_notes( [ 'order_id' => $order->get_id() ] ), 'content' ) );
+		$this->assertSame( 1, $requests );
+		$this->assertSame( 0, $error_hooks );
+		$this->assertSame( OrderStatus::PENDING, wc_get_order( $order->get_id() )->get_status() );
+		$this->assertStringContainsString( 'the result of this renewal payment is not known', $notes );
+	}
+
+	/**
+	 * Tests that the lock is renewed between a slow error listener and marking the order failed.
+	 */
+	public function test_renewal_renews_the_lock_before_recording_a_failure(): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( 'stripe' );
+		$order->save();
+		$this->mock_prepared_card_source();
+		$lock_in_listener = '';
+		$lock_when_failed = '';
+
+		$http_callback = function ( $preempt, $request_args, $url ) {
+			return 'https://api.stripe.com/v1/payment_intents' !== $url ? $preempt : $this->build_mock_response(
+				[
+					'error' => [
+						'type'    => 'card_error',
+						'code'    => 'card_declined',
+						'message' => 'Mock card declined error',
+					],
+				],
+				400
+			);
+		};
+		$listener      = function () use ( $order, &$lock_in_listener ) {
+			$lock_in_listener = $this->read_payment_lock( $order );
+		};
+		$failed        = function () use ( $order, &$lock_when_failed ) {
+			$lock_when_failed = $this->read_payment_lock( $order );
+		};
+		add_filter( 'pre_http_request', $http_callback, 10, 3 );
+		add_action( 'wc_gateway_stripe_process_payment_error', $listener );
+		add_action( 'woocommerce_order_status_failed', $failed );
+
+		try {
+			$this->wc_gateway_stripe->process_subscription_payment( 20, $order, false, false );
+		} finally {
+			remove_filter( 'pre_http_request', $http_callback, 10 );
+			remove_action( 'wc_gateway_stripe_process_payment_error', $listener );
+			remove_action( 'woocommerce_order_status_failed', $failed );
+		}
+
+		$this->assertNotEmpty( $lock_in_listener );
+		$this->assertNotEmpty( $lock_when_failed );
+		$this->assertNotSame( $lock_in_listener, $lock_when_failed );
+	}
+
+	/**
+	 * Tests that a renewal Stripe already charged is not marked failed when the payment cannot be recorded.
+	 */
+	public function test_paid_renewal_is_not_failed_when_its_payment_cannot_be_recorded(): void {
+		$order       = $this->create_renewal_order_with_saved_intent();
+		$error_hooks = 0;
+		$error_hook  = function () use ( &$error_hooks ) {
+			++$error_hooks;
+		};
+		add_action( 'wc_gateway_stripe_process_payment_error', $error_hook );
+
+		// An earlier settlement of the same charge died and left its lock behind.
+		$transaction_lock = 'wc_stripe_transaction_lock_ch_123abc';
+		$owner            = WC_Stripe_Option_Lock::acquire( $transaction_lock, 5 * MINUTE_IN_SECONDS );
+
+		try {
+			$result = $this->run_renewal_with_saved_intent(
+				$order,
+				json_decode( file_get_contents( __DIR__ . '/dummy-data/subscription_renewal_response_success.json' ), true )
+			);
+		} finally {
+			WC_Stripe_Option_Lock::release( $transaction_lock, (string) $owner );
+			remove_action( 'wc_gateway_stripe_process_payment_error', $error_hook );
+		}
+
+		$this->assertIsString( $owner );
+		$this->assertSame( 0, $result['new_charges'] );
+		$this->assertSame( 0, $error_hooks );
+		$this->assertSame( OrderStatus::PENDING, $result['order']->get_status() );
+		$this->assertStringContainsString( 'could not be recorded on this order', $result['notes'] );
+		$this->assertStringNotContainsString( 'recorded instead of charging', $result['notes'] );
+	}
+
+	/**
+	 * Tests that the renewed lock, not the original one, is released when response handling throws.
+	 */
+	public function test_renewal_releases_renewed_lock_when_response_processing_throws(): void {
+		$renewal_order       = WC_Helper_Order::create_order();
+		$lock_during_request = null;
+		$renewed_lock        = null;
+		$caught              = null;
+
+		$renewal_order->set_payment_method( 'stripe' );
+		$renewal_order->save();
+
+		$this->mock_prepared_card_source();
+
+		$pre_http_request_response_callback = function ( $preempt, $request_args, $url ) use ( $renewal_order, &$lock_during_request ) {
+			if ( 'https://api.stripe.com/v1/payment_intents' !== $url ) {
+				return $preempt;
+			}
+
+			$lock_during_request = $this->read_payment_lock( $renewal_order );
+
+			return $this->build_mock_response( file_get_contents( __DIR__ . '/dummy-data/subscription_renewal_response_success.json' ) );
+		};
+
+		$throw_during_processing = function () use ( $renewal_order, &$renewed_lock ) {
+			$renewed_lock = $this->read_payment_lock( $renewal_order );
+			throw new RuntimeException( 'Response-processing listener failed.' );
+		};
+
+		add_filter( 'pre_http_request', $pre_http_request_response_callback, 10, 3 );
+		add_action( 'wc_gateway_stripe_process_payment_charge', $throw_during_processing );
+
+		try {
+			try {
+				$this->wc_gateway_stripe->process_subscription_payment( 20, $renewal_order, false, false );
+			} catch ( Throwable $e ) {
+				$caught = $e;
+			}
+
+			$this->assertInstanceOf( RuntimeException::class, $caught );
+			$this->assertNotEmpty( $lock_during_request );
+			$this->assertNotEmpty( $renewed_lock );
+			$this->assertNotSame( $lock_during_request, $renewed_lock );
+			$this->assertSame( '', $this->read_payment_lock( $renewal_order ) );
+		} finally {
+			remove_filter( 'pre_http_request', $pre_http_request_response_callback, 10 );
+			remove_action( 'wc_gateway_stripe_process_payment_charge', $throw_during_processing );
+		}
 	}
 
 	public function test_renewal_sepa_success_processes_charge_response() {
@@ -2717,5 +3762,315 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 				'Sorry, we are unable to process the payment at this time. Reason: Mock API error %s',
 			],
 		];
+	}
+
+	/**
+	 * Tests that a renewal does nothing when the order is already paid.
+	 */
+	public function test_paid_renewal_order_is_left_alone(): void {
+		$order = WC_Helper_Order::create_order();
+		$order->set_payment_method( 'stripe' );
+		$order->save();
+
+		$stale_order = wc_get_order( $order->get_id() );
+		WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $order, 'pi_123abc' );
+		$order->payment_complete( 'ch_123abc' );
+
+		// A failed lookup must not mark the paid order as failed.
+		$result = $this->run_renewal_with_saved_intent(
+			$stale_order,
+			[
+				'error' => [
+					'type'    => 'invalid_request_error',
+					'code'    => 'rate_limit',
+					'message' => 'Too many requests.',
+				],
+			],
+			429
+		);
+
+		$this->assertSame( 0, $result['new_charges'] );
+		$this->assertSame( OrderStatus::PROCESSING, $result['order']->get_status() );
+	}
+
+	/**
+	 * Tests that an earlier payment for another total puts the order on hold.
+	 *
+	 * @dataProvider provide_payments_that_do_not_match_the_order
+	 *
+	 * @param array $changes Values that differ from the order.
+	 */
+	public function test_earlier_payment_that_does_not_match_the_order_puts_it_on_hold( array $changes ): void {
+		$order = $this->create_renewal_order_with_saved_intent();
+
+		$result = $this->run_renewal_with_saved_intent( $order, array_merge( $this->get_successful_intent(), $changes ) );
+
+		$this->assertSame( 0, $result['new_charges'] );
+		$this->assertSame( 0, $result['charge_hooks'] );
+		$this->assertSame( OrderStatus::ON_HOLD, $result['order']->get_status() );
+		$this->assertStringContainsString( 'does not match the order total', $result['notes'] );
+	}
+
+	/**
+	 * Provides payment values that differ from the order.
+	 *
+	 * @return array<string, array{array<string, int|string>}>
+	 */
+	public function provide_payments_that_do_not_match_the_order(): array {
+		return [
+			'other amount'   => [ [ 'amount' => 1900 ] ],
+			'other currency' => [ [ 'currency' => 'eur' ] ],
+		];
+	}
+
+	/**
+	 * Tests that a transaction ID alone does not count as a recorded payment.
+	 *
+	 * @dataProvider provide_orders_with_the_transaction_id
+	 *
+	 * @param string $status                Order status before the renewal.
+	 * @param int    $expected_charge_hooks How often the payment should be recorded.
+	 * @param string $expected_status       Order status after the renewal.
+	 */
+	public function test_transaction_id_alone_does_not_count_as_paid( string $status, int $expected_charge_hooks, string $expected_status ): void {
+		$order = $this->create_renewal_order_with_saved_intent();
+		$order->set_transaction_id( 'ch_123abc' );
+		$order->set_status( $status );
+		$order->save();
+
+		$result = $this->run_renewal_with_saved_intent( $order, $this->get_successful_intent() );
+
+		$this->assertSame( 0, $result['new_charges'] );
+		$this->assertSame( $expected_charge_hooks, $result['charge_hooks'] );
+		$this->assertSame( $expected_status, $result['order']->get_status() );
+	}
+
+	/**
+	 * Provides orders that already hold the transaction ID.
+	 *
+	 * @return array<string, array{string, int, string}>
+	 */
+	public function provide_orders_with_the_transaction_id(): array {
+		return [
+			'pending order is recorded'   => [ OrderStatus::PENDING, 1, OrderStatus::PROCESSING ],
+			'failed order is recorded'    => [ OrderStatus::FAILED, 1, OrderStatus::PROCESSING ],
+			'on-hold order is left as is' => [ OrderStatus::ON_HOLD, 0, OrderStatus::ON_HOLD ],
+		];
+	}
+
+	/**
+	 * Tests that a payment ID is cleared before a new charge only when that payment can no longer succeed.
+	 *
+	 * @dataProvider provide_unpaid_intent_statuses
+	 *
+	 * @param string $intent_status   Status of the saved payment.
+	 * @param string $expected_intent Payment ID on the order while the new charge is sent.
+	 */
+	public function test_failed_payment_id_is_cleared_before_a_new_charge( string $intent_status, string $expected_intent ): void {
+		$order            = $this->create_renewal_order_with_saved_intent();
+		$intent_at_charge = null;
+
+		$this->run_renewal_with_saved_intent(
+			$order,
+			array_merge( $this->get_successful_intent(), [ 'status' => $intent_status ] ),
+			200,
+			null,
+			function () use ( $order, &$intent_at_charge ) {
+				$intent_at_charge = (string) wc_get_order( $order->get_id() )->get_meta( '_stripe_intent_id' );
+			}
+		);
+
+		$this->assertSame( $expected_intent, $intent_at_charge );
+	}
+
+	/**
+	 * Provides the status of a saved payment that did not take money.
+	 *
+	 * @return array<string, array{string, string}>
+	 */
+	public function provide_unpaid_intent_statuses(): array {
+		return [
+			'failed'               => [ WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD, '' ],
+			'canceled'             => [ WC_Stripe_Intent_Status::CANCELED, '' ],
+			'waiting for customer' => [ WC_Stripe_Intent_Status::REQUIRES_ACTION, 'pi_123abc' ],
+		];
+	}
+
+	/**
+	 * Tests that a renewal looks for a payment whose answer was lost before it charges again.
+	 *
+	 * @dataProvider provide_payments_with_a_lost_answer
+	 *
+	 * @param array|null $payment          Payment Stripe lists for the customer, or null for none.
+	 * @param bool       $is_same_order    Whether that payment carries this order's signature.
+	 * @param int        $lookup_code      HTTP status code of the lookup.
+	 * @param int        $expected_charges Expected number of charges in the second renewal.
+	 * @param string     $expected_status  Expected order status.
+	 * @param string     $expected_note    Text expected in an order note, or empty for none.
+	 */
+	public function test_renewal_finds_a_payment_whose_answer_was_lost( ?array $payment, bool $is_same_order, int $lookup_code, int $expected_charges, string $expected_status, string $expected_note ): void {
+		$order = $this->create_renewal_order_with_saved_intent( '' );
+
+		$signature   = '';
+		$lookup_urls = [];
+		$is_lost     = true;
+		$lose_answer = function ( $preempt, $request_args, $url ) use ( &$signature, &$is_lost ) {
+			if ( ! $is_lost || 'https://api.stripe.com/v1/payment_intents' !== $url ) {
+				return $preempt;
+			}
+			$signature = $request_args['body']['metadata']['signature'];
+			return new WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' );
+		};
+		$list        = function ( $preempt, $request_args, $url ) use ( $payment, $is_same_order, $lookup_code, &$signature, &$lookup_urls ) {
+			if ( 0 !== strpos( $url, 'https://api.stripe.com/v1/payment_intents?' ) ) {
+				return $preempt;
+			}
+			$lookup_urls[] = $url;
+			if ( 200 !== $lookup_code ) {
+				return $this->build_mock_response(
+					[
+						'error' => [
+							'type'    => 'invalid_request_error',
+							'code'    => 'rate_limit',
+							'message' => 'Too many requests.',
+						],
+					],
+					$lookup_code
+				);
+			}
+			if ( null !== $payment ) {
+				$payment['metadata'] = [ 'signature' => $is_same_order ? $signature : '1:another-order' ];
+			}
+			return $this->build_mock_response(
+				[
+					'object' => 'list',
+					'data'   => null === $payment ? [] : [ $payment ],
+				]
+			);
+		};
+		add_filter( 'pre_http_request', $list, 20, 3 );
+		add_filter( 'pre_http_request', $lose_answer, 20, 3 );
+
+		try {
+			$this->run_renewal_with_saved_intent( $order, [] );
+			$is_lost = false;
+			WC_Stripe_API_Outage_Status::record_success();
+			$result = $this->run_renewal_with_saved_intent( wc_get_order( $order->get_id() ), [] );
+		} finally {
+			remove_filter( 'pre_http_request', $list, 20 );
+			remove_filter( 'pre_http_request', $lose_answer, 20 );
+			WC_Stripe_API_Outage_Status::record_success();
+		}
+
+		$this->assertCount( 1, $lookup_urls );
+		$this->assertStringContainsString( 'customer=cus_123abc', $lookup_urls[0] );
+		$this->assertSame( $expected_charges, $result['new_charges'] );
+		$this->assertSame( $expected_status, $result['order']->get_status() );
+		if ( '' !== $expected_note ) {
+			$this->assertStringContainsString( $expected_note, $result['notes'] );
+		}
+		if ( null !== $payment && $is_same_order ) {
+			$this->assertSame( 'pi_123abc', $result['order']->get_meta( '_stripe_intent_id' ) );
+		}
+	}
+
+	/**
+	 * Provides what Stripe lists for a customer after an answer was lost.
+	 *
+	 * @return array<string, array{array|null, bool, int, int, string, string}>
+	 */
+	public function provide_payments_with_a_lost_answer(): array {
+		$paid        = $this->get_successful_intent();
+		$in_progress = array_merge( $paid, [ 'status' => WC_Stripe_Intent_Status::PROCESSING ] );
+		$declined    = array_merge( $paid, [ 'status' => WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD ] );
+
+		return [
+			'paid: recorded'                  => [ $paid, true, 200, 0, OrderStatus::PROCESSING, 'recorded instead of charging the customer again' ],
+			'in progress: left to Stripe'     => [ $in_progress, true, 200, 0, OrderStatus::FAILED, 'is still in progress in Stripe' ],
+			'declined: charged'               => [ $declined, true, 200, 1, OrderStatus::PROCESSING, '' ],
+			'none: charged'                   => [ null, true, 200, 1, OrderStatus::PROCESSING, '' ],
+			'paid for another order: charged' => [ $paid, false, 200, 1, OrderStatus::PROCESSING, '' ],
+			'lookup failed: not charged'      => [ null, true, 429, 0, OrderStatus::FAILED, 'could not check' ],
+		];
+	}
+
+	/**
+	 * Tests that a charge with a known result leaves nothing to look up later.
+	 *
+	 * @dataProvider provide_known_charge_results
+	 *
+	 * @param array $response Stripe's answer.
+	 * @param int   $code     HTTP status code.
+	 */
+	public function test_known_charge_result_leaves_nothing_to_look_up( array $response, int $code ): void {
+		$order          = $this->create_renewal_order_with_saved_intent( '' );
+		$noted_at_start = 0;
+		$answer         = function ( $preempt, $request_args, $url ) use ( $order, $response, $code, &$noted_at_start ) {
+			if ( 'https://api.stripe.com/v1/payment_intents' !== $url ) {
+				return $preempt;
+			}
+			$noted_at_start = count( wc_get_order( $order->get_id() )->get_meta( '_stripe_unconfirmed_payment', false ) );
+			return $this->build_mock_response( $response, $code );
+		};
+		add_filter( 'pre_http_request', $answer, 20, 3 );
+
+		try {
+			$result = $this->run_renewal_with_saved_intent( $order, [] );
+		} finally {
+			remove_filter( 'pre_http_request', $answer, 20 );
+		}
+
+		$this->assertSame( 1, $noted_at_start );
+		$this->assertCount( 0, $result['order']->get_meta( '_stripe_unconfirmed_payment', false ) );
+	}
+
+	/**
+	 * Provides Stripe answers that settle what happened to a charge.
+	 *
+	 * @return array<string, array{array, int}>
+	 */
+	public function provide_known_charge_results(): array {
+		return [
+			'paid'     => [ $this->get_successful_intent(), 200 ],
+			'declined' => [
+				[
+					'error' => [
+						'type'    => 'card_error',
+						'code'    => 'card_declined',
+						'message' => 'Mock card declined error',
+					],
+				],
+				402,
+			],
+		];
+	}
+
+	/**
+	 * Creates an unpaid renewal order whose total matches the successful payment fixture.
+	 *
+	 * @param string $intent_id Payment ID to save on the order, or an empty string for none.
+	 * @return WC_Order
+	 */
+	private function create_renewal_order_with_saved_intent( string $intent_id = 'pi_123abc' ): WC_Order {
+		$intent = $this->get_successful_intent();
+		$order  = WC_Helper_Order::create_order();
+		$order->set_payment_method( 'stripe' );
+		$order->set_currency( strtoupper( $intent['currency'] ) );
+		$order->set_total( (string) ( $intent['amount'] / 100 ) );
+		if ( '' !== $intent_id ) {
+			WC_Stripe_Order_Helper::get_instance()->update_stripe_intent_id( $order, $intent_id );
+		}
+		$order->save();
+
+		return $order;
+	}
+
+	/**
+	 * Returns the successful payment fixture.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private function get_successful_intent(): array {
+		return json_decode( file_get_contents( __DIR__ . '/dummy-data/subscription_renewal_response_success.json' ), true );
 	}
 }
