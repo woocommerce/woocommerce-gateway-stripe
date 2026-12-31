@@ -1612,6 +1612,46 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 	}
 
 	/**
+	 * Reject missing payment details before classic checkout creates an order.
+	 *
+	 * @since x.x.x
+	 * @return bool
+	 */
+	public function validate_fields() {
+		$valid = parent::validate_fields();
+
+		// Other callers (Store API, order-pay and account forms) have different order/payment lifecycles.
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- WooCommerce verifies the checkout nonce before gateway validation.
+		if ( ! $valid
+			|| ! did_action( 'woocommerce_checkout_process' )
+			|| isset( $_POST['woocommerce_checkout_update_totals'] )
+			|| self::ID !== wc_clean( wp_unslash( $_POST['payment_method'] ?? '' ) )
+		) {
+			return $valid;
+		}
+
+		if ( $this->is_using_saved_payment_method() ) {
+			return $valid;
+		}
+
+		$checkout_session_id = isset( $_POST['wc_stripe_checkout_session_id'] ) ? wc_clean( wp_unslash( $_POST['wc_stripe_checkout_session_id'] ) ) : '';
+		if ( is_string( $checkout_session_id ) && ! empty( $checkout_session_id ) ) {
+			return $valid;
+		}
+
+		$payment_method_id  = sanitize_text_field( wp_unslash( $_POST['wc-stripe-payment-method'] ?? '' ) );
+		$confirmation_token = sanitize_text_field( wp_unslash( $_POST['wc-stripe-confirmation-token'] ?? '' ) );
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
+
+		if ( '' === $payment_method_id && empty( $confirmation_token ) ) {
+			wc_add_notice( __( 'Your payment details were not submitted. Please review the checkout form and try again.', 'woocommerce-gateway-stripe' ), 'error' );
+			return false;
+		}
+
+		return $valid;
+	}
+
+	/**
 	 * Process the payment for a given order.
 	 *
 	 * @param int   $order_id Reference.

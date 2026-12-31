@@ -1153,6 +1153,176 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
+	 * Missing details must stop classic checkout without changing other payment routes.
+	 *
+	 * @dataProvider provide_validate_fields_payment_details
+	 */
+	public function test_validate_fields_payment_details( array $post, bool $expected, bool $classic_checkout = true, bool $optimized_checkout = false ) {
+		$original_post    = $_POST;
+		$original_action  = $GLOBALS['wp_actions']['woocommerce_checkout_process'] ?? null;
+		$original_notices = wc_get_notices();
+		$_POST            = array_merge( [ 'payment_method' => 'stripe' ], $post );
+		// Isolate the request context without invoking unrelated checkout callbacks.
+		$GLOBALS['wp_actions']['woocommerce_checkout_process'] = $classic_checkout ? 1 : 0; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+		wc_clear_notices();
+
+		$gateway = $optimized_checkout
+			? $this->getMockBuilder( WC_Stripe_OCS_Payment_Gateway::class )->disableOriginalConstructor()->onlyMethods( [] )->getMock()
+			: $this->mock_gateway;
+
+		try {
+			$this->assertSame( $expected, $gateway->validate_fields() );
+			$this->assertSame(
+				$expected ? [] : [ 'Your payment details were not submitted. Please review the checkout form and try again.' ],
+				array_column( wc_get_notices( 'error' ), 'notice' )
+			);
+		} finally {
+			$_POST = $original_post;
+			wc_set_notices( $original_notices );
+			if ( null === $original_action ) {
+				unset( $GLOBALS['wp_actions']['woocommerce_checkout_process'] );
+			} else {
+				$GLOBALS['wp_actions']['woocommerce_checkout_process'] = $original_action; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+			}
+		}
+	}
+
+	public function provide_validate_fields_payment_details(): array {
+		return [
+			'missing details'            => [ [], false ],
+			'new card'                   => [ [ 'wc-stripe-payment-token' => 'new' ], false ],
+			'blank payment method'       => [ [ 'wc-stripe-payment-method' => '   ' ], false ],
+			'array payment method'       => [ [ 'wc-stripe-payment-method' => [ 'pm_mock' ] ], false ],
+			'array checkout session'     => [ [ 'wc_stripe_checkout_session_id' => [ 'cs_mock' ] ], false ],
+			'payment method'             => [ [ 'wc-stripe-payment-method' => 'pm_mock' ], true ],
+			'confirmation token'         => [ [ 'wc-stripe-confirmation-token' => 'ctoken_mock' ], true ],
+			'saved token'                => [ [ 'wc-stripe-payment-token' => '123' ], true ],
+			'checkout session'           => [ [ 'wc_stripe_checkout_session_id' => 'cs_mock' ], true ],
+			'checkout session and new'   => [
+				[
+					'wc_stripe_checkout_session_id' => 'cs_mock',
+					'wc-stripe-payment-token'       => 'new',
+				],
+				true,
+			],
+			'checkout session and saved' => [
+				[
+					'wc_stripe_checkout_session_id' => 'cs_mock',
+					'wc-stripe-payment-token'       => '123',
+				],
+				true,
+			],
+			'blank saved token'          => [ [ 'wc-stripe-payment-token' => '' ], true ],
+			'checkout session and blank' => [
+				[
+					'wc_stripe_checkout_session_id' => 'cs_mock',
+					'wc-stripe-payment-token'       => '',
+				],
+				true,
+			],
+			'outside classic checkout'   => [ [], true, false ],
+			'update totals'              => [ [ 'woocommerce_checkout_update_totals' => '' ], true ],
+			'another gateway'            => [ [ 'payment_method' => 'stripe_boleto' ], true ],
+			'optimized checkout'         => [ [], false, true, true ],
+		];
+	}
+
+	/**
+	 * A gateway notice must prevent order creation even when all checkout fields are valid.
+	 *
+	 * @dataProvider provide_classic_checkout_payment_details
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_classic_checkout_requires_payment_details_before_creating_order( bool $has_payment_details, bool $missing_billing_name ) {
+		$original_post     = $_POST;
+		$original_request  = $_REQUEST;
+		$original_session  = WC()->session;
+		$original_customer = WC()->customer;
+		$original_cart     = WC()->cart;
+		WC()->session      = new WC_Session_Handler();
+		WC()->customer     = new WC_Customer( get_current_user_id(), true );
+		WC()->cart         = new WC_Cart();
+
+		$product = WC_Helper_Product::create_simple_product( true, [ 'virtual' => true ] );
+		WC()->cart->add_to_cart( $product->get_id() );
+		update_option( 'woocommerce_enable_guest_checkout', 'yes' );
+
+		$_POST = [
+			'payment_method'     => 'stripe',
+			'billing_first_name' => $missing_billing_name ? '' : 'Test',
+			'billing_last_name'  => 'Shopper',
+			'billing_email'      => 'shopper@example.com',
+			'billing_phone'      => '5555555555',
+			'billing_country'    => 'US',
+			'billing_state'      => 'CA',
+			'billing_city'       => 'San Francisco',
+			'billing_address_1'  => '123 Main Street',
+			'billing_postcode'   => '94110',
+		];
+		if ( $has_payment_details ) {
+			$_POST['wc-stripe-payment-method'] = 'pm_mock';
+		}
+		$_REQUEST['woocommerce-process-checkout-nonce'] = wp_create_nonce( 'woocommerce-process_checkout' );
+
+		$available_gateways = function () {
+			return [ 'stripe' => $this->mock_gateway ];
+		};
+		add_filter( 'woocommerce_available_payment_gateways', $available_gateways );
+		add_filter( 'wp_doing_ajax', '__return_false' );
+		wc_clear_notices();
+
+		// Keep core's validation and persistence real; only the subsequent charge/redirect is outside this test.
+		$checkout = $this->getMockBuilder( WC_Checkout::class )
+			->onlyMethods( [ 'process_order_payment' ] )
+			->getMock();
+		$checkout->expects( $has_payment_details ? $this->once() : $this->never() )->method( 'process_order_payment' );
+		$orders_before = wc_get_orders(
+			[
+				'return' => 'ids',
+				'limit'  => -1,
+			]
+		);
+
+		try {
+			$checkout->process_checkout();
+			$notices = array_column( wc_get_notices( 'error' ), 'notice' );
+			$this->assertCount( $has_payment_details ? 0 : ( $missing_billing_name ? 2 : 1 ), $notices, implode( "\n", $notices ) );
+			if ( ! $has_payment_details ) {
+				$this->assertContains( 'Your payment details were not submitted. Please review the checkout form and try again.', $notices, implode( "\n", $notices ) );
+			}
+			if ( $missing_billing_name ) {
+				$this->assertContains( 'Billing First name is a required field.', array_map( 'wp_strip_all_tags', $notices ) );
+			}
+			$this->assertCount(
+				count( $orders_before ) + ( $has_payment_details ? 1 : 0 ),
+				wc_get_orders(
+					[
+						'return' => 'ids',
+						'limit'  => -1,
+					]
+				)
+			);
+		} finally {
+			remove_filter( 'woocommerce_available_payment_gateways', $available_gateways );
+			remove_filter( 'wp_doing_ajax', '__return_false' );
+			WC()->cart     = $original_cart;
+			WC()->customer = $original_customer;
+			WC()->session  = $original_session;
+			$_POST         = $original_post;
+			$_REQUEST      = $original_request;
+		}
+	}
+
+	public function provide_classic_checkout_payment_details(): array {
+		return [
+			'missing details'          => [ false, false ],
+			'payment details supplied' => [ true, false ],
+			'missing details and name' => [ false, true ],
+		];
+	}
+
+	/**
 	 * An empty client payment method must fail before intent creation.
 	 */
 	public function test_process_payment_deferred_intent_rejects_empty_payment_method_before_intent_creation() {
