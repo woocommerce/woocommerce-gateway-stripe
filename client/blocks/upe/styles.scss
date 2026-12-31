@@ -77,8 +77,12 @@ button.stripe-gateway-stripelink-modal-trigger:hover {
 /*
  * Hide the WC Blocks save-card checkbox when Stripe Link handles save consent.
  * Toggled via document.body class from handleDisplayOfSavingCheckbox().
+ * Scoped to the `stripe` accordion option because the checkbox markup is shared
+ * by every gateway, and the body class can briefly outlive Stripe's form (it is
+ * only cleared when that form unmounts). The value is matched exactly so that
+ * third-party gateways whose IDs start with "stripe" are left alone.
  */
-body.wc-stripe-hide-save-checkbox .wc-block-components-payment-methods__save-card-info {
+body.wc-stripe-hide-save-checkbox .wc-block-components-radio-control-accordion-option:has( .wc-block-components-radio-control__input[value='stripe']:checked ) .wc-block-components-payment-methods__save-card-info {
 	display: none !important;
 }
 

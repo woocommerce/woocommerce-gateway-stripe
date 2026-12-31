@@ -10,6 +10,7 @@ import {
 	getStripeElementOptions,
 } from 'wcstripe/blocks/utils';
 import { handleDisplayOfSavingCheckbox } from 'wcstripe/optimized-checkout/handle-display-of-saving-checkbox';
+import { resetSavingCheckboxDisplay } from 'wcstripe/optimized-checkout/reset-saving-checkbox-display';
 
 jest.mock( '@stripe/react-stripe-js/checkout', () => ( {
 	CurrencySelectorElement: jest.fn(),
@@ -40,6 +41,13 @@ jest.mock(
 	'wcstripe/optimized-checkout/handle-display-of-saving-checkbox',
 	() => ( {
 		handleDisplayOfSavingCheckbox: jest.fn(),
+	} )
+);
+
+jest.mock(
+	'wcstripe/optimized-checkout/reset-saving-checkbox-display',
+	() => ( {
+		resetSavingCheckboxDisplay: jest.fn(),
 	} )
 );
 
@@ -229,5 +237,37 @@ describe( 'CheckoutForm', () => {
 			'ideal',
 			paymentMethodsConfig
 		);
+	} );
+
+	/**
+	 * Ensure resetSavingCheckboxDisplay() is called when the form unmounts.
+	 */
+	it( 'resets the save checkbox display on unmount', async () => {
+		useCheckout.mockReturnValue( {
+			type: 'success',
+			checkout: { id: 'test_checkout_id' },
+		} );
+
+		const { unmount } = render(
+			<CheckoutForm
+				api={ api }
+				emitResponse={ emitResponse }
+				eventRegistration={ eventRegistration }
+				LoadingMask={ LoadingMask }
+				onLoadError={ onLoadError }
+				setShouldLoadStripeElements={ setShouldLoadStripeElements }
+				testingInstructions={ testingInstructions }
+			/>
+		);
+
+		const { onChange } = PaymentElement.mock.calls[ 0 ][ 0 ];
+		await act( async () => {
+			onChange( { value: { type: 'ideal' }, complete: false } );
+		} );
+		expect( resetSavingCheckboxDisplay ).not.toHaveBeenCalled();
+
+		unmount();
+
+		expect( resetSavingCheckboxDisplay ).toHaveBeenCalledTimes( 1 );
 	} );
 } );

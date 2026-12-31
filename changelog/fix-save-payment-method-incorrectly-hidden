@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Keep other "Save payment information" checkbox visible for other gateways when Optimized Checkout and Link are enabled

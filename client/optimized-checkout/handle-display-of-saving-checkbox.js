@@ -66,7 +66,7 @@ const shouldHideSaveCheckboxFromConfig = ( method, paymentMethodsConfig ) => {
  * the DOM node. A CSS rule targets by selector, so it applies regardless
  * of React re-renders. The matching rule lives in blocks/upe/styles.scss.
  */
-const HIDE_SAVE_CHECKBOX_CLASS = 'wc-stripe-hide-save-checkbox';
+export const HIDE_SAVE_CHECKBOX_CLASS = 'wc-stripe-hide-save-checkbox';
 
 /**
  * Clear the save-checkbox state from both the classic DOM input and the
