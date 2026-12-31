@@ -31,21 +31,32 @@ export const payWithNewLinkAccount = async ( page, isBlockPage = false ) => {
 	await expect( getLinkPayButton( popup ) ).toBeEnabled();
 	// The wallet address changes shipping/tax; the initial cart total is stale.
 	const expectedTotal = await payments.getCartTotal( page );
-	const [ checkoutResponse ] = await Promise.all( [
-		page.waitForResponse(
-			( response ) =>
-				response.request().method() === 'POST' &&
-				response.url().includes( '/wc/store/v1/checkout' )
-		),
+	const [ checkout ] = await Promise.all( [
+		page
+			.waitForResponse(
+				( response ) =>
+					response.request().method() === 'POST' &&
+					response.url().includes( '/wc/store/v1/checkout' )
+			)
+			.then( async ( response ) => ( {
+				response,
+				// Navigation can discard the response body before the sheet closes.
+				orderId: ( await response.json() ).order_id,
+			} ) ),
 		waitForClose(),
 		getLinkPayButton( popup ).click(),
 	] );
-	return { email, expectedTotal, checkoutResponse };
+	return {
+		email,
+		expectedTotal,
+		checkoutResponse: checkout.response,
+		orderId: checkout.orderId,
+	};
 };
 
 export const expectPaidExpressOrder = async (
 	page,
-	{ checkoutResponse, expectedTotal },
+	{ checkoutResponse, expectedTotal, orderId },
 	expressPaymentType = 'link'
 ) => {
 	expect( checkoutResponse.ok() ).toBe( true );
@@ -55,7 +66,6 @@ export const expectPaidExpressOrder = async (
 		key: 'express_payment_type',
 		value: expressPaymentType,
 	} );
-	const { order_id: orderId } = await checkoutResponse.json();
 	await payments.waitForOrderReceivedPage( page );
 	expect( payments.getOrderIdFromOrderReceivedUrl( page.url() ) ).toBe(
 		String( orderId )
