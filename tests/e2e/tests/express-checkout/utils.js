@@ -1,7 +1,80 @@
 import { expect } from '@playwright/test';
+import { randomUUID } from 'crypto';
+import config from 'config';
 import { api, payments, products } from '../../utils';
 
 const { retryWithBackoff } = payments;
+
+export const payWithNewLinkAccount = async ( page, isBlockPage = false ) => {
+	const { content: popup, waitForClose } = await openLinkPopup(
+		page,
+		isBlockPage
+	);
+	// Sandbox accounts persist, so each attempt needs an unenrolled address.
+	const email = `wc-stripe-link-e2e-${ randomUUID() }@example.com`;
+	await signUpForLink(
+		popup,
+		email,
+		config.get( 'addresses.customer.billing.phone' )
+	);
+	const [ addressResponse ] = await Promise.all( [
+		page.waitForResponse( ( response ) =>
+			response.url().includes( '/wc/store/v1/cart/update-customer' )
+		),
+		fillLinkShippingAddress(
+			popup,
+			config.get( 'addresses.customer.shipping' )
+		),
+	] );
+	expect( addressResponse.ok() ).toBe( true );
+	await fillLinkCardDetails( popup, config.get( 'cards.basic' ) );
+	await expect( getLinkPayButton( popup ) ).toBeEnabled();
+	// The wallet address changes shipping/tax; the initial cart total is stale.
+	const expectedTotal = await payments.getCartTotal( page );
+	const [ checkoutResponse ] = await Promise.all( [
+		page.waitForResponse(
+			( response ) =>
+				response.request().method() === 'POST' &&
+				response.url().includes( '/wc/store/v1/checkout' )
+		),
+		waitForClose(),
+		getLinkPayButton( popup ).click(),
+	] );
+	return { email, expectedTotal, checkoutResponse };
+};
+
+export const expectPaidExpressOrder = async (
+	page,
+	{ checkoutResponse, expectedTotal },
+	expressPaymentType = 'link'
+) => {
+	expect( checkoutResponse.ok() ).toBe( true );
+	expect(
+		checkoutResponse.request().postDataJSON().payment_data
+	).toContainEqual( {
+		key: 'express_payment_type',
+		value: expressPaymentType,
+	} );
+	const { order_id: orderId } = await checkoutResponse.json();
+	await payments.waitForOrderReceivedPage( page );
+	expect( payments.getOrderIdFromOrderReceivedUrl( page.url() ) ).toBe(
+		String( orderId )
+	);
+	let order;
+	await expect
+		.poll( async () => {
+			order = await api.get.order( orderId );
+			return order;
+		} )
+		.toMatchObject( {
+			status: 'processing',
+			payment_method: 'stripe',
+			transaction_id: expect.stringMatching( /\S/ ),
+			total: expectedTotal,
+			currency: 'USD',
+		} );
+	return order;
+};
 
 export const createFreeTrialProduct = ( { virtual } ) =>
 	api.create.product( products.freeTrialSubscriptionData( { virtual } ) );
