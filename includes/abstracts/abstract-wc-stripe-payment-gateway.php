@@ -2367,12 +2367,21 @@ abstract class WC_Stripe_Payment_Gateway extends WC_Payment_Gateway_CC {
 		$order_helper        = WC_Stripe_Order_Helper::get_instance();
 		$unconfirmed_payment = $order_helper->add_unconfirmed_payment( $order, (string) ( $request['customer'] ?? '' ), (string) ( $request['metadata']['signature'] ?? '' ) );
 
-		$intent                     = WC_Stripe_API::request_with_level3_data(
-			$request,
-			'payment_intents',
-			$level3_data,
-			$order
-		);
+		try {
+			$intent = WC_Stripe_API::request_with_level3_data(
+				$request,
+				'payment_intents',
+				$level3_data,
+				$order
+			);
+		} catch ( WC_Stripe_Exception $e ) {
+			// Stripe did not take this payment, so there is nothing to look for later.
+			if ( ! $e instanceof WC_Stripe_Inconclusive_Request_Exception ) {
+				$order_helper->delete_unconfirmed_payment( $order, $unconfirmed_payment );
+			}
+			throw $e;
+		}
+
 		$is_authentication_required = $this->is_authentication_required_for_payment( $intent );
 
 		if ( ! empty( $intent->error ) && ! $is_authentication_required ) {

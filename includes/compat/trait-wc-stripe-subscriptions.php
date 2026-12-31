@@ -2282,10 +2282,11 @@ trait WC_Stripe_Subscriptions_Trait {
 	 *
 	 * @param WC_Order $renewal_order The renewal order.
 	 * @return stdClass|null
-	 * @throws WC_Stripe_Exception When Stripe did not return the customer's payments.
+	 * @throws WC_Stripe_Exception When we cannot tell whether Stripe took an earlier payment.
 	 */
 	private function find_unconfirmed_renewal_intent( WC_Order $renewal_order ): ?stdClass {
-		$order_helper = WC_Stripe_Order_Helper::get_instance();
+		$order_helper   = WC_Stripe_Order_Helper::get_instance();
+		$unchecked_note = __( 'Stripe: did not charge this renewal because we could not check whether an earlier payment went through. Check the customer\'s payments in the Stripe dashboard before retrying.', 'woocommerce-gateway-stripe' );
 
 		foreach ( $order_helper->get_unconfirmed_payments( $renewal_order ) as $payment ) {
 			$query = http_build_query(
@@ -2309,11 +2310,7 @@ trait WC_Stripe_Subscriptions_Trait {
 			}
 
 			if ( ! is_object( $list ) || ! is_array( $list->data ?? null ) ) {
-				$renewal_order->add_order_note( __( 'Stripe: did not charge this renewal because we could not check whether an earlier payment went through. Check the customer\'s payments in the Stripe dashboard before retrying.', 'woocommerce-gateway-stripe' ) );
-				throw new WC_Stripe_Exception(
-					sprintf( 'The earlier payments for renewal order %d could not be read.', $renewal_order->get_id() ), // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-					__( 'The status of an earlier payment for this renewal could not be read.', 'woocommerce-gateway-stripe' ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-				);
+				$this->stop_renewal_with_unknown_payment( $renewal_order, $unchecked_note );
 			}
 
 			foreach ( $list->data as $intent ) {
@@ -2328,9 +2325,38 @@ trait WC_Stripe_Subscriptions_Trait {
 
 				return $intent;
 			}
+
+			if ( ! empty( $list->has_more ) ) {
+				$this->stop_renewal_with_unknown_payment( $renewal_order, $unchecked_note );
+			}
+
+			// Stripe may still be working on a payment that was sent only minutes ago.
+			if ( time() < $payment['time'] + 10 * MINUTE_IN_SECONDS ) {
+				$this->stop_renewal_with_unknown_payment( $renewal_order, __( 'Stripe: did not charge this renewal because an earlier payment may still be in progress. Try again in 10 minutes.', 'woocommerce-gateway-stripe' ) );
+			}
 		}
 
 		return null;
+	}
+
+	/**
+	 * Fails the renewal without charging, because an earlier payment may have gone through.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param WC_Order $renewal_order The renewal order.
+	 * @param string   $note          The order note that explains why.
+	 * @return void
+	 * @throws WC_Stripe_Exception Always.
+	 * @phpstan-return never
+	 */
+	private function stop_renewal_with_unknown_payment( WC_Order $renewal_order, string $note ): void {
+		$renewal_order->add_order_note( $note );
+
+		throw new WC_Stripe_Exception(
+			sprintf( 'The result of an earlier payment for renewal order %d is not known.', $renewal_order->get_id() ), // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+			__( 'The status of an earlier payment for this renewal could not be read.', 'woocommerce-gateway-stripe' ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		);
 	}
 
 	/**
@@ -2377,6 +2403,31 @@ trait WC_Stripe_Subscriptions_Trait {
 		$is_recorded  = $stored_order->get_transaction_id() === $charge->id && ! $stored_order->has_status( [ OrderStatus::PENDING, OrderStatus::FAILED ] );
 		if ( $is_recorded || $stored_order->is_paid() ) {
 			WC_Stripe_Logger::info( "Stripe: skipping renewal order {$order_id} because PaymentIntent {$intent->id} is already recorded on it." );
+			return;
+		}
+
+		// The merchant may have cancelled or refunded the order.
+		if ( ! $stored_order->has_status( [ OrderStatus::PENDING, OrderStatus::FAILED, OrderStatus::ON_HOLD ] ) ) {
+			$stored_order->add_order_note(
+				sprintf(
+					/* translators: 1) link to the payment in the Stripe dashboard 2) order status. */
+					__( 'Stripe: payment %1$s for this renewal succeeded, but it was not recorded because the order status is %2$s. Refund the payment or update the order.', 'woocommerce-gateway-stripe' ),
+					$dashboard_link,
+					wc_get_order_status_name( $stored_order->get_status() )
+				)
+			);
+			return;
+		}
+
+		if ( ! empty( $charge->amount_refunded ) && empty( $charge->refunded ) ) {
+			$stored_order->update_status(
+				OrderStatus::ON_HOLD,
+				sprintf(
+					/* translators: %s is a link to the payment in the Stripe dashboard. */
+					__( 'Stripe: payment %s for this renewal succeeded, but it was partly refunded. Please review this order.', 'woocommerce-gateway-stripe' ),
+					$dashboard_link
+				)
+			);
 			return;
 		}
 

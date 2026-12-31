@@ -3907,8 +3907,10 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 	 * @param int        $expected_charges Expected number of charges in the second renewal.
 	 * @param string     $expected_status  Expected order status.
 	 * @param string     $expected_note    Text expected in an order note, or empty for none.
+	 * @param int        $age              Seconds since the lost payment was sent.
+	 * @param bool       $has_more         Whether Stripe has more payments than it listed.
 	 */
-	public function test_renewal_finds_a_payment_whose_answer_was_lost( ?array $payment, bool $is_same_order, int $lookup_code, int $expected_charges, string $expected_status, string $expected_note ): void {
+	public function test_renewal_finds_a_payment_whose_answer_was_lost( ?array $payment, bool $is_same_order, int $lookup_code, int $expected_charges, string $expected_status, string $expected_note, int $age = 3600, bool $has_more = false ): void {
 		$order = $this->create_renewal_order_with_saved_intent( '' );
 
 		$signature   = '';
@@ -3921,7 +3923,7 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 			$signature = $request_args['body']['metadata']['signature'];
 			return new WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' );
 		};
-		$list        = function ( $preempt, $request_args, $url ) use ( $payment, $is_same_order, $lookup_code, &$signature, &$lookup_urls ) {
+		$list        = function ( $preempt, $request_args, $url ) use ( $payment, $is_same_order, $lookup_code, $has_more, &$signature, &$lookup_urls ) {
 			if ( 0 !== strpos( $url, 'https://api.stripe.com/v1/payment_intents?' ) ) {
 				return $preempt;
 			}
@@ -3943,8 +3945,9 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 			}
 			return $this->build_mock_response(
 				[
-					'object' => 'list',
-					'data'   => null === $payment ? [] : [ $payment ],
+					'object'   => 'list',
+					'has_more' => $has_more,
+					'data'     => null === $payment ? [] : [ $payment ],
 				]
 			);
 		};
@@ -3955,6 +3958,7 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 			$this->run_renewal_with_saved_intent( $order, [] );
 			$is_lost = false;
 			WC_Stripe_API_Outage_Status::record_success();
+			$this->age_unconfirmed_payment( $order, $age );
 			$result = $this->run_renewal_with_saved_intent( wc_get_order( $order->get_id() ), [] );
 		} finally {
 			remove_filter( 'pre_http_request', $list, 20 );
@@ -3991,6 +3995,8 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 			'none: charged'                   => [ null, true, 200, 1, OrderStatus::PROCESSING, '' ],
 			'paid for another order: charged' => [ $paid, false, 200, 1, OrderStatus::PROCESSING, '' ],
 			'lookup failed: not charged'      => [ null, true, 429, 0, OrderStatus::FAILED, 'could not check' ],
+			'none, just sent: not charged'    => [ null, true, 200, 0, OrderStatus::FAILED, 'may still be in progress', 60 ],
+			'none, but list is cut off'       => [ null, true, 200, 0, OrderStatus::FAILED, 'could not check', 3600, true ],
 		];
 	}
 
@@ -4043,6 +4049,80 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 				402,
 			],
 		];
+	}
+
+	/**
+	 * Makes the payments noted on an order look older.
+	 *
+	 * @param WC_Order $order The order.
+	 * @param int      $age   Seconds since the payments were sent.
+	 */
+	private function age_unconfirmed_payment( WC_Order $order, int $age ): void {
+		$order = wc_get_order( $order->get_id() );
+		foreach ( $order->get_meta( '_stripe_unconfirmed_payment', false ) as $meta ) {
+			$order->update_meta_data( '_stripe_unconfirmed_payment', array_merge( $meta->value, [ 'time' => time() - $age ] ), $meta->id );
+		}
+		$order->save_meta_data();
+	}
+
+	/**
+	 * Tests that a charge stopped before it was sent does not hold back the next renewal.
+	 */
+	public function test_unsent_charge_does_not_block_the_next_renewal(): void {
+		$order     = $this->create_renewal_order_with_saved_intent( '' );
+		$lose_lock = function ( $request ) use ( $order ) {
+			$this->replace_payment_lock( $order, time() . ':other-worker' );
+			return $request;
+		};
+		add_filter( 'wc_stripe_request_body', $lose_lock );
+
+		try {
+			$first = $this->run_renewal_with_saved_intent( $order, [] );
+		} finally {
+			remove_filter( 'wc_stripe_request_body', $lose_lock );
+			$this->clear_payment_lock( $order );
+		}
+		$second = $this->run_renewal_with_saved_intent( wc_get_order( $order->get_id() ), [] );
+
+		$this->assertSame( 0, $first['new_charges'] );
+		$this->assertSame( 1, $second['new_charges'] );
+		$this->assertSame( OrderStatus::PROCESSING, $second['order']->get_status() );
+	}
+
+	/**
+	 * Tests that an order cancelled during the lookup is not marked as paid.
+	 */
+	public function test_cancelled_order_is_not_marked_as_paid(): void {
+		$order = $this->create_renewal_order_with_saved_intent();
+
+		$result = $this->run_renewal_with_saved_intent(
+			$order,
+			$this->get_successful_intent(),
+			200,
+			function () use ( $order ) {
+				wc_get_order( $order->get_id() )->update_status( OrderStatus::CANCELLED );
+			}
+		);
+
+		$this->assertSame( 0, $result['new_charges'] );
+		$this->assertSame( 0, $result['charge_hooks'] );
+		$this->assertSame( OrderStatus::CANCELLED, $result['order']->get_status() );
+		$this->assertStringContainsString( 'was not recorded', $result['notes'] );
+	}
+
+	/**
+	 * Tests that a partly refunded payment puts the order on hold.
+	 */
+	public function test_partly_refunded_payment_puts_the_order_on_hold(): void {
+		$intent = $this->get_successful_intent();
+		$intent['charges']['data'][0]['amount_refunded'] = 500;
+
+		$result = $this->run_renewal_with_saved_intent( $this->create_renewal_order_with_saved_intent(), $intent );
+
+		$this->assertSame( 0, $result['new_charges'] );
+		$this->assertSame( 0, $result['charge_hooks'] );
+		$this->assertSame( OrderStatus::ON_HOLD, $result['order']->get_status() );
+		$this->assertStringContainsString( 'partly refunded', $result['notes'] );
 	}
 
 	/**
