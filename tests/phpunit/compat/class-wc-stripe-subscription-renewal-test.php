@@ -1601,7 +1601,7 @@ class WC_Stripe_Subscription_Renewal_Test extends WP_UnitTestCase {
 		$this->assertSame( 0, $error_hook_count );
 		$this->assertSame( '', $renewal_order->get_transaction_id() );
 		$this->assertSame( OrderStatus::PENDING, $renewal_order->get_status() );
-		$this->assertStringContainsString( 'its charge could not be read', implode( "\n", $note_contents ) );
+		$this->assertStringContainsString( 'its details could not be read', implode( "\n", $note_contents ) );
 		// The note links the intent so the merchant can find the payment.
 		$this->assertStringContainsString( 'https://dashboard.stripe.com/test/payments/pi_123abc', implode( "\n", $note_contents ) );
 	}
