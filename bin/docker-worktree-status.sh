@@ -19,10 +19,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 CURRENT_DIR="$(pwd)"
 
-generate_worktree_id() {
-    echo "$1" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/_/g'
-}
-
 worktrees=()
 while IFS= read -r line; do
     if [[ $line =~ ^worktree\ (.+)$ ]]; then
@@ -30,14 +26,28 @@ while IFS= read -r line; do
     fi
 done < <(git -C "$REPO_ROOT" worktree list --porcelain)
 
+# `git worktree list` always lists the main working tree first.
+MAIN_CHECKOUT="${worktrees[0]}"
+
+source "$SCRIPT_DIR/../tests/e2e/bin/e2e-stack-defaults.sh"
+source "$SCRIPT_DIR/../tests/e2e/bin/worktree-env.sh"
+
+# Query docker once up front; the per-worktree loop greps these snapshots
+# instead of paying two `docker ps` round-trips per worktree.
 containers=$(docker ps -a --filter "name=wcstripe_wp_" --format '{{.Names}}' 2>/dev/null || true)
+running_containers=$(docker ps --format '{{.Names}}' 2>/dev/null || true)
+all_containers=$(docker ps -a --format '{{.Names}}' 2>/dev/null || true)
+# E2E stacks with their exact compose project and the directory compose ran
+# from, read from labels rather than parsed out of container names.
+e2e_stack_labels=$(docker ps -a --filter "name=$E2E_DEFAULT_COMPOSE_PROJECT" --format '{{.Label "com.docker.compose.project"}}	{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null | sort -u || true)
 
 echo ""
 echo -e "${BOLD}Worktree Status${NC}"
 echo ""
-printf "  ${BOLD}%-6s %-30s %-14s %s${NC}\n" "PORT" "URL" "STATUS" "NAME"
+printf "  ${BOLD}%-6s %-30s %-14s %-9s %-11s %s${NC}\n" "PORT" "URL" "STATUS" "E2E-PORT" "E2E-STATUS" "NAME"
 
 orphan_containers=()
+known_e2e_projects=()
 
 for worktree_path in "${worktrees[@]}"; do
     worktree_name=$(basename "$worktree_path")
@@ -45,36 +55,57 @@ for worktree_path in "${worktrees[@]}"; do
     status="no container"
     url="n/a"
     worktree_id=""
+    e2e_project=""
+    e2e_port=""
+    e2e_status="no stack"
 
     if [[ -f "$worktree_path/.env" ]]; then
-        port=$(grep '^WORDPRESS_PORT=' "$worktree_path/.env" 2>/dev/null | cut -d= -f2)
-        worktree_id=$(grep '^WORKTREE_ID=' "$worktree_path/.env" 2>/dev/null | cut -d= -f2)
+        port=$(env_file_last_value "$worktree_path/.env" WORDPRESS_PORT)
+        worktree_id=$(env_file_last_value "$worktree_path/.env" WORKTREE_ID)
+        e2e_project=$(env_file_last_value "$worktree_path/.env" E2E_COMPOSE_PROJECT)
+        e2e_port=$(env_file_last_value "$worktree_path/.env" E2E_WP_PORT)
     fi
 
     if [[ -z "$worktree_id" ]]; then
-        if [[ "$worktree_path" == "$REPO_ROOT" ]]; then
+        if [[ "$worktree_path" == "$MAIN_CHECKOUT" ]]; then
             worktree_id="default"
             [[ -z "$port" ]] && port="8072"
         else
-            worktree_id=$(generate_worktree_id "$worktree_name")
+            worktree_id=$(sanitize_worktree_id "$worktree_name")
         fi
     fi
 
+    # The main checkout runs e2e on the defaults and never reserves a stack in
+    # its .env, so there is nothing to read for it.
+    if [[ -z "$e2e_project" && "$worktree_path" == "$MAIN_CHECKOUT" ]]; then
+        e2e_project="$E2E_DEFAULT_COMPOSE_PROJECT"
+        [[ -z "$e2e_port" ]] && e2e_port="$E2E_DEFAULT_WP_PORT"
+    fi
+    [[ -n "$e2e_project" ]] && known_e2e_projects+=("$e2e_project")
+
     container_name="wcstripe_wp_$worktree_id"
 
-    if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${container_name}$"; then
+    if grep -q "^${container_name}$" <<< "$running_containers"; then
         status="running"
-    elif docker ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^${container_name}$"; then
+    elif grep -q "^${container_name}$" <<< "$all_containers"; then
         status="stopped"
+    fi
+
+    if [[ -n "$e2e_project" ]]; then
+        if grep -q "^${e2e_project}-wordpress$" <<< "$running_containers"; then
+            e2e_status="running"
+        elif grep -q "^${e2e_project}-wordpress$" <<< "$all_containers"; then
+            e2e_status="stopped"
+        fi
     fi
 
     [[ -n "$port" ]] && url="http://localhost:$port"
 
     display_name="$worktree_name"
-    [[ "$worktree_path" == "$REPO_ROOT" ]] && display_name="$worktree_name (main)"
+    [[ "$worktree_path" == "$MAIN_CHECKOUT" ]] && display_name="$worktree_name (main)"
     [[ "$worktree_path" == "$CURRENT_DIR" ]] && display_name="* $display_name"
 
-    printf "  %-6s %-30s %-14s %s\n" "${port:-n/a}" "$url" "$status" "$display_name"
+    printf "  %-6s %-30s %-14s %-9s %-11s %s\n" "${port:-n/a}" "$url" "$status" "${e2e_port:-n/a}" "$e2e_status" "$display_name"
 done
 
 for container_name in $containers; do
@@ -85,12 +116,12 @@ for container_name in $containers; do
     for worktree_path in "${worktrees[@]}"; do
         worktree_name=$(basename "$worktree_path")
         if [[ -f "$worktree_path/.env" ]]; then
-            worktree_id=$(grep '^WORKTREE_ID=' "$worktree_path/.env" 2>/dev/null | cut -d= -f2)
-            [[ -z "$worktree_id" ]] && worktree_id=$(generate_worktree_id "$worktree_name")
-        elif [[ "$worktree_path" == "$REPO_ROOT" ]]; then
+            worktree_id=$(env_file_last_value "$worktree_path/.env" WORKTREE_ID)
+            [[ -z "$worktree_id" ]] && worktree_id=$(sanitize_worktree_id "$worktree_name")
+        elif [[ "$worktree_path" == "$MAIN_CHECKOUT" ]]; then
             worktree_id="default"
         else
-            worktree_id=$(generate_worktree_id "$worktree_name")
+            worktree_id=$(sanitize_worktree_id "$worktree_name")
         fi
         [[ "$container_worktree_id" == "$worktree_id" ]] && found=true && break
     done
@@ -98,14 +129,51 @@ for container_name in $containers; do
     [[ "$found" == "false" ]] && orphan_containers+=("$container_name")
 done
 
-if [[ ${#orphan_containers[@]} -gt 0 ]]; then
+# Flag e2e stacks that no worktree has reserved in its .env. A stack started from
+# a directory outside this repo's worktrees (a second clone) is not ours to flag.
+orphan_e2e_projects=()
+orphan_e2e_display=()
+while IFS=$'\t' read -r project workdir; do
+    [[ -z "$project" ]] && continue
+
+    found=false
+    for known in "${known_e2e_projects[@]}"; do
+        [[ "$project" == "$known" ]] && found=true && break
+    done
+    [[ "$found" == "true" ]] && continue
+
+    if [[ -n "$workdir" && -d "$workdir" ]]; then
+        owned_by_us=false
+        # The label holds the compose file's directory, not the worktree root.
+        for worktree_path in "${worktrees[@]}"; do
+            [[ "$workdir" == "$worktree_path/tests/e2e/env" ]] && owned_by_us=true && break
+        done
+        # An existing directory outside this repo's worktrees owns its stack.
+        [[ "$owned_by_us" == "false" ]] && continue
+    fi
+
+    state="stopped"
+    grep -q "^${project}-" <<< "$running_containers" && state="RUNNING"
+    orphan_e2e_projects+=("$project")
+    orphan_e2e_display+=("$project ($state, from ${workdir:-unknown dir})")
+done <<< "$e2e_stack_labels"
+
+if [[ ${#orphan_containers[@]} -gt 0 || ${#orphan_e2e_projects[@]} -gt 0 ]]; then
     echo ""
     echo -e "${YELLOW}Warnings:${NC}"
     for orphan in "${orphan_containers[@]}"; do
         echo "  - Orphan container: $orphan (no matching worktree)"
     done
+    for orphan in "${orphan_e2e_display[@]}"; do
+        echo "  - Orphan e2e stack: $orphan — no worktree .env references it"
+    done
     echo ""
-    echo "  To clean up: docker rm -f ${orphan_containers[*]}"
+    if [[ ${#orphan_containers[@]} -gt 0 ]]; then
+        echo "  To clean up: docker rm -f ${orphan_containers[*]}"
+    fi
+    for orphan in "${orphan_e2e_projects[@]}"; do
+        echo "  To clean up (verify it is not in use first): docker compose -p $orphan down --volumes"
+    done
 fi
 
 echo ""

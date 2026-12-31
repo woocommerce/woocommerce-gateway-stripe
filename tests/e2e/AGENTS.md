@@ -22,8 +22,9 @@ For repository-wide rules, always read the root `AGENTS.md` first.
 | Run default project | `npm run test:e2e -- --base_url=<url>` | Uses `default` Playwright project. |
 | Run specific project | `npm run test:e2e-run -- --project=<name> --base_url=<url>` | Project names include `default`, `acss`, `becs`, `blik`, `optimized-checkout`, `optimized-checkout-link-off`. |
 | Debug run | `npm run test:e2e-debug -- --base_url=<url>` | Playwright debug mode. |
-| Docker setup/run | `npm run test:e2e-setup` then `npm run test:e2e` | Local Docker path (`http://localhost:8088`). |
+| Docker setup/run | `npm run test:e2e-setup` then `npm run test:e2e` | Local Docker path (`http://localhost:8088` in the main checkout; worktrees get their own port — see below). |
 | Setup under a specific theme | `WP_THEME=<slug> npm run test:e2e-setup` | Defaults to `storefront`. Takes a WordPress.org theme slug. CI runs every project under Storefront and Purple (`.github/workflows/e2e-tests.yml`). |
+| Docker stack in a git worktree | automatic on its first Docker `test:e2e*` command | Reserves the worktree's own `E2E_COMPOSE_PROJECT`/`E2E_WP_PORT`/`E2E_DB_PORT` in its `.env`, so it never shares the main checkout's stack. Env vars override. **MUST NOT** reuse `E2E_PROJECT` for this: that is the Playwright project name CI exports. |
 | Tear down Docker | `npm run test:e2e-down` | Stops E2E containers. |
 
 ## File Layout

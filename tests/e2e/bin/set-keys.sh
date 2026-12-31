@@ -2,6 +2,7 @@
 
 set -e
 . ./tests/e2e/bin/common.sh
+use_isolated_e2e_stack
 
 if [ -z "$WP_PATH" ]; then
   echo "WP_PATH environment variable must be set to your WordPress root."

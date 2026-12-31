@@ -12,6 +12,8 @@ if [[ "$*" == *"--base_url"* ]]; then
 	exit
 fi
 
+use_isolated_e2e_stack
+
 # If no --base_url received, setup the docker test environment.
 
 DEBUG=false
@@ -115,9 +117,9 @@ fetch_plugin_zip "woocommerce/woocommerce-pre-orders" "woocommerce-pre-orders.zi
 
 step "Starting E2E docker containers"
 if [ "$CI" = "true" ]; then
-    CWD="$CWD" E2E_ROOT="$E2E_ROOT" redirect_output docker compose -p wcstripe-e2e -f "$E2E_ROOT"/env/docker-compose.yml up --build --force-recreate -d
+    CWD="$CWD" E2E_ROOT="$E2E_ROOT" redirect_output docker compose -p "$E2E_COMPOSE_PROJECT" -f "$E2E_ROOT"/env/docker-compose.yml up --build --force-recreate -d
 else
-    CWD="$CWD" E2E_ROOT="$E2E_ROOT" redirect_output docker compose -p wcstripe-e2e --env-file "$E2E_ROOT"/config/local.env -f "$E2E_ROOT"/env/docker-compose.yml up --build --force-recreate -d
+    CWD="$CWD" E2E_ROOT="$E2E_ROOT" redirect_output docker compose -p "$E2E_COMPOSE_PROJECT" --env-file "$E2E_ROOT"/config/local.env -f "$E2E_ROOT"/env/docker-compose.yml up --build --force-recreate -d
 fi
 
 step "Configuring WordPress"
@@ -134,12 +136,21 @@ set -e
 
 redirect_output cli wp core install \
 	--path=/var/www/html \
-	--url="http://localhost:8088" \
+	--url="http://localhost:${E2E_WP_PORT}" \
 	--title="WCStripe E2E test store" \
 	--admin_name="${ADMIN_USER}" \
 	--admin_password="${ADMIN_PASSWORD}" \
 	--admin_email="${ADMIN_EMAIL}" \
 	--skip-email
+
+# WP-CLI 3 no longer lifts PHP's 128M memory limit, which is too low to load
+# WooCommerce. A re-used install already has it active, so this comes first.
+echo " - Raising the memory limit"
+redirect_output cli wp config set WP_MEMORY_LIMIT 256M
+
+# `wp core install` skips an existing site, so set its URL to this run's port.
+redirect_output cli wp option update home "http://localhost:${E2E_WP_PORT}"
+redirect_output cli wp option update siteurl "http://localhost:${E2E_WP_PORT}"
 
 if [[ -n "$WP_VERSION" && "$WP_VERSION" != "latest" ]]; then
 	echo " - Installing WordPress ${WP_VERSION}..."
@@ -154,11 +165,6 @@ redirect_output cli wp core update-db --quiet
 
 echo " - Disabling debug mode"
 redirect_output cli wp config set WP_DEBUG false --raw
-
-# WP-CLI 3 no longer lifts PHP's memory limit, and the 128M default of the
-# wordpress:cli image is too low for commands that load WooCommerce.
-echo " - Raising the memory limit"
-redirect_output cli wp config set WP_MEMORY_LIMIT 256M
 
 echo " - Updating permalink structure"
 redirect_output cli wp rewrite structure '/%postname%/'
@@ -282,4 +288,4 @@ echo "Subscriptions => $(cli wp plugin get woocommerce-subscriptions --field=ver
 echo "Pre-Orders    => $(cli wp plugin get woocommerce-pre-orders --field=version)"
 echo "============================================================"
 echo
-step "E2E environment up and running at http://localhost:8088/wp-admin/"
+step "E2E environment up and running at http://localhost:${E2E_WP_PORT}/wp-admin/"
