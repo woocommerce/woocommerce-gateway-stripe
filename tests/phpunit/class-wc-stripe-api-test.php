@@ -1649,11 +1649,13 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 	 */
 	public function provide_resend_answers_without_an_outcome(): array {
 		return [
-			'first request still running' => [ 409, '{"error":{"type":"idempotency_error","code":"idempotency_key_in_use","message":"There is currently another in-progress request using this Stripe-Idempotency-Key."}}' ],
-			'request changed on resend'   => [ 400, '{"error":{"type":"idempotency_error","message":"Keys for idempotent requests can only be used with the same parameters they were first used with."}}' ],
-			'rate limited'                => [ 429, '{"error":{"type":"invalid_request_error","code":"rate_limit","message":"Too many requests."}}' ],
-			'key revoked'                 => [ 401, '{"error":{"type":"invalid_request_error","message":"Invalid API Key provided."}}' ],
-			'key lost its permission'     => [ 403, '{"error":{"type":"invalid_request_error","message":"The provided key does not have access."}}' ],
+			'first request still running'  => [ 409, '{"error":{"type":"idempotency_error","code":"idempotency_key_in_use","message":"There is currently another in-progress request using this Stripe-Idempotency-Key."}}' ],
+			'request changed on resend'    => [ 400, '{"error":{"type":"idempotency_error","message":"Keys for idempotent requests can only be used with the same parameters they were first used with."}}' ],
+			'rate limited'                 => [ 429, '{"error":{"type":"invalid_request_error","code":"rate_limit","message":"Too many requests."}}' ],
+			'key revoked'                  => [ 401, '{"error":{"type":"invalid_request_error","message":"Invalid API Key provided."}}' ],
+			'key lost its permission'      => [ 403, '{"error":{"type":"invalid_request_error","message":"The provided key does not have access."}}' ],
+			'refused before the key check' => [ 400, '{"error":{"type":"invalid_request_error","code":"parameter_unknown","message":"Received unknown parameter."}}' ],
+			'typed error with a 520'       => [ 520, '{"error":{"type":"api_error","message":"An unknown error occurred."}}' ],
 		];
 	}
 
@@ -1767,7 +1769,7 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Tests that a nested call keeps the earliest deadline, and that the outer deadline is restored after it.
+	 * Tests that a nested call keeps the earliest deadline.
 	 *
 	 * @dataProvider provide_nested_deadlines
 	 *
@@ -1801,6 +1803,74 @@ class WC_Stripe_API_Test extends WP_UnitTestCase {
 			remove_filter( 'pre_http_request', $callback );
 			$this->assertSame( $expected_sends, $sends );
 		}
+	}
+
+	/**
+	 * Tests that a nested call gives back the outer deadline, and that nothing is resent after the outer call.
+	 *
+	 * @dataProvider provide_nested_call_endings
+	 *
+	 * @param bool $inner_throws Whether the nested call ends with an exception.
+	 */
+	public function test_nested_resend_restores_the_outer_settings( bool $inner_throws ): void {
+		$sends    = 0;
+		$callback = function () use ( &$sends ) {
+			++$sends;
+
+			return new \WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' );
+		};
+		$request  = function () use ( &$sends ): int {
+			$sends = 0;
+			try {
+				WC_Stripe_API::request( [ 'amount' => 100 ], 'payment_intents' );
+			} catch ( WC_Stripe_Inconclusive_Request_Exception $e ) {
+				return $sends;
+			}
+
+			return 0;
+		};
+		add_filter( 'pre_http_request', $callback );
+
+		try {
+			$sends_in_outer_call = WC_Stripe_API::with_inconclusive_request_resend(
+				function () use ( $request, $inner_throws ) {
+					try {
+						WC_Stripe_API::with_inconclusive_request_resend(
+							function () use ( $inner_throws ) {
+								if ( $inner_throws ) {
+									throw new WC_Stripe_Exception( 'inner call failed' );
+								}
+							},
+							time() + 60
+						);
+					} catch ( WC_Stripe_Exception $e ) {
+						$this->assertTrue( $inner_throws );
+					}
+
+					return $request();
+				},
+				time() + 600
+			);
+			$sends_after         = $request();
+		} finally {
+			remove_filter( 'pre_http_request', $callback );
+			WC_Stripe_API_Outage_Status::record_success();
+		}
+
+		$this->assertSame( 2, $sends_in_outer_call );
+		$this->assertSame( 1, $sends_after );
+	}
+
+	/**
+	 * Provides the ways a nested call can end.
+	 *
+	 * @return array<string, array{bool}>
+	 */
+	public function provide_nested_call_endings(): array {
+		return [
+			'returns' => [ false ],
+			'throws'  => [ true ],
+		];
 	}
 
 	/**
