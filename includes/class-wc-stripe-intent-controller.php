@@ -1269,9 +1269,13 @@ class WC_Stripe_Intent_Controller {
 
 				if ( ! empty( $intent_error ) ) {
 					WC_Stripe_Logger::error( 'Error when processing payment: ' . ( $intent_error->message ?? $intent_error->code ?? 'no message' ) );
+					$localized_message = WC_Stripe_Helper::get_localized_error_message_from_response( (object) [ 'error' => $intent_error ] );
+					$customer_message  = ( isset( $intent_error->type ) && 'card_error' === $intent_error->type && '' !== $localized_message )
+						? $localized_message
+						: __( "We're not able to process this payment. Please try again later.", 'woocommerce-gateway-stripe' );
 					throw new WC_Stripe_Exception(
 						'The intent reports an error.',
-						__( "We're not able to process this payment. Please try again later.", 'woocommerce-gateway-stripe' ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+						$customer_message // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 					);
 				}
 
