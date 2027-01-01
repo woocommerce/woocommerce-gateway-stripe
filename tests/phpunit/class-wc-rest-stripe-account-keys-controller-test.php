@@ -940,7 +940,8 @@ class WC_REST_Stripe_Account_Keys_Controller_Test extends WC_Mock_Stripe_API_Uni
 			->disableOriginalConstructor()
 			->getMock();
 		$mock_account->method( 'get_cached_account_data' )->willReturnCallback(
-			function ( $mode = null ) use ( &$looked_up_modes ) {
+			function ( $mode = null, $force_refresh = false ) use ( &$looked_up_modes ) {
+				$this->assertTrue( $force_refresh );
 				// A null mode means the active one, as in the real service.
 				$looked_up_modes[] = $mode ?? ( WC_Stripe_Mode::is_test() ? 'test' : 'live' );
 				return [ 'id' => 'acct_123' ];

@@ -97,6 +97,11 @@ class WC_Stripe_Account {
 			if ( ! empty( $account ) ) {
 				return $account;
 			}
+
+			// Do not refill the empty cache while Stripe is unavailable.
+			if ( WC_Stripe_API_Outage_Status::is_in_outage() ) {
+				return [];
+			}
 		}
 
 		return $this->cache_account( $mode );

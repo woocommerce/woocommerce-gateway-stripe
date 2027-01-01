@@ -92,6 +92,32 @@ class WC_Stripe_Account_Test extends WP_UnitTestCase {
 		$this->assertSame( $cached_data, $expected_cached_data );
 	}
 
+	/**
+	 * @since x.x.x
+	 * @testdox An outage blocks only automatic account cache refills.
+	 */
+	public function test_get_cached_account_data_during_outage(): void {
+		$this->mock_connect->method( 'is_connected' )->willReturn( true );
+		WC_Stripe_Database_Cache::delete_with_mode( WC_Stripe_Account::ACCOUNT_CACHE_KEY, 'test' );
+		$cached = [ 'id' => 'acct_cached' ];
+		WC_Helper_Stripe_Api::reset();
+		WC_Stripe_API_Outage_Status::record_outage();
+
+		try {
+			$this->assertSame( [], $this->account->get_cached_account_data( 'test' ) );
+			$this->assertSame( 0, WC_Helper_Stripe_Api::$retrieve_calls );
+
+			WC_Stripe_Database_Cache::set_with_mode( WC_Stripe_Account::ACCOUNT_CACHE_KEY, $cached, HOUR_IN_SECONDS, 'test' );
+			$this->assertSame( $cached, $this->account->get_cached_account_data( 'test' ) );
+			$this->assertSame( 0, WC_Helper_Stripe_Api::$retrieve_calls );
+
+			$this->assertSame( WC_Helper_Stripe_Api::$retrieve_response, $this->account->get_cached_account_data( 'test', true ) );
+			$this->assertSame( 1, WC_Helper_Stripe_Api::$retrieve_calls );
+		} finally {
+			WC_Stripe_API_Outage_Status::record_success();
+		}
+	}
+
 	public function test_get_cached_account_data_ignores_non_array_cache_data() {
 		$this->mock_connect->method( 'is_connected' )->willReturn( true );
 		WC_Stripe_Database_Cache::set( WC_Stripe_Account::ACCOUNT_CACHE_KEY, 'invalid' );
