@@ -1518,19 +1518,20 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 	 * @since x.x.x
 	 * @dataProvider provide_failed_intents_with_error
 	 *
-	 * @param float  $order_total  Order total; 0 makes the handler retrieve a setup intent.
-	 * @param string $object       Stripe object type of the intent.
-	 * @param string $error_field  Field that carries the error on that object.
-	 * @param array  $error        The error Stripe returns in that field.
-	 * @param string $expected_log Text expected after the log line's prefix.
+	 * @param float  $order_total     Order total; 0 makes the handler retrieve a setup intent.
+	 * @param string $intent_type     Stripe object type of the intent.
+	 * @param string $error_field     Field that carries the error on that object.
+	 * @param array  $error           The error Stripe returns in that field.
+	 * @param string $expected_log    Text expected after the log line's prefix.
+	 * @param string $expected_notice Expected shopper notice.
 	 */
-	public function test_update_failed_order_logs_the_stripe_error_message( float $order_total, string $object, string $error_field, array $error, string $expected_log ): void {
+	public function test_update_failed_order_logs_the_stripe_error_message( float $order_total, string $intent_type, string $error_field, array $error, string $expected_log, string $expected_notice = "We're not able to process this payment. Please try again later." ): void {
 		wp_set_current_user( 0 );
 		Ajax_Test_Helper::init_hooks();
 		$original_post    = $_POST;
 		$original_request = $_REQUEST;
 		$order            = WC_Helper_Order::create_order( 0 );
-		$intent_id        = 'payment_intent' === $object ? 'pi_declined' : 'seti_declined';
+		$intent_id        = 'payment_intent' === $intent_type ? 'pi_declined' : 'seti_declined';
 		$order->set_payment_method( 'stripe' );
 		$order->set_total( $order_total );
 		$order->update_meta_data( '_stripe_intent_id', $intent_id );
@@ -1538,7 +1539,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 
 		$intent          = [
 			'id'         => $intent_id,
-			'object'     => $object,
+			'object'     => $intent_type,
 			'status'     => 'requires_payment_method',
 			$error_field => $error,
 		];
@@ -1593,7 +1594,7 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 			}
 		);
 		$this->assertNotEmpty( $logged_entries_with_expected_message );
-		$this->assertContains( "We're not able to process this payment. Please try again later.", $notices );
+		$this->assertContains( $expected_notice, $notices );
 		$this->assertSame( 'failed', wc_get_order( $order->get_id() )->get_status() );
 	}
 
@@ -1619,6 +1620,8 @@ class WC_Stripe_Intent_Controller_Test extends WP_UnitTestCase {
 		];
 
 		return [
+			'mapped card decline'                    => [ 10.0, 'payment_intent', 'last_payment_error', [ 'type' => 'card_error' ] + $error, $message, 'The card was declined.' ],
+			'non-card error'                         => [ 10.0, 'payment_intent', 'last_payment_error', [ 'type' => 'api_error' ] + $error, $message ],
 			'payment intent with last_payment_error' => [ 10.0, 'payment_intent', 'last_payment_error', $error, $message ],
 			'payment intent with error'              => [ 10.0, 'payment_intent', 'error', $error, $message ],
 			'setup intent with last_setup_error'     => [ 0.0, 'setup_intent', 'last_setup_error', $error, $message ],
