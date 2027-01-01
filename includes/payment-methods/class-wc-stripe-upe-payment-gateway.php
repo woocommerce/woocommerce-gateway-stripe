@@ -3514,7 +3514,11 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			) {
 				throw new WC_Stripe_Payment_Cancelled_Exception( $error_message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 			}
-			throw new WC_Stripe_Exception( __( "We're not able to process this payment. Please try again later.", 'woocommerce-gateway-stripe' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+			$localized_message = WC_Stripe_Helper::get_localized_error_message_from_response( (object) [ 'error' => $error ] );
+			$customer_message  = ( isset( $error->type ) && 'card_error' === $error->type && '' !== $localized_message )
+				? $localized_message
+				: __( "We're not able to process this payment. Please try again later.", 'woocommerce-gateway-stripe' );
+			throw new WC_Stripe_Exception( $customer_message, $customer_message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 		}
 
 		$order_helper = WC_Stripe_Order_Helper::get_instance();

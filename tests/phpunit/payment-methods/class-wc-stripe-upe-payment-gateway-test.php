@@ -2904,11 +2904,11 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	}
 
 	/**
-	 * Test that a hard payment error (non-cancellation) still throws a generic WC_Stripe_Exception.
+	 * Both redirect and AJAX consumers must receive the same shopper message.
 	 *
 	 * @dataProvider provider_hard_payment_error_intent_statuses
 	 */
-	public function test_intent_hard_error_throws_generic_exception( $intent_status, $error_code ) {
+	public function test_intent_hard_error_throws_generic_exception( $intent_status, $error_code, $type = null, $message = 'Your card was declined.', $expected = "We're not able to process this payment. Please try again later." ) {
 		$payment_intent_id = 'pi_mock';
 		$order             = WC_Helper_Order::create_order();
 
@@ -2920,8 +2920,11 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$payment_intent_mock['status']             = $intent_status;
 		$payment_intent_mock['last_payment_error'] = [
 			'code'    => $error_code,
-			'message' => 'Your card was declined.',
+			'message' => $message,
 		];
+		if ( null !== $type ) {
+			$payment_intent_mock['last_payment_error']['type'] = $type;
+		}
 
 		$this->mock_gateway->expects( $this->once() )
 			->method( 'stripe_request' )
@@ -2937,11 +2940,15 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 
 		$this->assertNotNull( $exception, 'Expected WC_Stripe_Exception to be thrown' );
 		$this->assertNotInstanceOf( WC_Stripe_Payment_Cancelled_Exception::class, $exception );
-		$this->assertMatchesRegularExpression( '/not able to process this payment\./', $exception->getMessage() );
+		$this->assertSame( $expected, $exception->getMessage() );
+		$this->assertSame( $expected, $exception->getLocalizedMessage() );
 	}
 
 	public function provider_hard_payment_error_intent_statuses() {
 		return [
+			'mapped card decline'                                       => [ WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD, 'card_declined', 'card_error', 'Raw decline', 'The card was declined.' ],
+			'empty card message'                                        => [ WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD, 'unknown', 'card_error', '' ],
+			'non-card error'                                            => [ WC_Stripe_Intent_Status::REQUIRES_PAYMENT_METHOD, 'card_declined', 'api_error' ],
 			'succeeded status'                                          => [ WC_Stripe_Intent_Status::SUCCEEDED, 'card_declined' ],
 			'canceled status'                                           => [ WC_Stripe_Intent_Status::CANCELED, 'card_declined' ],
 			'processing status'                                         => [ WC_Stripe_Intent_Status::PROCESSING, 'card_declined' ],
