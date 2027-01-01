@@ -4471,9 +4471,18 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			$has_removed_customer = $this->maybe_remove_non_existent_customer( $payment_intent->error, $order );
 
 			if ( ! $this->is_retryable_error( $payment_intent->error ) || ! $retry ) {
+				if ( WC_Stripe_Logger::can_log( 'debug' ) ) {
+					WC_Stripe_Logger::debug(
+						'Payment intent response for order: ' . $order->get_id(),
+						[ 'payment_intent' => print_r( $payment_intent, true ) ] // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_print_r
+					);
+				}
+			
+				$error_code = $payment_intent->error->code ?? 'unknown';
+			
 				throw new WC_Stripe_Exception(
-					print_r( $payment_intent, true ), // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_print_r, WordPress.Security.EscapeOutput.ExceptionNotEscaped
-					$this->get_payment_intent_error_message( $payment_intent ) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+					'Payment intent failed: ' . $error_code,
+					$this->get_payment_intent_error_message( $payment_intent )
 				);
 			}
 
