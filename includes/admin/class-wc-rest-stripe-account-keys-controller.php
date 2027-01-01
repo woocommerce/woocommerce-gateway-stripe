@@ -352,7 +352,7 @@ class WC_REST_Stripe_Account_Keys_Controller extends WC_Stripe_REST_Base_Control
 		$this->account->clear_cache();
 
 		// Gives an instant reply if the connection was successful or not + rebuild the cache for the next request
-		$account = $this->account->get_cached_account_data();
+		$account = $this->account->get_cached_account_data( null, true );
 
 		// Record separate events for updated live and test keys after we have the keys in the database.
 		if ( ! $is_deleting_account ) {

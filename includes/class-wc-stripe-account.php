@@ -140,6 +140,11 @@ class WC_Stripe_Account {
 		// Convert the account data to an array.
 		$account_cache = json_decode( wp_json_encode( $account ), true );
 
+		// Keep only the identity beyond the cache TTL for webhook account checks.
+		if ( ! empty( $account_cache['id'] ) ) {
+			update_option( 'wc_stripe_last_account_id_' . $mode, $account_cache['id'], false );
+		}
+
 		// Create or update the account data cache.
 		WC_Stripe_Database_Cache::set_with_mode( self::ACCOUNT_CACHE_KEY, $account_cache, self::ACCOUNT_CACHE_EXPIRATION, $mode );
 
@@ -162,9 +167,35 @@ class WC_Stripe_Account {
 	}
 
 	/**
-	 * Wipes the account data option.
+	 * Get the active account ID for webhook verification during an outage.
+	 *
+	 * @return string Empty when the connected account is unknown.
 	 */
-	public function clear_cache() {
+	public function get_webhook_account_id(): string {
+		$account = $this->get_cached_account_data();
+		if ( ! empty( $account['id'] ) ) {
+			return (string) $account['id'];
+		}
+
+		$mode = WC_Stripe_Mode::is_test() ? 'test' : 'live';
+		if ( ! WC_Stripe_API_Outage_Status::is_in_outage() || ! $this->connect->is_connected( $mode ) ) {
+			return '';
+		}
+
+		return (string) get_option( 'wc_stripe_last_account_id_' . $mode, '' );
+	}
+
+	/**
+	 * Wipes the account data option.
+	 *
+	 * @param bool $keep_identity Whether only account details changed, not the connection.
+	 */
+	public function clear_cache( bool $keep_identity = false ) {
+		if ( ! $keep_identity ) {
+			delete_option( 'wc_stripe_last_account_id_live' );
+			delete_option( 'wc_stripe_last_account_id_test' );
+		}
+
 		WC_Stripe_Database_Cache::delete_with_mode( self::ACCOUNT_CACHE_KEY, 'live' );
 		WC_Stripe_Database_Cache::delete_with_mode( self::ACCOUNT_CACHE_KEY, 'test' );
 

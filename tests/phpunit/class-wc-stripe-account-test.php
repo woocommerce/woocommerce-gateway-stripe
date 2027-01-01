@@ -118,6 +118,31 @@ class WC_Stripe_Account_Test extends WP_UnitTestCase {
 		}
 	}
 
+	/**
+	 * An outage must not disable webhook account checks when account details expire.
+	 */
+	public function test_webhook_account_id_during_outage(): void {
+		$this->mock_connect->method( 'is_connected' )->willReturn( true );
+		WC_Helper_Stripe_Api::reset();
+		WC_Helper_Stripe_Api::$retrieve_response = [ 'id' => 'acct_test' ];
+		$this->account->get_cached_account_data( 'test', true );
+		WC_Helper_Stripe_Api::$retrieve_response = [ 'id' => 'acct_live' ];
+		$this->account->get_cached_account_data( 'live', true );
+		WC_Stripe_API_Outage_Status::record_outage();
+
+		try {
+			WC_Stripe_Database_Cache::delete_with_mode( WC_Stripe_Account::ACCOUNT_CACHE_KEY, 'test' );
+			$this->assertSame( 'acct_test', $this->account->get_webhook_account_id() );
+			$this->account->clear_cache( true );
+			$this->assertSame( 'acct_test', $this->account->get_webhook_account_id() );
+			$this->account->clear_cache();
+			$this->assertSame( '', $this->account->get_webhook_account_id() );
+			$this->assertSame( 2, WC_Helper_Stripe_Api::$retrieve_calls );
+		} finally {
+			WC_Stripe_API_Outage_Status::record_success();
+		}
+	}
+
 	public function test_get_cached_account_data_ignores_non_array_cache_data() {
 		$this->mock_connect->method( 'is_connected' )->willReturn( true );
 		WC_Stripe_Database_Cache::set( WC_Stripe_Account::ACCOUNT_CACHE_KEY, 'invalid' );
