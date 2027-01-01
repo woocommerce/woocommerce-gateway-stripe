@@ -13,6 +13,14 @@
 class WC_Helper_Stripe_Api extends WC_Stripe_API {
 
 	/**
+	 * Number of retrievals since the last reset.
+	 *
+	 * @since x.x.x
+	 * @var int
+	 */
+	public static $retrieve_calls = 0;
+
+	/**
 	 * Retrieve response.
 	 *
 	 * Use this to mock what should be returned from WC_Stripe_API::retrieve()
@@ -55,6 +63,7 @@ class WC_Helper_Stripe_Api extends WC_Stripe_API {
 	 * Reset the helper.
 	 */
 	public static function reset() {
+		self::$retrieve_calls               = 0;
 		self::$retrieve_response            = [
 			'id'    => '1234',
 			'email' => 'test@example.com',
@@ -72,6 +81,7 @@ class WC_Helper_Stripe_Api extends WC_Stripe_API {
 	 * @return array retrieved data mock
 	 */
 	public static function retrieve( $key = 'account' ) {
+		++self::$retrieve_calls;
 		return self::$retrieve_response;
 	}
 
