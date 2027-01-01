@@ -125,8 +125,6 @@ class WC_Stripe_Account {
 	 * @param string|null $mode Optional. The mode to get the account data for. 'live' or 'test'. Default will use the current mode.
 	 */
 	private function cache_account( $mode = null ) {
-		$key_name    = 'test' === $mode ? 'test_secret_key' : 'secret_key';
-		$request_key = WC_Stripe_Helper::get_stripe_settings()[ $key_name ] ?? '';
 		WC_Stripe_API::set_secret_key_for_mode( $mode );
 
 		// need call_user_func() as ( $this->stripe_api )::retrieve this syntax is not supported in php < 5.2
@@ -139,18 +137,8 @@ class WC_Stripe_Account {
 			return [];
 		}
 
-		// A key save during the request invalidates both the details and webhook identity.
-		if ( ( WC_Stripe_Helper::get_stripe_settings()[ $key_name ] ?? '' ) !== $request_key ) {
-			return [];
-		}
-
 		// Convert the account data to an array.
 		$account_cache = json_decode( wp_json_encode( $account ), true );
-
-		// Keep only the identity beyond the cache TTL for webhook account checks.
-		if ( ! empty( $account_cache['id'] ) ) {
-			update_option( 'wc_stripe_last_account_id_' . $mode, $account_cache['id'], false );
-		}
 
 		// Create or update the account data cache.
 		WC_Stripe_Database_Cache::set_with_mode( self::ACCOUNT_CACHE_KEY, $account_cache, self::ACCOUNT_CACHE_EXPIRATION, $mode );
@@ -174,43 +162,9 @@ class WC_Stripe_Account {
 	}
 
 	/**
-	 * Get the active account ID for webhook verification during an outage.
-	 *
-	 * @since x.x.x
-	 * @return string Empty when the connected account is unknown.
-	 */
-	public function get_webhook_account_id(): string {
-		$account = $this->get_cached_account_data();
-		if ( ! empty( $account['id'] ) ) {
-			return (string) $account['id'];
-		}
-
-		$mode = WC_Stripe_Mode::is_test() ? 'test' : 'live';
-		if ( ! WC_Stripe_API_Outage_Status::is_in_outage() || ! $this->connect->is_connected( $mode ) ) {
-			return '';
-		}
-
-		return (string) get_option( 'wc_stripe_last_account_id_' . $mode, '' );
-	}
-
-	/**
 	 * Wipes the account data option.
-	 *
-	 * @since x.x.x Also clears the retained webhook account IDs.
 	 */
 	public function clear_cache() {
-		delete_option( 'wc_stripe_last_account_id_live' );
-		delete_option( 'wc_stripe_last_account_id_test' );
-		$this->clear_account_details();
-	}
-
-	/**
-	 * Invalidate account details after account.updated while keeping the connection identity.
-	 *
-	 * @since x.x.x
-	 * @return void
-	 */
-	public function clear_account_details(): void {
 		WC_Stripe_Database_Cache::delete_with_mode( self::ACCOUNT_CACHE_KEY, 'live' );
 		WC_Stripe_Database_Cache::delete_with_mode( self::ACCOUNT_CACHE_KEY, 'test' );
 
