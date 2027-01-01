@@ -125,6 +125,8 @@ class WC_Stripe_Account {
 	 * @param string|null $mode Optional. The mode to get the account data for. 'live' or 'test'. Default will use the current mode.
 	 */
 	private function cache_account( $mode = null ) {
+		$key_name    = 'test' === $mode ? 'test_secret_key' : 'secret_key';
+		$request_key = WC_Stripe_Helper::get_stripe_settings()[ $key_name ] ?? '';
 		WC_Stripe_API::set_secret_key_for_mode( $mode );
 
 		// need call_user_func() as ( $this->stripe_api )::retrieve this syntax is not supported in php < 5.2
@@ -134,6 +136,11 @@ class WC_Stripe_Account {
 		WC_Stripe_API::set_secret_key_for_mode();
 
 		if ( is_wp_error( $account ) || isset( $account->error->message ) ) {
+			return [];
+		}
+
+		// A key save during the request invalidates both the details and webhook identity.
+		if ( ( WC_Stripe_Helper::get_stripe_settings()[ $key_name ] ?? '' ) !== $request_key ) {
 			return [];
 		}
 
@@ -169,6 +176,7 @@ class WC_Stripe_Account {
 	/**
 	 * Get the active account ID for webhook verification during an outage.
 	 *
+	 * @since x.x.x
 	 * @return string Empty when the connected account is unknown.
 	 */
 	public function get_webhook_account_id(): string {
@@ -188,14 +196,21 @@ class WC_Stripe_Account {
 	/**
 	 * Wipes the account data option.
 	 *
-	 * @param bool $keep_identity Whether only account details changed, not the connection.
+	 * @since x.x.x Also clears the retained webhook account IDs.
 	 */
-	public function clear_cache( bool $keep_identity = false ) {
-		if ( ! $keep_identity ) {
-			delete_option( 'wc_stripe_last_account_id_live' );
-			delete_option( 'wc_stripe_last_account_id_test' );
-		}
+	public function clear_cache() {
+		delete_option( 'wc_stripe_last_account_id_live' );
+		delete_option( 'wc_stripe_last_account_id_test' );
+		$this->clear_account_details();
+	}
 
+	/**
+	 * Invalidate account details after account.updated while keeping the connection identity.
+	 *
+	 * @since x.x.x
+	 * @return void
+	 */
+	public function clear_account_details(): void {
 		WC_Stripe_Database_Cache::delete_with_mode( self::ACCOUNT_CACHE_KEY, 'live' );
 		WC_Stripe_Database_Cache::delete_with_mode( self::ACCOUNT_CACHE_KEY, 'test' );
 

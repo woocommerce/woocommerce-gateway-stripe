@@ -6209,6 +6209,7 @@ class WC_Stripe_UPE_Payment_Gateway extends WC_Stripe_Payment_Gateway {
 			|| $has_changed( $old_test_publishable_key, $new_test_publishable_key )
 			|| $has_changed( $old_test_secret_key, $new_test_secret_key )
 		) {
+			WC_Stripe::get_instance()->account->clear_cache();
 			update_option( 'wc_stripe_show_changed_keys_notice', 'yes' );
 		}
 	}

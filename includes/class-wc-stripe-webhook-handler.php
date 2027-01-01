@@ -2812,7 +2812,7 @@ class WC_Stripe_Webhook_Handler extends WC_Stripe_Payment_Gateway {
 	 * @param object $notification The notification from Stripe
 	 */
 	public function process_account_updated( $notification ) {
-		WC_Stripe::get_instance()->account->clear_cache( true );
+		WC_Stripe::get_instance()->account->clear_account_details();
 		WC_Stripe_Logger::debug( 'Cleared account cache after receiving account.updated webhook.' );
 	}
 
