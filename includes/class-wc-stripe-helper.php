@@ -1494,13 +1494,6 @@ class WC_Stripe_Helper {
 			return 'no-settlement-currencies';
 		}
 
-		// Ensure we have lowercase currency codes.
-		$stripe_settlement_currencies = array_map( 'strtolower', $stripe_settlement_currencies );
-		$store_currency_lower         = strtolower( get_woocommerce_currency() );
-		if ( ! in_array( $store_currency_lower, $stripe_settlement_currencies, true ) ) {
-			return 'store-currency-not-settlement-currency';
-		}
-
 		return null;
 	}
 
