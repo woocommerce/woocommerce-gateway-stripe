@@ -255,6 +255,16 @@ class WC_Stripe_Agentic_Commerce_Order_Mapper {
 		$currency   = $session->get_currency() ?? '';
 		$line_items = $session->get_line_items();
 
+		// When prices include tax, WooCommerce derives the pre-tax line total by
+		// division and keeps it unrounded, while Stripe rounds every tax amount to
+		// the smallest currency unit, so the two can be a unit apart for the same
+		// price. This runs after payment: rejecting that difference deletes a paid
+		// order. verify_order_total() still compares the full total exactly.
+		$tolerance = 0.001;
+		if ( wc_tax_enabled() && wc_prices_include_tax() ) {
+			$tolerance += WC_Stripe_Helper::convert_from_stripe_amount( 1, $currency );
+		}
+
 		if ( empty( $line_items ) ) {
 			throw new Exception(
 				sprintf(
@@ -302,7 +312,7 @@ class WC_Stripe_Agentic_Commerce_Order_Mapper {
 
 			// Verify WC-calculated total matches Stripe's pre-tax line total.
 			$wc_line_total = (float) $item->get_total();
-			if ( abs( $wc_line_total - $line_total ) > 0.001 ) {
+			if ( abs( $wc_line_total - $line_total ) > $tolerance ) {
 				throw new Exception(
 					sprintf(
 						'Line item price mismatch for product %d: WC calculated %s, Stripe expected %s.',

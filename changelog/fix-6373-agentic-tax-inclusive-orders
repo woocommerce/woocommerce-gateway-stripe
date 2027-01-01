@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Agentic Commerce: keep paid orders on stores whose prices include tax instead of rejecting them over a rounding difference.
