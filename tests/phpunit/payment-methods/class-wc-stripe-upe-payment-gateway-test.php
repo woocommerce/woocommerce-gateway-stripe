@@ -1851,6 +1851,10 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 * Test redirect payment processed only runs once.
 	 */
 	public function test_process_redirect_payment_only_runs_once() {
+		// Use a real order helper instance, instead of the stubbed instance created by set_up().
+		WC_Stripe_Order_Helper::set_instance( null );
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+
 		$payment_intent_id = 'pi_mock';
 		$payment_method_id = 'pm_mock';
 		$customer_id       = 'cus_mock';
@@ -1874,13 +1878,15 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$payment_intent_mock['payment_method']     = $payment_method_mock;
 		$payment_intent_mock['latest_charge']      = 'ch_mock';
 
+		$lock_during_processing = '';
 		$this->mock_gateway->expects( $this->once() )
 			->method( 'stripe_request' )
 			->with( "payment_intents/$payment_intent_id?expand[]=payment_method" )
-			->will(
-				$this->returnValue(
-					$this->array_to_object( $payment_intent_mock )
-				)
+			->willReturnCallback(
+				function () use ( $order_helper, $order_id, $payment_intent_mock, &$lock_during_processing ) {
+					$lock_during_processing = $order_helper->get_order_existing_payment_lock( wc_get_order( $order_id ) );
+					return $this->array_to_object( $payment_intent_mock );
+				}
 			);
 
 		$charge = [
@@ -1903,7 +1909,6 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 				'limit'    => 2,
 			]
 		)[1];
-		$order_helper  = WC_Stripe_Order_Helper::get_instance();
 
 		// assert successful order processing
 		$this->assertEquals( OrderStatus::PROCESSING, $success_order->get_status() );
@@ -1911,6 +1916,9 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		$this->assertEquals( $payment_intent_id, $order_helper->get_stripe_intent_id( $success_order ) );
 		$this->assertTrue( (bool) $order_helper->get_stripe_upe_redirect_processed( $success_order ) );
 		$this->assertMatchesRegularExpression( '/Charge ID: ch_mock/', $note->content );
+
+		$this->assertNotEmpty( $lock_during_processing, 'The payment lock must be held during processing.' );
+		$this->assertSame( '', $order_helper->get_order_existing_payment_lock( $success_order ), 'The payment lock must be released afterwards.' );
 
 		// simulate an order getting marked as failed as if from a webhook
 		$order->set_status( OrderStatus::FAILED );
@@ -1946,7 +1954,8 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 				$this->returnValue( true )
 			);
 
-		$order_helper->expects( $this->once() )
+		// The lock belongs to whoever took it, so bailing out must not release it.
+		$order_helper->expects( $this->never() )
 			->method( 'unlock_order_payment' );
 
 		WC_Stripe_Order_Helper::set_instance( $order_helper );
@@ -1957,6 +1966,60 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			->with( "payment_intents/$payment_intent_id?expand[]=payment_method" );
 
 		$this->mock_gateway->process_upe_redirect_payment( $order_id, $payment_intent_id, false );
+	}
+
+	/**
+	 * A redirect that finds the order locked must leave that lock in place, or a third request
+	 * could process the order while the holder is still working on it.
+	 *
+	 * @dataProvider provider_process_redirect_payment_keeps_lock_it_does_not_hold
+	 *
+	 * @param string $holder Who holds the payment lock when the redirect arrives.
+	 */
+	public function test_process_redirect_payment_keeps_lock_it_does_not_hold( string $holder ) {
+		WC_Stripe_Order_Helper::set_instance( null );
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+
+		$order     = WC_Helper_Order::create_order();
+		$order_id  = $order->get_id();
+		$lock_name = 'wc_stripe_order_payment_lock_' . $order_id;
+
+		switch ( $holder ) {
+			case 'same_request':
+				$this->assertFalse( $order_helper->lock_order_payment( $order ) );
+				break;
+			case 'other_request':
+				// Taken directly, so the helper has no owner token for it, as in a separate request.
+				$this->assertNotNull( WC_Stripe_Option_Lock::acquire( $lock_name, 5 * MINUTE_IN_SECONDS ) );
+				break;
+			case 'older_plugin_version':
+				$order->update_meta_data( '_stripe_lock_payment', time() + 5 * MINUTE_IN_SECONDS );
+				$order->save_meta_data();
+				break;
+		}
+
+		$this->mock_gateway->expects( $this->never() )->method( 'stripe_request' );
+
+		try {
+			$this->mock_gateway->process_upe_redirect_payment( $order_id, 'pi_mock', false );
+
+			$this->assertTrue(
+				$order_helper->lock_order_payment( wc_get_order( $order_id ) ),
+				'The order must still be locked after the redirect bails out.'
+			);
+		} finally {
+			// Lock owners are kept in a static property, which outlives the test.
+			$order_helper->unlock_order_payment( wc_get_order( $order_id ) );
+			WC_Stripe_Option_Lock::force_release( $lock_name );
+		}
+	}
+
+	public function provider_process_redirect_payment_keeps_lock_it_does_not_hold(): array {
+		return [
+			'held earlier in the same request' => [ 'same_request' ],
+			'held by another request'          => [ 'other_request' ],
+			'held by an older plugin version'  => [ 'older_plugin_version' ],
+		];
 	}
 
 	/**
@@ -2956,6 +3019,10 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 	 * process_upe_redirect_payment does NOT fail the order and redirects to checkout.
 	 */
 	public function test_process_upe_redirect_payment_cancellation_does_not_fail_order() {
+		// Use a real order helper instance, instead of the stubbed instance created by set_up().
+		WC_Stripe_Order_Helper::set_instance( null );
+		$order_helper = WC_Stripe_Order_Helper::get_instance();
+
 		$payment_intent_id = 'pi_mock';
 		$order             = WC_Helper_Order::create_order();
 		$order_id          = $order->get_id();
@@ -2971,17 +3038,27 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 			'message' => 'Customer cancelled checkout on Klarna',
 		];
 
+		$lock_during_processing = '';
 		$this->mock_gateway->expects( $this->once() )
 			->method( 'stripe_request' )
 			->with( "payment_intents/$payment_intent_id?expand[]=payment_method" )
-			->willReturn( $this->array_to_object( $payment_intent_mock ) );
+			->willReturnCallback(
+				function () use ( $order_helper, $order_id, $payment_intent_mock, &$lock_during_processing ) {
+					$lock_during_processing = $order_helper->get_order_existing_payment_lock( wc_get_order( $order_id ) );
+					return $this->array_to_object( $payment_intent_mock );
+				}
+			);
 
 		// Intercept wp_safe_redirect so that exit() is never reached, allowing assertions to run.
-		$redirect_url = null;
+		$redirect_url     = null;
+		$lock_at_redirect = null;
 		add_filter(
 			'wp_redirect',
-			function ( $location ) use ( &$redirect_url ) {
+			function ( $location ) use ( $order_helper, $order_id, &$redirect_url, &$lock_at_redirect ) {
 				$redirect_url = $location;
+				// Ensure that the lock has been released before the redirect, as the exception below triggers
+				// the finally block, which would not be the case in a real redirect.
+				$lock_at_redirect = $order_helper->get_order_existing_payment_lock( wc_get_order( $order_id ) );
 				throw new \RuntimeException( 'redirect_intercepted' );
 			}
 		);
@@ -2998,6 +3075,9 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		// Order must NOT be set to failed — the customer should be able to retry.
 		$final_order = wc_get_order( $order_id );
 		$this->assertNotEquals( OrderStatus::FAILED, $final_order->get_status() );
+
+		$this->assertNotEmpty( $lock_during_processing, 'The payment lock must be held during processing.' );
+		$this->assertSame( '', $lock_at_redirect, 'The payment lock must be released before the redirect.' );
 
 		// A 'notice' (not 'error') should be added so checkout remains retryable.
 		$notices = wc_get_notices( 'notice' );
@@ -3095,11 +3175,14 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		add_filter( 'woocommerce_new_order_note_data', $record_lock );
 
 		// Intercept wp_safe_redirect so that exit() is never reached.
-		$redirect_url = null;
+		$redirect_url     = null;
+		$lock_at_redirect = null;
 		add_filter(
 			'wp_redirect',
-			function ( $location ) use ( &$redirect_url ) {
+			function ( $location ) use ( $order_helper, $order_id, &$redirect_url, &$lock_at_redirect ) {
 				$redirect_url = $location;
+				// The exception below runs the handler's finally block, which the real exit skips, so the lock must already be released here.
+				$lock_at_redirect = $order_helper->get_order_existing_payment_lock( wc_get_order( $order_id ) );
 				throw new \RuntimeException( 'redirect_intercepted' );
 			}
 		);
@@ -3139,6 +3222,7 @@ class WC_Stripe_UPE_Payment_Gateway_Test extends WC_Mock_Stripe_API_Unit_Test_Ca
 		} else {
 			$expected_url = $is_pay_for_order ? $final_order->get_checkout_payment_url() : wc_get_checkout_url();
 			$this->assertSame( $expected_url, $redirect_url );
+			$this->assertSame( '', $lock_at_redirect, 'The payment lock must be released before the redirect.' );
 			$this->assertSame( OrderStatus::FAILED, $final_order->get_status() );
 			$this->assertEmpty( $paid_notes );
 		}
