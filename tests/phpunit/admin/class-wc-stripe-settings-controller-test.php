@@ -302,4 +302,182 @@ class WC_Stripe_Settings_Controller_Test extends WP_UnitTestCase {
 
 		return json_decode( $output, true );
 	}
+
+	/**
+	 * The rebuilt UI takes over the main Stripe section as a full page, once keys exist and its bundle is built.
+	 *
+	 * @param bool   $flag_enabled     Whether the new settings UI flag is on.
+	 * @param string $section          The current WooCommerce settings section.
+	 * @param bool   $has_keys         Whether API keys are saved.
+	 * @param bool   $expect_full_page Whether the full-page UI is expected.
+	 *
+	 * @dataProvider provide_test_full_page_settings_ui
+	 */
+	public function test_full_page_settings_ui( bool $flag_enabled, string $section, bool $has_keys, bool $expect_full_page ): void {
+		global $current_tab, $current_section;
+
+		$stripe_settings                         = WC_Stripe_Helper::get_stripe_settings();
+		$stripe_settings['testmode']             = 'yes';
+		$stripe_settings['test_publishable_key'] = $has_keys ? 'pk_test_key' : '';
+		$stripe_settings['test_secret_key']      = $has_keys ? 'sk_test_key' : '';
+		$stripe_settings['publishable_key']      = '';
+		$stripe_settings['secret_key']           = '';
+		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+
+		$current_tab     = 'checkout';
+		$current_section = $section;
+		$filter          = $flag_enabled ? '__return_true' : '__return_false';
+		add_filter( 'wc_stripe_new_settings_ui_enabled', $filter );
+		$created_asset = $this->ensure_new_settings_ui_asset_exists();
+
+		try {
+			ob_start();
+			$this->controller->admin_options( $this->gateway );
+			$admin_options_output = ob_get_clean();
+
+			ob_start();
+			$this->controller->render_full_page_settings_ui();
+			$full_page_output = ob_get_clean();
+
+			$body_class        = $this->controller->add_full_page_body_class( 'existing-class' );
+			$is_connected_page = $this->controller->maybe_disconnect_full_page_settings_ui( true );
+		} finally {
+			remove_filter( 'wc_stripe_new_settings_ui_enabled', $filter );
+			$this->maybe_remove_new_settings_ui_asset( $created_asset );
+			unset( $current_tab, $current_section );
+		}
+
+		// The container renders exactly once: outside WooCommerce's settings form for the full page, inside it otherwise.
+		$this->assertSame( $expect_full_page, str_contains( $full_page_output, 'id="wc-stripe-account-settings-container"' ) );
+		$this->assertSame( $expect_full_page, str_contains( $full_page_output, 'data-payments-url=' ) );
+		$this->assertSame( $expect_full_page, '' === $admin_options_output );
+		$this->assertSame( $expect_full_page, str_contains( $body_class, 'wc-stripe-settings-full-page' ) );
+		$this->assertStringContainsString( 'existing-class', $body_class );
+		$this->assertSame( ! $expect_full_page, $is_connected_page );
+
+		if ( ! $expect_full_page ) {
+			$expected_container = $has_keys ? 'wc-stripe-account-settings-container' : 'wc-stripe-new-account-container';
+			$this->assertStringContainsString( 'id="' . $expected_container . '"', $admin_options_output );
+		}
+	}
+
+	public function provide_test_full_page_settings_ui(): array {
+		return [
+			'flag off'                       => [ false, 'stripe', true, false ],
+			'flag on, main Stripe section'   => [ true, 'stripe', true, true ],
+			'flag on, legacy method section' => [ true, 'stripe_sepa', true, false ],
+			// Onboarding isn't part of the rebuilt UI yet, so stores without keys keep the framed connect screen.
+			'flag on, no keys'               => [ true, 'stripe', false, false ],
+		];
+	}
+
+	/**
+	 * WooCommerce reconnects any core settings screen that reaches its callback unconnected, so ours must run later.
+	 */
+	public function test_full_page_settings_ui_stays_disconnected_after_woocommerce_reconnects_core_pages(): void {
+		global $current_tab, $current_section;
+
+		$stripe_settings                         = WC_Stripe_Helper::get_stripe_settings();
+		$stripe_settings['testmode']             = 'yes';
+		$stripe_settings['test_publishable_key'] = 'pk_test_key';
+		$stripe_settings['test_secret_key']      = 'sk_test_key';
+		WC_Stripe_Helper::update_main_stripe_settings( $stripe_settings );
+
+		$current_tab     = 'checkout';
+		$current_section = 'stripe';
+		add_filter( 'wc_stripe_new_settings_ui_enabled', '__return_true' );
+		$created_asset = $this->ensure_new_settings_ui_asset_exists();
+		// Stands in for wc_admin_connect_core_pages(), which WooCommerce registers at the default priority
+		// but only loads in wp-admin.
+		$reconnect = static function () {
+			return true;
+		};
+		add_filter( 'woocommerce_navigation_is_connected_page', $reconnect );
+
+		try {
+			$is_connected_page = apply_filters( 'woocommerce_navigation_is_connected_page', false, false );
+		} finally {
+			remove_filter( 'woocommerce_navigation_is_connected_page', $reconnect );
+			remove_filter( 'wc_stripe_new_settings_ui_enabled', '__return_true' );
+			$this->maybe_remove_new_settings_ui_asset( $created_asset );
+			unset( $current_tab, $current_section );
+		}
+
+		$this->assertFalse( $is_connected_page );
+	}
+
+	/**
+	 * Hook-provided values pass through untouched when they aren't the expected type.
+	 */
+	public function test_add_full_page_body_class_ignores_non_string_classes(): void {
+		$this->assertNull( $this->controller->add_full_page_body_class( null ) );
+	}
+
+	/**
+	 * Enqueues exactly one settings bundle, with the localized params on whichever one loads.
+	 *
+	 * @param bool   $flag_enabled    Whether the new settings UI flag is on.
+	 * @param string $expected_handle The handle expected to be enqueued.
+	 * @param string $other_handle    The handle expected not to be enqueued.
+	 *
+	 * @dataProvider provide_test_admin_scripts_enqueues_one_settings_bundle
+	 */
+	public function test_admin_scripts_enqueues_one_settings_bundle( bool $flag_enabled, string $expected_handle, string $other_handle ): void {
+		global $current_tab, $current_section;
+
+		$wp_scripts_backup     = $GLOBALS['wp_scripts'];
+		$GLOBALS['wp_scripts'] = new WP_Scripts();
+		$current_tab           = 'checkout';
+		$current_section       = 'stripe';
+		$filter                = $flag_enabled ? '__return_true' : '__return_false';
+		add_filter( 'wc_stripe_new_settings_ui_enabled', $filter );
+		$created_asset = $this->ensure_new_settings_ui_asset_exists();
+
+		try {
+			$this->controller->admin_scripts( 'woocommerce_page_wc-settings' );
+
+			$this->assertTrue( wp_script_is( $expected_handle, 'enqueued' ) );
+			$this->assertFalse( wp_script_is( $other_handle, 'enqueued' ) );
+			// Third-party code may depend on the legacy handle, so it stays registered either way.
+			$this->assertTrue( wp_script_is( 'woocommerce_stripe_admin', 'registered' ) );
+			$this->assertStringContainsString(
+				'wc_stripe_settings_params',
+				(string) wp_scripts()->get_data( $expected_handle, 'data' )
+			);
+		} finally {
+			remove_filter( 'wc_stripe_new_settings_ui_enabled', $filter );
+			$this->maybe_remove_new_settings_ui_asset( $created_asset );
+			$GLOBALS['wp_scripts'] = $wp_scripts_backup;
+			unset( $current_tab, $current_section );
+		}
+	}
+
+	public function provide_test_admin_scripts_enqueues_one_settings_bundle(): array {
+		return [
+			'flag off' => [ false, 'woocommerce_stripe_admin', 'wc-stripe-settings' ],
+			'flag on'  => [ true, 'wc-stripe-settings', 'woocommerce_stripe_admin' ],
+		];
+	}
+
+	/**
+	 * The controller only loads the new UI when its bundle is built, and CI may run PHPUnit without
+	 * building assets, so tests provide a stand-in asset file when there isn't one.
+	 *
+	 * @return bool Whether a stand-in file was created.
+	 */
+	private function ensure_new_settings_ui_asset_exists(): bool {
+		$path = WC_STRIPE_PLUGIN_PATH . '/build/stripe-settings.asset.php';
+		if ( file_exists( $path ) ) {
+			return false;
+		}
+		wp_mkdir_p( dirname( $path ) );
+		file_put_contents( $path, "<?php return [ 'dependencies' => [], 'version' => 'test' ];" ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+		return true;
+	}
+
+	private function maybe_remove_new_settings_ui_asset( bool $created ): void {
+		if ( $created ) {
+			wp_delete_file( WC_STRIPE_PLUGIN_PATH . '/build/stripe-settings.asset.php' );
+		}
+	}
 }

@@ -8,7 +8,7 @@ const PaymentMethodUnavailableDueConflictPill = ( { label } ) => {
 			title={ __( 'Has plugin conflict', 'woocommerce-gateway-stripe' ) }
 		>
 			{ sprintf(
-				/* translators: $1: a payment method name */
+				/* translators: %1$s: a payment method name */
 				__(
 					'%1$s is unavailable due to another official plugin being active.',
 					'woocommerce-gateway-stripe'

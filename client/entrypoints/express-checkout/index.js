@@ -118,8 +118,8 @@ const initializeExpressCheckout = ( $ ) => {
 		// the wallet breakdown in sync. Legacy (variable/booking) format only.
 		const displayItems =
 			useLegacyDisplayItems && getExpressCheckoutData( 'is_product_page' )
-				? getExpressCheckoutData( 'product' )?.displayItems ??
-				  options.displayItems
+				? ( getExpressCheckoutData( 'product' )?.displayItems ??
+					options.displayItems )
 				: options.displayItems;
 
 		const clickOptions = {
@@ -161,7 +161,9 @@ const initializeExpressCheckout = ( $ ) => {
 			.map( ( i ) => ( {
 				id: 'rate-shipping',
 				amount: i.amount,
-				displayName: useLegacyDisplayItems ? i.label ?? i.name : i.name,
+				displayName: useLegacyDisplayItems
+					? ( i.label ?? i.name )
+					: i.name,
 			} ) );
 	};
 
@@ -218,6 +220,9 @@ const initializeExpressCheckout = ( $ ) => {
 				class: 'woocommerce-info',
 				role: 'alert',
 			} ).text(
+				// The trailing space separates the Retry button. This string has shipped, so
+				// moving the space out would discard its existing translations.
+				// eslint-disable-next-line @wordpress/i18n-no-flanking-whitespace
 				__(
 					'Express checkout is unavailable because your order could not be updated. ',
 					'woocommerce-gateway-stripe'
@@ -481,10 +486,12 @@ const initializeExpressCheckout = ( $ ) => {
 			const isApplePayEnabled =
 				wc_stripe_express_checkout_params?.stripe?.is_apple_pay_enabled; // eslint-disable-line camelcase
 			const isGooglePayEnabled =
-				wc_stripe_express_checkout_params?.stripe // eslint-disable-line camelcase
+				// eslint-disable-next-line camelcase
+				wc_stripe_express_checkout_params?.stripe
 					?.is_google_pay_enabled;
 			const isAmazonPayEnabled =
-				wc_stripe_express_checkout_params?.stripe // eslint-disable-line camelcase
+				// eslint-disable-next-line camelcase
+				wc_stripe_express_checkout_params?.stripe
 					?.is_amazon_pay_enabled;
 			const isLinkEnabled =
 				wc_stripe_express_checkout_params?.stripe?.is_link_enabled; // eslint-disable-line camelcase
@@ -1281,7 +1288,7 @@ const initializeExpressCheckout = ( $ ) => {
 							document.querySelector(
 								'.wc-bookings-booking-form'
 							)
-					  )
+						)
 					: null;
 
 				// Clear the cart first (with the booking id) so prior items don't
@@ -1308,7 +1315,7 @@ const initializeExpressCheckout = ( $ ) => {
 			data.variation = hasVariationForm
 				? transformVariationAttributesForStoreApi(
 						wcStripeECE.getAttributes().data
-				  )
+					)
 				: [];
 
 			// Clear the cart, so items that are currently in it

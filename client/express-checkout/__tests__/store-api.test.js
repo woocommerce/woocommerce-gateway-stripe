@@ -39,7 +39,7 @@ describe( 'express checkout Store API client', () => {
 					? {
 							wc_store_api: 'printed_store_api_nonce',
 							wc_store_api_express_checkout: 'printed_ece_nonce',
-					  }
+						}
 					: null
 			),
 		} ) );

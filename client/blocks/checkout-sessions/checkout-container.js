@@ -59,7 +59,7 @@ export const CheckoutContainer = ( props ) => {
 						? sessionData?.client_secret
 						: null;
 				sessionId = clientSecret
-					? sessionData?.session_id ?? null
+					? ( sessionData?.session_id ?? null )
 					: null;
 			} catch ( e ) {
 				error = e;

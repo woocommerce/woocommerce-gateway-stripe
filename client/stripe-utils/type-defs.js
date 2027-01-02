@@ -275,8 +275,6 @@
  * @property {string} alt Alt text for icon.
  */
 
-/* eslint-disable jsdoc/valid-types */
-// [k:string]:CreditCardIcon triggers the above rule even though VSCode interprets it fine.
 /**
  * @typedef {Object} StripeServerData
  *
@@ -302,7 +300,6 @@
  *                                                            save card can be displayed.
  * @property {Object}                      supports           List of features supported by the payment gateway
  */
-/* eslint-enable jsdoc/valid-types */
 
 /**
  * @typedef {Object} StripeElementOptions

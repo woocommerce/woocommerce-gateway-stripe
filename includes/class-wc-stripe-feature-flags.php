@@ -68,6 +68,14 @@ class WC_Stripe_Feature_Flags {
 	public const EVENT_RECONCILIATION_FEATURE_FLAG_NAME = '_wcstripe_feature_event_reconciliation';
 
 	/**
+	 * Feature flag for the rebuilt admin settings UI.
+	 *
+	 * @var string
+	 * @since x.x.x
+	 */
+	public const NEW_SETTINGS_UI_FEATURE_FLAG_NAME = '_wcstripe_feature_new_settings_ui';
+
+	/**
 	 * Map of feature flag option names => their default "yes"/"no" value.
 	 * This single source of truth makes it easier to maintain our dev tools.
 	 *
@@ -82,6 +90,7 @@ class WC_Stripe_Feature_Flags {
 		self::ABILITIES_FEATURE_FLAG_NAME                                    => 'no',
 		self::ORDER_RECONCILIATION_FEATURE_FLAG_NAME                         => 'yes', // On by default on purpose, see the constant.
 		self::EVENT_RECONCILIATION_FEATURE_FLAG_NAME                         => 'no',
+		self::NEW_SETTINGS_UI_FEATURE_FLAG_NAME                              => 'no',
 	];
 
 	/**
@@ -269,6 +278,25 @@ class WC_Stripe_Feature_Flags {
 		 * @param bool $enabled Whether to register Stripe abilities.
 		 */
 		return (bool) apply_filters( 'wc_stripe_abilities_enabled', $is_abilities_enabled );
+	}
+
+	/**
+	 * Whether the rebuilt admin settings UI replaces the legacy settings screen.
+	 *
+	 * @since x.x.x
+	 * @return bool
+	 */
+	public static function is_new_settings_ui_enabled(): bool {
+		$is_enabled = 'yes' === self::get_option_with_default( self::NEW_SETTINGS_UI_FEATURE_FLAG_NAME );
+
+		/**
+		 * Filter whether the rebuilt admin settings UI is shown on the Stripe settings screen.
+		 *
+		 * @since x.x.x
+		 *
+		 * @param bool $enabled Whether to load the new settings UI.
+		 */
+		return (bool) apply_filters( 'wc_stripe_new_settings_ui_enabled', $is_enabled );
 	}
 
 	/**

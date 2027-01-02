@@ -142,7 +142,7 @@ describe( 'WCStripeAPI', () => {
 					? Promise.resolve( {
 							success: true,
 							data: { add_to_cart: 'fresh_add' },
-					  } )
+						} )
 					: Promise.resolve( { success: true } )
 			);
 			const api = new WCStripeAPI( {}, request );

@@ -40,7 +40,6 @@ const LinkSettingsSection = () => {
 		!! wc_stripe_link_settings_params?.is_button_style_overridden; // eslint-disable-line camelcase
 	// eslint-disable-next-line camelcase
 	const previewParams = wc_stripe_link_settings_params;
-	// eslint-disable-next-line camelcase
 	const isSubscriptionsActive = !! previewParams?.is_subscriptions_active;
 
 	const methodLabel = __( 'Link by Stripe', 'woocommerce-gateway-stripe' );

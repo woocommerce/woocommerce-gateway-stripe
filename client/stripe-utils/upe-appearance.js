@@ -29,7 +29,7 @@ export const initializeUPEAppearance = (
 		( isBlocks
 			? 'blocks'
 			: 'classic' +
-			  ( shouldExpandOptimizedCheckout ? '_expanded' : '' ) ) +
+				( shouldExpandOptimizedCheckout ? '_expanded' : '' ) ) +
 		( isEditor ? '_editor' : '' );
 
 	// Check for custom appearance configuration from the server.

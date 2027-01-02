@@ -13,6 +13,20 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class WC_Stripe_Settings_Controller {
 	/**
+	 * Script and style handle for the rebuilt settings UI.
+	 *
+	 * @var string
+	 */
+	protected const NEW_SETTINGS_UI_HANDLE = 'wc-stripe-settings';
+
+	/**
+	 * Admin body class that switches the screen to the full-page layout of the rebuilt settings UI.
+	 *
+	 * @var string
+	 */
+	protected const FULL_PAGE_BODY_CLASS = 'wc-stripe-settings-full-page';
+
+	/**
 	 * The Stripe account instance.
 	 *
 	 * @var WC_Stripe_Account
@@ -38,6 +52,10 @@ class WC_Stripe_Settings_Controller {
 
 		add_action( 'admin_enqueue_scripts', [ $this, 'admin_scripts' ] );
 		add_action( 'wc_stripe_gateway_admin_options_wrapper', [ $this, 'admin_options' ] );
+		add_action( 'woocommerce_page_wc-settings', [ $this, 'render_full_page_settings_ui' ], 20 );
+		add_filter( 'admin_body_class', [ $this, 'add_full_page_body_class' ] );
+		// After WooCommerce's own callback, which connects every core settings screen it sees as unconnected.
+		add_filter( 'woocommerce_navigation_is_connected_page', [ $this, 'maybe_disconnect_full_page_settings_ui' ], 20 );
 		add_action( 'woocommerce_order_item_add_action_buttons', [ $this, 'hide_refund_button_for_uncaptured_orders' ] );
 
 		// Priority 5 so we can manipulate the registered gateways before they are shown.
@@ -94,12 +112,128 @@ class WC_Stripe_Settings_Controller {
 		$header           = $gateway->get_method_title();
 		$return_text      = __( 'Return to payments', 'woocommerce-gateway-stripe' );
 
-		WC_Stripe_Helper::render_admin_header( $header, $return_text, $return_url );
+		// The full-page UI is rendered outside WooCommerce's settings form, by render_full_page_settings_ui().
+		if ( $this->should_render_full_page_settings_ui() ) {
+			return;
+		}
 
+		WC_Stripe_Helper::render_admin_header( $header, $return_text, $return_url );
+		echo $this->has_account_keys() ? '<div id="wc-stripe-account-settings-container"></div>' : '<div id="wc-stripe-new-account-container"></div>';
+	}
+
+	/**
+	 * Renders the rebuilt settings UI as a full-page screen.
+	 *
+	 * WooCommerce's settings output still runs, so the hooks it fires keep firing on this screen, but the
+	 * container is printed as a direct child of `#wpbody-content` rather than inside the settings form,
+	 * and the stylesheet hides everything else in that area. This mirrors how WordPress core lays out
+	 * its own full-page admin screens while keeping the existing `section=stripe` URL that onboarding,
+	 * OAuth returns and other links point at.
+	 */
+	public function render_full_page_settings_ui(): void {
+		if ( ! $this->should_render_full_page_settings_ui() ) {
+			return;
+		}
+
+		printf(
+			'<div id="wc-stripe-account-settings-container" data-payments-url="%s"></div>',
+			esc_url( admin_url( 'admin.php?page=wc-settings&tab=checkout' ) )
+		);
+	}
+
+	/**
+	 * Adds the body class that the full-page layout styles are scoped to.
+	 *
+	 * @param mixed $classes Space-separated admin body classes.
+	 * @return mixed
+	 */
+	public function add_full_page_body_class( $classes ) {
+		if ( ! is_string( $classes ) || ! $this->should_render_full_page_settings_ui() ) {
+			return $classes;
+		}
+
+		return $classes . ' ' . self::FULL_PAGE_BODY_CLASS;
+	}
+
+	/**
+	 * Stops WooCommerce from framing the full-page UI with its own admin header.
+	 *
+	 * @param mixed $is_connected_page Whether WooCommerce treats the current screen as one of its pages.
+	 * @return mixed
+	 */
+	public function maybe_disconnect_full_page_settings_ui( $is_connected_page ) {
+		return $this->should_render_full_page_settings_ui() ? false : $is_connected_page;
+	}
+
+	/**
+	 * Whether the current screen shows the rebuilt settings UI as a full page.
+	 *
+	 * Stores without keys still get the legacy connect screen inside WooCommerce's settings.
+	 *
+	 * @return bool
+	 */
+	private function should_render_full_page_settings_ui(): bool {
+		return $this->should_load_new_settings_ui() && $this->has_account_keys();
+	}
+
+	/**
+	 * Whether live or test API keys are saved.
+	 *
+	 * @return bool
+	 */
+	private function has_account_keys(): bool {
 		$settings = WC_Stripe_Helper::get_stripe_settings();
 
-		$account_data_exists = ( ! empty( $settings['publishable_key'] ) && ! empty( $settings['secret_key'] ) ) || ( ! empty( $settings['test_publishable_key'] ) && ! empty( $settings['test_secret_key'] ) );
-		echo $account_data_exists ? '<div id="wc-stripe-account-settings-container"></div>' : '<div id="wc-stripe-new-account-container"></div>';
+		return ( ! empty( $settings['publishable_key'] ) && ! empty( $settings['secret_key'] ) )
+			|| ( ! empty( $settings['test_publishable_key'] ) && ! empty( $settings['test_secret_key'] ) );
+	}
+
+	/**
+	 * Whether the rebuilt settings UI should load on the current screen.
+	 *
+	 * Only the main Stripe section has a rebuilt UI; the legacy per-method sections keep the old bundle.
+	 *
+	 * @return bool
+	 */
+	private function should_load_new_settings_ui(): bool {
+		return WC_Stripe_Feature_Flags::is_new_settings_ui_enabled()
+			&& WC_Stripe_Helper::should_enqueue_in_current_tab_section( 'checkout', 'stripe' )
+			// Without a built bundle the page would render empty, so keep the legacy UI.
+			&& file_exists( WC_STRIPE_PLUGIN_PATH . '/build/stripe-settings.asset.php' );
+	}
+
+	/**
+	 * Registers the rebuilt settings UI assets when the feature flag is on.
+	 *
+	 * The legacy `woocommerce_stripe_admin` handle is still registered by the caller because
+	 * third-party code may depend on it, even when it isn't enqueued.
+	 *
+	 * @return string|null The handle to enqueue, or null to keep the legacy UI.
+	 */
+	private function maybe_register_new_settings_ui_assets(): ?string {
+		if ( ! $this->should_load_new_settings_ui() ) {
+			return null;
+		}
+
+		$asset = require WC_STRIPE_PLUGIN_PATH . '/build/stripe-settings.asset.php';
+		$deps  = isset( $asset['dependencies'] ) && is_array( $asset['dependencies'] ) ? $asset['dependencies'] : [];
+		$ver   = isset( $asset['version'] ) && is_string( $asset['version'] ) ? $asset['version'] : WC_STRIPE_VERSION;
+
+		wp_register_script(
+			self::NEW_SETTINGS_UI_HANDLE,
+			plugins_url( 'build/stripe-settings.js', WC_STRIPE_MAIN_FILE ),
+			$deps,
+			$ver,
+			true
+		);
+		wp_register_style(
+			self::NEW_SETTINGS_UI_HANDLE,
+			plugins_url( 'build/stripe-settings.css', WC_STRIPE_MAIN_FILE ),
+			[ 'wp-components' ],
+			$ver
+		);
+
+		return self::NEW_SETTINGS_UI_HANDLE;
 	}
 
 	/**
@@ -206,6 +340,8 @@ class WC_Stripe_Settings_Controller {
 			$script_asset['version']
 		);
 
+		$script_handle = $this->maybe_register_new_settings_ui_assets() ?? 'woocommerce_stripe_admin';
+
 		$message = sprintf(
 		/* translators: 1) Html strong opening tag 2) Html strong closing tag */
 			esc_html__( '%1$sWarning:%2$s your site\'s time does not match the time on your browser and may be incorrect. Some payment methods depend on webhook verification and verifying webhooks with a signing secret depends on your site\'s time being correct, so please check your site\'s time before setting a webhook secret. You may need to contact your site\'s hosting provider to correct the site\'s time.', 'woocommerce-gateway-stripe' ),
@@ -293,17 +429,17 @@ class WC_Stripe_Settings_Controller {
 		];
 		$params = array_merge( $params, WC_Stripe_Helper::get_exit_survey_params( $this->account ) );
 		wp_localize_script(
-			'woocommerce_stripe_admin',
+			$script_handle,
 			'wc_stripe_settings_params',
 			$params
 		);
 		wp_set_script_translations(
-			'woocommerce_stripe_admin',
+			$script_handle,
 			'woocommerce-gateway-stripe'
 		);
 
-		wp_enqueue_script( 'woocommerce_stripe_admin' );
-		wp_enqueue_style( 'woocommerce_stripe_admin' );
+		wp_enqueue_script( $script_handle );
+		wp_enqueue_style( $script_handle );
 	}
 
 	/**

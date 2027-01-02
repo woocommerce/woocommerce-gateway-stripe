@@ -34,11 +34,11 @@ const EnableDescription = ( { wallet } ) => {
 								'woocommerce-gateway-stripe'
 							),
 							walletLabels[ wallet ]
-					  )
+						)
 					: __(
 							'Decide how Apple Pay and Google Pay buttons are displayed in your store.',
 							'woocommerce-gateway-stripe'
-					  ) }
+						) }
 			</p>
 		</>
 	);
@@ -56,11 +56,11 @@ const SettingsDescription = ( { wallet } ) => (
 							'woocommerce-gateway-stripe'
 						),
 						walletLabels[ wallet ]
-				  )
+					)
 				: __(
 						'Configure the display of Apple Pay and Google Pay buttons on your store.',
 						'woocommerce-gateway-stripe'
-				  ) }
+					) }
 		</p>
 	</>
 );

@@ -79,11 +79,11 @@ export function* saveAccountKeys( accountKeys ) {
 				? __(
 						'Error disconnecting account.',
 						'woocommerce-gateway-stripe'
-				  )
+					)
 				: __(
 						'Error connecting account.',
 						'woocommerce-gateway-stripe'
-				  )
+					)
 		);
 	} finally {
 		yield updateIsSavingAccountKeys( false, error );
@@ -141,11 +141,11 @@ export function* configureWebhooks( { live, secret } ) {
 			? {
 					webhook_secret: response.webhookSecret,
 					webhook_url: response.webhookURL,
-			  }
+				}
 			: {
 					test_webhook_secret: response.webhookSecret,
 					test_webhook_url: response.webhookURL,
-			  };
+				};
 
 		yield updateAccountKeysValues( webhookValues );
 

@@ -69,11 +69,11 @@ export const AccountKeysModal = ( { type, onClose } ) => {
 					? __(
 							'Test Stripe account & webhooks',
 							'woocommerce-gateway-stripe'
-					  )
+						)
 					: __(
 							'Live Stripe account & webhooks',
 							'woocommerce-gateway-stripe'
-					  )
+						)
 			}
 		>
 			<StyledTabPanel

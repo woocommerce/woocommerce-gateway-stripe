@@ -146,7 +146,6 @@ afterEach( () => {
 // Flush the fire-and-forget async IIFE inside processPayment.
 const flushPromises = async () => {
 	for ( let i = 0; i < 20; i++ ) {
-		// eslint-disable-next-line no-await-in-loop
 		await Promise.resolve();
 	}
 };
@@ -2857,7 +2856,7 @@ describe( 'ensureUPEElementMounted', () => {
 			],
 			[
 				'falls back when the return URL uses the javascript: scheme',
-				encodeURIComponent( 'javascript:alert(document.domain)' ), // eslint-disable-line no-script-url
+				encodeURIComponent( 'javascript:alert(document.domain)' ),
 				FALLBACK_URL,
 			],
 			[
@@ -2906,7 +2905,7 @@ describe( 'ensureUPEElementMounted', () => {
 			],
 			[
 				'falls back when the return URL uses the javascript: scheme',
-				encodeURIComponent( 'javascript:alert(document.domain)' ), // eslint-disable-line no-script-url
+				encodeURIComponent( 'javascript:alert(document.domain)' ),
 				FALLBACK_URL,
 			],
 		] )(

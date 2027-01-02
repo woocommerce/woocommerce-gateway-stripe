@@ -65,7 +65,7 @@ const ElementsContainer = ( props ) => {
 							stripeServerData?.orderId,
 							paymentMethodId,
 							stripeServerData?.orderKey
-					  )
+						)
 					: await api.initSetupIntent( paymentMethodId );
 
 				setClientSecret( response.client_secret );

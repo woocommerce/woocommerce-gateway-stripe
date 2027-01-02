@@ -216,7 +216,7 @@ function assemble( input ) {
 					bucket: 'unverified',
 					blocked_by: 'result file could not be read',
 					manual_check: '',
-			  }
+				}
 			: settle( verdict, challenges[ suspicion.id ], patch.test );
 
 		if ( settled.bucket === 'refuted' ) {
@@ -345,7 +345,7 @@ function assemble( input ) {
 			base_control_unavailable: rungs.base_control
 				? [ 'jest', 'phpunit' ].filter(
 						( rung ) => rungs.base_control[ rung ] === false
-				  )
+					)
 				: [],
 			unreadable_files: count( input.unreadableFiles ),
 			orphan_verdicts: ( input.verdictIds || [] ).filter(

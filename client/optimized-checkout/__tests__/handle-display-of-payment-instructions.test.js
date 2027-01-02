@@ -49,12 +49,10 @@ describe( 'handleDisplayOfPaymentInstructions', () => {
 
 		describe( 'classic - when a non-Stripe payment method is selected', () => {
 			beforeEach( () => {
-				document.getElementById(
-					'payment_method_stripe'
-				).checked = false;
-				document.getElementById(
-					'payment_method_other'
-				).checked = true;
+				document.getElementById( 'payment_method_stripe' ).checked =
+					false;
+				document.getElementById( 'payment_method_other' ).checked =
+					true;
 			} );
 
 			it( 'classic - hides all instructions', () => {

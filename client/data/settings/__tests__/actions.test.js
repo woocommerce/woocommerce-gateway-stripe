@@ -163,7 +163,7 @@ describe( 'Settings actions tests', () => {
 		} );
 
 		test( 'displays success notice after saving', () => {
-			// eslint-disable-next-line no-unused-expressions
+			// eslint-disable-next-line @typescript-eslint/no-unused-expressions
 			[ ...saveSettings() ];
 
 			expect(
@@ -178,7 +178,7 @@ describe( 'Settings actions tests', () => {
 				throw new Error();
 			} );
 
-			// eslint-disable-next-line no-unused-expressions
+			// eslint-disable-next-line @typescript-eslint/no-unused-expressions
 			[ ...saveGenerator ];
 
 			expect(
@@ -198,7 +198,7 @@ describe( 'Settings actions tests', () => {
 				);
 			} );
 
-			// eslint-disable-next-line no-unused-expressions
+			// eslint-disable-next-line @typescript-eslint/no-unused-expressions
 			[ ...saveGenerator ];
 
 			expect(
@@ -309,7 +309,7 @@ describe( 'Settings actions tests', () => {
 		} );
 
 		test( 'displays success notice after saving', () => {
-			// eslint-disable-next-line no-unused-expressions
+			// eslint-disable-next-line @typescript-eslint/no-unused-expressions
 			[ ...saveOrderedPaymentMethodIds() ];
 
 			expect(
@@ -324,7 +324,7 @@ describe( 'Settings actions tests', () => {
 				saveGenerator.throw( 'Some error' );
 			} );
 
-			// eslint-disable-next-line no-unused-expressions
+			// eslint-disable-next-line @typescript-eslint/no-unused-expressions
 			[ ...saveGenerator ];
 
 			expect(

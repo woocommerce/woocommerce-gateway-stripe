@@ -27,11 +27,11 @@ const DisableConfirmationModal = ( { onClose, onConfirm } ) => {
 			? __(
 					'Are you sure you want to disable Stripe? Without it, your customers will no longer be able to pay using the express checkouts.',
 					'woocommerce-gateway-stripe'
-			  )
+				)
 			: __(
 					'Are you sure you want to disable Stripe? Without it, your customers will no longer be able to pay using the payment methods below as well as express checkouts.',
 					'woocommerce-gateway-stripe'
-			  );
+				);
 
 	return (
 		<ConfirmationModal

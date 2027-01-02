@@ -248,7 +248,7 @@ const sendRequest = async ( options, expressCheckoutContext ) => {
 							'X-WCSTRIPE-EXPRESS-CHECKOUT': 'true',
 							'X-WCSTRIPE-EXPRESS-CHECKOUT-NONCE':
 								nonces.wc_store_api_express_checkout,
-					  }
+						}
 					: {} ),
 				...options.headers,
 			},

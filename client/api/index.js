@@ -735,7 +735,7 @@ export default class WCStripeAPI {
 					? withPhoneFallback(
 							orderDetails.shippingAddress,
 							billingAddress?.phone
-					  )
+						)
 					: orderDetails.shippingAddress,
 		};
 

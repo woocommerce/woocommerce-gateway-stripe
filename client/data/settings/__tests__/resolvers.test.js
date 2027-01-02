@@ -80,7 +80,7 @@ describe( 'Settings resolvers tests', () => {
 				getSettingsGenerator.throw( 'Some error' );
 			} );
 
-			// eslint-disable-next-line no-unused-expressions
+			// eslint-disable-next-line @typescript-eslint/no-unused-expressions
 			[ ...getSettingsGenerator ];
 
 			expect(

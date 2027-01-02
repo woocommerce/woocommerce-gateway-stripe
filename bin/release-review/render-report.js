@@ -159,7 +159,7 @@ function unfinishedSentence( coverage ) {
 					coverage.unaccounted || 0,
 					'suspicion was',
 					'suspicions were'
-			  ) } raised and never triaged or verified.`
+				) } raised and never triaged or verified.`
 			: '';
 	const reviewersShort =
 		coverage.reviewers_expected > coverage.reviewers_run
@@ -225,12 +225,12 @@ function coverageLines( findings ) {
 						coverage.unaccounted,
 						'suspicion is',
 						'suspicions are'
-				  ) } unaccounted for.`
+					) } unaccounted for.`
 				: `Triage's counts do not add up: they account for ${ plural(
 						-coverage.unaccounted,
 						'suspicion',
 						'suspicions'
-				  ) } more than the reviewers raised.`
+					) } more than the reviewers raised.`
 		);
 	}
 	if ( coverage.capped > 0 ) {
@@ -317,12 +317,12 @@ function render( findings ) {
 		reproduced = unfinished
 			? `<p class="unfinished"><strong>${ escape(
 					unfinished
-			  ) }</strong></p>`
+				) }</strong></p>`
 			: `<p>${
 					findings.coverage.nothing_raised
 						? 'The reviewers raised no suspicions, so nothing went to triage or verification.'
 						: 'No critical or high severity findings were reproduced.'
-			  } Read the coverage section before relying on that.</p>`;
+				} Read the coverage section before relying on that.</p>`;
 	}
 	// The page shows only the top few unverified items, so the header and the
 	// section heading count all of them: a reader must not take the shown

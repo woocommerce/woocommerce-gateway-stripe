@@ -72,22 +72,17 @@ const SectionHeading = ( { isChangingDisplayOrder, onChangeDisplayOrder } ) => {
 			<ActionItems>
 				{ ! isChangingDisplayOrder ? (
 					<>
-						{
-							// eslint-disable-next-line camelcase
-							! isOCEnabled && (
-								<Button
-									variant="tertiary"
-									onClick={ () =>
-										onChangeDisplayOrder( true )
-									}
-								>
-									{ __(
-										'Change display order',
-										'woocommerce-gateway-stripe'
-									) }
-								</Button>
-							)
-						}
+						{ ! isOCEnabled && (
+							<Button
+								variant="tertiary"
+								onClick={ () => onChangeDisplayOrder( true ) }
+							>
+								{ __(
+									'Change display order',
+									'woocommerce-gateway-stripe'
+								) }
+							</Button>
+						) }
 						<DropdownMenu
 							data-testid="upe-expandable-menu"
 							icon={ moreVertical }

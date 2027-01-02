@@ -96,7 +96,7 @@ export const buildBaseChecks = ( { params, methodEnabled, methodLabel } ) => {
 				: __(
 						'Connect your Stripe account to accept payments.',
 						'woocommerce-gateway-stripe'
-				  ),
+					),
 			blockingText: __(
 				'Stripe account is not connected.',
 				'woocommerce-gateway-stripe'

@@ -515,7 +515,7 @@ const AgenticCommerceFeedPreview = () => {
 							: __(
 									'Preview feed',
 									'woocommerce-gateway-stripe'
-							  ) }
+								) }
 					</Button>
 				</Flex>
 			</CardBody>

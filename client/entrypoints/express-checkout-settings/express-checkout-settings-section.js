@@ -91,7 +91,6 @@ const ExpressCheckoutSettingsSection = ( {
 		!! wc_stripe_express_checkout_settings_params?.is_button_style_overridden; // eslint-disable-line camelcase
 	// eslint-disable-next-line camelcase
 	const previewParams = wc_stripe_express_checkout_settings_params;
-	// eslint-disable-next-line camelcase
 	const isSubscriptionsActive = !! previewParams?.is_subscriptions_active;
 
 	const [ applePayEnabled ] = useApplePayEnabledSettings();

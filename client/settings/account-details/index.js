@@ -144,11 +144,11 @@ const AccountDetails = () => {
 							? __(
 									"We couldn't connect to your account, it seems like the test API keys we've saved for you are no longer valid. Please use the <strong>Configure connection</strong> button below to reconnect.",
 									'woocommerce-gateway-stripe'
-							  )
+								)
 							: __(
 									"We couldn't connect to your account, it seems like the live API keys we've saved for you are no longer valid. Please use the <strong>Configure connection</strong> button below to reconnect.",
 									'woocommerce-gateway-stripe'
-							  ),
+								),
 						{
 							strong: <strong />,
 						}

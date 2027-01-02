@@ -54,7 +54,7 @@ export const getExpressCheckoutErrorMessage = ( message ) =>
 		: __(
 				'There was a problem processing the order.',
 				'woocommerce-gateway-stripe'
-		  );
+			);
 
 /**
  * Retrieves express checkout data from global variable.
@@ -191,7 +191,7 @@ export const getExpressCheckoutButtonStyleSettings = ( expressPaymentType ) => {
 
 	const getButtonType = ( wallet ) => {
 		const type = buttonSettings?.[ wallet ]?.type || buttonSettings?.type;
-		return type === 'default' ? 'plain' : type ?? 'buy';
+		return type === 'default' ? 'plain' : ( type ?? 'buy' );
 	};
 
 	const getButtonHeight = () => {

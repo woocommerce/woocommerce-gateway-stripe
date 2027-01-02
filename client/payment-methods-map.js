@@ -96,11 +96,11 @@ const paymentMethodsMap = {
 				? __(
 						'Allow customers to pay over time with Clearpay. {{limitsLink}}Transaction limits vary by country{{/limitsLink}}.',
 						'woocommerce-gateway-stripe'
-				  )
+					)
 				: __(
 						'Allow customers to pay over time with Afterpay. {{limitsLink}}Transaction limits vary by country{{/limitsLink}}.',
 						'woocommerce-gateway-stripe'
-				  ),
+					),
 		Icon: accountCountry === 'GB' ? icons.clearpay : icons.afterpay,
 		currencies: [ 'USD', 'AUD', 'CAD', 'NZD', 'GBP' ],
 		allows_manual_capture: true,

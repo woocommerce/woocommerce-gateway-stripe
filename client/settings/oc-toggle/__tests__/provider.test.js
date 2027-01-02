@@ -129,7 +129,6 @@ describe( 'OCToggleContextProvider', () => {
 			expect( apiFetch ).toHaveBeenCalledWith( {
 				path: '/wc/v3/wc_stripe/oc_setting_toggle',
 				method: 'POST',
-				// eslint-disable-next-line camelcase
 				data: { is_oc_enabled: false },
 			} )
 		);

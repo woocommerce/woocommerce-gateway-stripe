@@ -36,10 +36,11 @@ const LANE_SH = `bash ${ sh( `${ A.toolsDir }/lane.sh` ) }`;
 // Every lane is a running WordPress container, so a run never uses more than
 // four however many it is handed.
 const LANES = ( A.lanes || [] ).slice( 0, 4 );
-if ( ! LANES.length )
+if ( ! LANES.length ) {
 	throw new Error(
 		'release-review needs at least one lane. Re-run the skill so that it creates them.'
 	);
+}
 const READ_LANE = LANES[ 0 ].path;
 
 const SEVERITY_BAR = `Severity bar. Only these classes count:
@@ -426,10 +427,11 @@ const map =
 		phase: 'Map',
 		schema: MAP_SCHEMA,
 	} ) );
-if ( ! map )
+if ( ! map ) {
 	throw new Error(
 		'The Map stage did not finish. Re-run the skill to try again.'
 	);
+}
 
 const commitCount = Object.fromEntries(
 	A.areas.map( ( area ) => [ area.id, area.commits ] )
@@ -451,20 +453,24 @@ if ( unmapped.length ) {
 // is ignored.
 const byKey = {};
 for ( const area of map.areas ) {
-	if ( ! ( area.id in commitCount ) ) continue;
-	for ( const lens of area.lenses )
+	if ( ! ( area.id in commitCount ) ) {
+		continue;
+	}
+	for ( const lens of area.lenses ) {
 		byKey[ `${ area.id }--${ lens }` ] = {
 			area: area.id,
 			lens,
 			key: `${ area.id }--${ lens }`,
 		};
+	}
 }
 // Every area gets its first lens before any area gets its second, so the cap
 // cuts the extra lenses of large areas rather than the only reviewer of a
 // small one. Areas are still taken largest first within each round.
 const lensesByArea = {};
-for ( const a of Object.values( byKey ) )
+for ( const a of Object.values( byKey ) ) {
 	( lensesByArea[ a.area ] = lensesByArea[ a.area ] || [] ).push( a );
+}
 const areaOrder = Object.keys( lensesByArea ).sort(
 	( x, y ) => commitCount[ y ] - commitCount[ x ]
 );
@@ -474,9 +480,11 @@ for (
 	assignments.length < Object.keys( byKey ).length;
 	round++
 ) {
-	for ( const area of areaOrder )
-		if ( lensesByArea[ area ][ round ] )
+	for ( const area of areaOrder ) {
+		if ( lensesByArea[ area ][ round ] ) {
 			assignments.push( lensesByArea[ area ][ round ] );
+		}
+	}
 }
 const planned = assignments.slice( 0, A.caps.reviewers );
 if ( assignments.length > planned.length ) {
@@ -505,13 +513,13 @@ const reviews = await parallel(
 						label: `review:${ a.key }`,
 						phase: 'Hypothesise',
 						schema: HYPOTHESES_SCHEMA,
-				  } ) );
+					} ) );
 		return result
 			? result.suspicions.map( ( s ) => ( {
 					...s,
 					area: a.area,
 					lens: a.lens,
-			  } ) )
+				} ) )
 			: null;
 	} )
 );
@@ -546,16 +554,18 @@ if ( ! triage && suspicions.length === 0 ) {
 	log( 'No suspicions were raised. Nothing to verify.' );
 	return { suspicions: 0, kept: 0, verified: 0 };
 }
-if ( ! triage )
+if ( ! triage ) {
 	triage = await agent( triagePrompt( suspicions ), {
 		label: 'triage',
 		phase: 'Triage',
 		schema: TRIAGE_SCHEMA,
 	} );
-if ( ! triage )
+}
+if ( ! triage ) {
 	throw new Error(
 		'The Triage stage did not finish. Re-run the skill to try again.'
 	);
+}
 const kept = triage.kept.slice( 0, A.caps.verifiers );
 if ( triage.kept.length > kept.length ) {
 	log(
@@ -597,7 +607,9 @@ async function verifyOne( s, lane ) {
 		verifyPrompt( s, lane, Boolean( lane.browser ) ),
 		VERDICT_SCHEMA
 	);
-	if ( ! verdict ) return;
+	if ( ! verdict ) {
+		return;
+	}
 	if (
 		verdict.outcome === 'needs_browser' &&
 		browserLane &&
@@ -632,14 +644,19 @@ async function verifyOne( s, lane ) {
 const pending = [ ...queue ];
 await parallel(
 	LANES.map( ( lane ) => async () => {
-		while ( pending.length ) await verifyOne( pending.shift(), lane );
+		while ( pending.length ) {
+			await verifyOne( pending.shift(), lane );
+		}
 	} )
 );
 
 // Only one lane has the E2E stack, and that stack supports one test runner at
 // a time, so browser work from the other lanes waits and runs serially here.
-if ( deferred.length )
+if ( deferred.length ) {
 	log( `${ deferred.length } suspicions need the browser lane.` );
-for ( const s of deferred ) await verifyOne( s, browserLane );
+}
+for ( const s of deferred ) {
+	await verifyOne( s, browserLane );
+}
 
 return { suspicions: suspicions.length, kept: kept.length, verified };

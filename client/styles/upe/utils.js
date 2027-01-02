@@ -183,12 +183,10 @@ export const handleAppearanceForFloatingLabel = (
 			} else {
 				const scale = ( scaleX + scaleY ) / 2;
 				const newLineHeight = Math.floor( lineHeight * scale );
-				appearance.rules[
-					'.Label--floating'
-				].lineHeight = `${ newLineHeight }px`;
-				appearance.rules[
-					'.Label--floating'
-				].fontSize = `${ newLineHeight }px`;
+				appearance.rules[ '.Label--floating' ].lineHeight =
+					`${ newLineHeight }px`;
+				appearance.rules[ '.Label--floating' ].fontSize =
+					`${ newLineHeight }px`;
 			}
 		} else {
 			// A transform we can't read — e.g. matrix3d() — may scale the

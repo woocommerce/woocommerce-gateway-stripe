@@ -33,7 +33,6 @@ const DisplayOrderCustomizationNotice = ( { isOCEnabled } ) => {
 		} );
 	};
 
-	// eslint-disable-next-line camelcase
 	if ( ! showNotice || isOCEnabled ) {
 		return null;
 	}
