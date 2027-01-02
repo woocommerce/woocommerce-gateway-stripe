@@ -47,6 +47,8 @@ class WC_Stripe_Payment_Methods {
 
 	public const LEGACY_SEPA = 'stripe_sepa'; // Sepa method identifier for the legacy checkout (now removed)
 
+	public const PAY_BY_BANK = 'pay_by_bank';
+
 	// Express method constants
 	public const AMAZON_PAY = 'amazon_pay';
 	public const GOOGLE_PAY = 'google_pay';
