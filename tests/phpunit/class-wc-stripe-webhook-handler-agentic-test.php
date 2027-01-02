@@ -374,6 +374,61 @@ class WC_Stripe_Webhook_Handler_Agentic_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Tests that the paid order is still there after the webhook when prices include tax
+	 * and the pre-tax price is not a whole cent (18.00 including 21% is 14.876033).
+	 */
+	public function test_process_checkout_session_completed_keeps_order_when_prices_include_tax() {
+		update_option( 'woocommerce_calc_taxes', 'yes' );
+		update_option( 'woocommerce_prices_include_tax', 'yes' );
+		\WC_Tax::_insert_tax_rate(
+			[
+				'tax_rate_country'  => 'US',
+				'tax_rate_state'    => '',
+				'tax_rate'          => '21.0000',
+				'tax_rate_name'     => 'Tax',
+				'tax_rate_priority' => 1,
+				'tax_rate_compound' => 0,
+				'tax_rate_shipping' => 0,
+				'tax_rate_order'    => 0,
+				'tax_rate_class'    => '',
+			]
+		);
+
+		$product = WC_Helper_Product::create_simple_product(
+			true,
+			[
+				'regular_price' => '18.00',
+				'sku'           => 'agentic-tax-inclusive',
+			]
+		);
+
+		$session_id   = 'cs_test_tax_inclusive';
+		$notification = $this->build_notification( $session_id );
+		$session      = $this->build_checkout_session_response( $session_id, true, $product->get_sku() );
+
+		// 1800 / 1.21 = 1487.6, so Stripe reports 312 of tax and 1488 before tax.
+		$session->amount_total                         = 1800;
+		$session->amount_subtotal                      = 1800;
+		$session->total_details->amount_tax            = 312;
+		$session->line_items->data[0]->amount_total    = 1800;
+		$session->line_items->data[0]->amount_subtotal = 1800;
+		$session->line_items->data[0]->amount_tax      = 312;
+		$this->mock_stripe_checkout_sessions_response( $session );
+		$this->claim_session( $session_id );
+
+		$this->handler->process_checkout_session_success( $notification );
+		$this->handler->process_deferred_webhook( 'checkout.session.completed', [ 'session_id' => $session_id ], $notification );
+
+		$resolved = $this->get_resolved_order( $this->handler );
+		$this->assertInstanceOf( WC_Order::class, $resolved );
+
+		$order = wc_get_order( $resolved->get_id() );
+		$this->assertInstanceOf( WC_Order::class, $order );
+		$this->assertSame( 'processing', $order->get_status() );
+		$this->assertSame( '18.00', $order->get_total() );
+	}
+
+	/**
 	 * Tests that an agentic session this site never claimed (i.e. produced by a different site
 	 * connected to the same Stripe account) is skipped without creating an order, even though
 	 * the session is otherwise valid and would map to a local product. Guards STRIPE-968.

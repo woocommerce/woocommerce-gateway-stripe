@@ -1382,6 +1382,176 @@ class WC_Stripe_Agentic_Commerce_Order_Mapper_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Test that a paid order is kept when prices include tax and the pre-tax price is not a whole cent.
+	 *
+	 * @dataProvider provide_tax_inclusive_sessions
+	 *
+	 * @param string[] $tax_rates    Tax rate percentages that apply to the product.
+	 * @param string   $price        Product price, including tax.
+	 * @param int      $quantity     Quantity bought.
+	 * @param string   $currency     Session currency.
+	 * @param int      $amount_total Line and session total charged by Stripe.
+	 * @param int      $amount_tax   Tax included in the total, as rounded by Stripe.
+	 */
+	public function test_order_created_when_prices_include_tax( array $tax_rates, string $price, int $quantity, string $currency, int $amount_total, int $amount_tax ) {
+		$this->enable_tax_inclusive_prices( $tax_rates );
+
+		$order = $this->mapper->create_order_from_checkout_session(
+			$this->build_tax_inclusive_session( $price, $quantity, $currency, $amount_total, $amount_tax )
+		);
+
+		$this->assertSame( 'processing', wc_get_order( $order->get_id() )->get_status() );
+		$this->assertEqualsWithDelta( WC_Stripe_Helper::convert_from_stripe_amount( $amount_total, $currency ), (float) $order->get_total(), 0.0001 );
+		$this->assertEqualsWithDelta( WC_Stripe_Helper::convert_from_stripe_amount( $amount_tax, $currency ), (float) $order->get_total_tax(), 0.0001 );
+	}
+
+	/**
+	 * Data provider for test_order_created_when_prices_include_tax().
+	 *
+	 * @return array<string, array{string[], string, int, string, int, int}>
+	 */
+	public function provide_tax_inclusive_sessions(): array {
+		return [
+			'pre-tax price is a whole cent'     => [ [ '21.0000' ], '12.10', 1, 'usd', 1210, 210 ],
+			'pre-tax price is not a whole cent' => [ [ '21.0000' ], '18.00', 1, 'usd', 1800, 312 ],
+			'several units'                     => [ [ '21.0000' ], '9.99', 3, 'usd', 2997, 520 ],
+			// 10.03 / 1.14975 = 8.7236; Stripe rounds 0.4362 and 0.8702 to 0.44 and 0.87, leaving 8.72.
+			'two tax rates'                     => [ [ '5.0000', '9.9750' ], '10.03', 1, 'usd', 1003, 131 ],
+		];
+	}
+
+	/**
+	 * Test that a price that differs by a single cent is still rejected when prices include tax.
+	 */
+	public function test_exception_thrown_when_tax_inclusive_price_differs_by_a_cent() {
+		$this->enable_tax_inclusive_prices( [ '21.0000' ] );
+
+		$this->expectException( Exception::class );
+		$this->expectExceptionMessage( 'mismatch' );
+
+		// The product costs 18.01 by now, Stripe charged 18.00.
+		$this->mapper->create_order_from_checkout_session(
+			$this->build_tax_inclusive_session( '18.01', 1, 'usd', 1800, 312 )
+		);
+	}
+
+	/**
+	 * Test that price changes larger than the rounding tolerance are rejected even when they cancel out in the total.
+	 */
+	public function test_exception_thrown_when_tax_inclusive_price_changes_cancel_out() {
+		$this->enable_tax_inclusive_prices( [ '21.0000' ] );
+
+		// Stripe charged 18.00 for each product. They cost 18.03 and 17.97 by now,
+		// so the order total still matches and only the line check can tell.
+		$line_items = [];
+		foreach ( [ '18.03', '17.97' ] as $index => $price ) {
+			$product = WC_Helper_Product::create_simple_product(
+				true,
+				[
+					'regular_price' => $price,
+					'sku'           => 'tax-inclusive-product-' . $index,
+				]
+			);
+
+			$line_items[] = [
+				'lookup_key'   => $product->get_sku(),
+				'quantity'     => 1,
+				'amount_total' => 1800,
+				'amount_tax'   => 312,
+				'currency'     => 'usd',
+			];
+		}
+
+		$session = $this->build_checkout_session(
+			[
+				'amount_total'    => 3600,
+				'amount_subtotal' => 3600,
+				'total_details'   => (object) [
+					'amount_shipping' => 0,
+					'amount_tax'      => 624,
+					'amount_discount' => 0,
+				],
+				'line_items'      => $this->build_line_items( $line_items ),
+			]
+		);
+
+		$this->expectException( Exception::class );
+		$this->expectExceptionMessage( 'Line item price mismatch' );
+
+		$this->mapper->create_order_from_checkout_session( $session );
+	}
+
+	/**
+	 * Enables taxes, tax-inclusive prices and the given tax rates for US:CA.
+	 *
+	 * @param string[] $tax_rates Tax rate percentages.
+	 */
+	private function enable_tax_inclusive_prices( array $tax_rates ): void {
+		update_option( 'woocommerce_calc_taxes', 'yes' );
+		update_option( 'woocommerce_prices_include_tax', 'yes' );
+
+		foreach ( $tax_rates as $index => $tax_rate ) {
+			\WC_Tax::_insert_tax_rate(
+				[
+					'tax_rate_country'  => 'US',
+					'tax_rate_state'    => 'CA',
+					'tax_rate'          => $tax_rate,
+					'tax_rate_name'     => 'Test Tax ' . $index,
+					'tax_rate_priority' => $index + 1,
+					'tax_rate_compound' => 0,
+					'tax_rate_shipping' => 0,
+					'tax_rate_order'    => $index,
+					'tax_rate_class'    => '',
+				]
+			);
+		}
+	}
+
+	/**
+	 * Builds a session for a single product whose price includes tax.
+	 *
+	 * @param string $price        Product price, including tax.
+	 * @param int    $quantity     Quantity bought.
+	 * @param string $currency     Session currency.
+	 * @param int    $amount_total Total charged by Stripe.
+	 * @param int    $amount_tax   Tax included in the total.
+	 * @return WC_Stripe_Agentic_Checkout_Session The checkout session wrapper.
+	 */
+	private function build_tax_inclusive_session( string $price, int $quantity, string $currency, int $amount_total, int $amount_tax ): WC_Stripe_Agentic_Checkout_Session {
+		$product = WC_Helper_Product::create_simple_product(
+			true,
+			[
+				'regular_price' => $price,
+				'sku'           => 'tax-inclusive-product',
+			]
+		);
+
+		return $this->build_checkout_session(
+			[
+				'currency'        => $currency,
+				'amount_total'    => $amount_total,
+				'amount_subtotal' => $amount_total,
+				'total_details'   => (object) [
+					'amount_shipping' => 0,
+					'amount_tax'      => $amount_tax,
+					'amount_discount' => 0,
+				],
+				'line_items'      => $this->build_line_items(
+					[
+						[
+							'lookup_key'   => $product->get_sku(),
+							'quantity'     => $quantity,
+							'amount_total' => $amount_total,
+							'amount_tax'   => $amount_tax,
+							'currency'     => $currency,
+						],
+					]
+				),
+			]
+		);
+	}
+
+	/**
 	 * Test that map_shipping matches by single available rate (priority 2 fallback).
 	 *
 	 * Uses a BR address/zone to avoid interference from leaked US zones.
