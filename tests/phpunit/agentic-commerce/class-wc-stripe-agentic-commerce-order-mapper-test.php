@@ -1436,6 +1436,52 @@ class WC_Stripe_Agentic_Commerce_Order_Mapper_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Test that price changes larger than the rounding tolerance are rejected even when they cancel out in the total.
+	 */
+	public function test_exception_thrown_when_tax_inclusive_price_changes_cancel_out() {
+		$this->enable_tax_inclusive_prices( [ '21.0000' ] );
+
+		// Stripe charged 18.00 for each product. They cost 18.03 and 17.97 by now,
+		// so the order total still matches and only the line check can tell.
+		$line_items = [];
+		foreach ( [ '18.03', '17.97' ] as $index => $price ) {
+			$product = WC_Helper_Product::create_simple_product(
+				true,
+				[
+					'regular_price' => $price,
+					'sku'           => 'tax-inclusive-product-' . $index,
+				]
+			);
+
+			$line_items[] = [
+				'lookup_key'   => $product->get_sku(),
+				'quantity'     => 1,
+				'amount_total' => 1800,
+				'amount_tax'   => 312,
+				'currency'     => 'usd',
+			];
+		}
+
+		$session = $this->build_checkout_session(
+			[
+				'amount_total'    => 3600,
+				'amount_subtotal' => 3600,
+				'total_details'   => (object) [
+					'amount_shipping' => 0,
+					'amount_tax'      => 624,
+					'amount_discount' => 0,
+				],
+				'line_items'      => $this->build_line_items( $line_items ),
+			]
+		);
+
+		$this->expectException( Exception::class );
+		$this->expectExceptionMessage( 'Line item price mismatch' );
+
+		$this->mapper->create_order_from_checkout_session( $session );
+	}
+
+	/**
 	 * Enables taxes, tax-inclusive prices and the given tax rates for US:CA.
 	 *
 	 * @param string[] $tax_rates Tax rate percentages.
